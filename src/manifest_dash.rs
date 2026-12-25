@@ -1293,6 +1293,7 @@ pub(crate) async fn resolve_patch_locations_with_emulated(
 }
 
 /// Resolve PatchLocation without browser emulation for parser/unit-test callers.
+#[cfg(test)]
 pub(crate) async fn resolve_patch_locations_with_context(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
@@ -1461,6 +1462,15 @@ struct XlinkBudget {
 }
 
 #[derive(Clone, Copy)]
+struct XlinkResolverContext<'a> {
+    client: &'a reqwest::Client,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &'a Url,
+}
+
+#[derive(Clone, Copy)]
 struct XlinkRequestContext<'a> {
     client: &'a reqwest::Client,
     emulated: Option<&'a crate::download_emulation::EmulatedClient>,
@@ -1505,6 +1515,7 @@ pub(crate) async fn resolve_xlinks_with_emulated(
 }
 
 /// Resolve XLinks without browser emulation for parser/unit-test callers.
+#[cfg(test)]
 pub(crate) async fn resolve_xlinks_with_context(
     client: &reqwest::Client,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
@@ -1543,16 +1554,14 @@ async fn resolve_xlinks_internal(
         links: 0,
         resolved: false,
     };
-    resolve_mpd_xlinks(
+    let request_context = XlinkResolverContext {
         client,
         emulated,
         transport_policy,
         origin_context,
-        &manifest_url,
-        &mut mpd,
-        0,
-        &mut budget,
-    )
+        manifest_url: &manifest_url,
+    };
+    resolve_mpd_xlinks(request_context, &mut mpd, 0, &mut budget)
     .await?;
     if !budget.resolved {
         return Ok(None);
@@ -1561,11 +1570,7 @@ async fn resolve_xlinks_internal(
 }
 
 async fn resolve_mpd_xlinks(
-    client: &reqwest::Client,
-    emulated: Option<&crate::download_emulation::EmulatedClient>,
-    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
-    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
-    manifest_url: &Url,
+    resolver: XlinkResolverContext<'_>,
     mpd: &mut broadcast_dash::Mpd,
     depth: u8,
     budget: &mut XlinkBudget,
@@ -1584,11 +1589,11 @@ async fn resolve_mpd_xlinks(
         .ok_or(DashError::Parse)?;
     let mpd_root = serialized_mpd[root_start..=root_end].to_string();
     let request_context = XlinkRequestContext {
-        client,
-        emulated,
-        transport_policy,
-        origin_context,
-        manifest_url,
+        client: resolver.client,
+        emulated: resolver.emulated,
+        transport_policy: resolver.transport_policy,
+        origin_context: resolver.origin_context,
+        manifest_url: resolver.manifest_url,
         mpd_root: &mpd_root,
     };
 
@@ -1613,11 +1618,7 @@ async fn resolve_mpd_xlinks(
         )
         .await?;
         Box::pin(resolve_mpd_xlinks(
-            client,
-            emulated,
-            transport_policy,
-            origin_context,
-            manifest_url,
+            resolver,
             &mut linked,
             depth + 1,
             budget,

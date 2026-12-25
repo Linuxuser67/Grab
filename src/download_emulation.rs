@@ -1390,12 +1390,16 @@ mod navigation_tests {
             }
             let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
             assert!(
-                request.lines().any(|line| line.trim() == "sec-fetch-site: cross-site"),
+                request
+                    .lines()
+                    .any(|line| line.trim() == "sec-fetch-site: cross-site"),
                 "the initiator relationship must survive Referer suppression: {request}"
             );
             for unexpected in ["referer:", "origin:", "sec-fetch-site: none"] {
                 assert!(
-                    !request.lines().any(|line| line.trim().starts_with(unexpected)),
+                    !request
+                        .lines()
+                        .any(|line| line.trim().starts_with(unexpected)),
                     "unexpected source/profile header {unexpected}: {request}"
                 );
             }
@@ -1416,7 +1420,9 @@ mod navigation_tests {
             .send(client.request(&url, false), &url, Duration::from_secs(5))
             .await
             .expect("source-aware navigation without Referer");
-        server.await.expect("suppressed-referer navigation fixture task");
+        server
+            .await
+            .expect("suppressed-referer navigation fixture task");
     }
 
     #[test]

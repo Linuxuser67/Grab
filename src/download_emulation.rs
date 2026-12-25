@@ -423,9 +423,7 @@ impl EmulatedClient {
             crate::download_net::lookup_guarded_addresses(host, public_only)
                 .await
                 .map_err(|error| EmulatedSendError::Failed {
-                    message: format!(
-                        "The emulated retry destination is not permitted: {error}"
-                    ),
+                    message: format!("The emulated retry destination is not permitted: {error}"),
                     source: None,
                 })?;
         }

@@ -1495,13 +1495,11 @@ mod tests {
             TorrentFetchError::TimedOut
         );
         assert_eq!(
-            TorrentFetchError::from(
-                crate::download_emulation::EmulatedSendError::Failed {
-                    message: "Could not retry the .torrent link with browser emulation: HTTP 403"
-                        .to_string(),
-                    source: None,
-                }
-            ),
+            TorrentFetchError::from(crate::download_emulation::EmulatedSendError::Failed {
+                message: "Could not retry the .torrent link with browser emulation: HTTP 403"
+                    .to_string(),
+                source: None,
+            }),
             TorrentFetchError::Failed(
                 "Could not retry the .torrent link with browser emulation: HTTP 403".to_string()
             ),

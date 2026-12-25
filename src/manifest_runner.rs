@@ -6298,7 +6298,14 @@ async fn send_emulated_resource_request(
     )
     .await
     .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?
-    .map_err(ManifestRunError::Failed)
+    .map_err(|error| match error {
+        crate::download_emulation::EmulatedSendError::TimedOut => {
+            ManifestRunError::Retryable(timeout_message.to_string())
+        }
+        crate::download_emulation::EmulatedSendError::Failed(message) => {
+            ManifestRunError::Failed(message)
+        }
+    })
 }
 
 /// Fetch one manifest resource and publish the rolled-back progress on failure.

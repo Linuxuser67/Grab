@@ -2363,7 +2363,10 @@ impl DirectRetry {
         if let Some(if_range) = &self.if_range {
             request = request.header(primp::header::IF_RANGE, if_range.as_str());
         }
-        emulated.send(request, &self.url, timeout).await
+        emulated
+            .send(request, &self.url, timeout)
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 

@@ -1471,10 +1471,10 @@ async fn append_live_hls_destination_part(
     if !track.accumulator.is_ll_part_capture() {
         return append_standard_live_hls_destination_parts(track, abort).await;
     }
-    append_ll_hls_destination_part(track, abort).await
+    append_single_live_hls_destination_part(track, abort).await
 }
 
-async fn append_ll_hls_destination_part(
+async fn append_single_live_hls_destination_part(
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
@@ -1644,7 +1644,7 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
         format,
         filename: TrackKind::Video.part_filename(format),
     });
-    if let Some(intent) = append_live_hls_destination_part(&mut video, abort).await? {
+    if let Some(intent) = append_single_live_hls_destination_part(&mut video, abort).await? {
         return Ok(Some(intent));
     }
 
@@ -1687,7 +1687,7 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
             format: audio_format,
             filename: TrackKind::Audio.part_filename(audio_format),
         });
-        if let Some(intent) = append_live_hls_destination_part(&mut audio, abort).await? {
+        if let Some(intent) = append_single_live_hls_destination_part(&mut audio, abort).await? {
             return Ok(Some(intent));
         }
     }
@@ -2710,8 +2710,8 @@ mod destination_part_tests {
             .expect("commit retained pre-discontinuity segment");
 
         assert!(
-            !live_destination_plan_eligible(&track, &plan),
-            "a changed DSEQ must retire raw TS destination appending after the source tag slides out"
+            live_destination_plan_eligible(&track, &plan),
+            "a slid DSEQ remains eligible because the new epoch is written to a separate part"
         );
     }
 
@@ -2785,8 +2785,8 @@ mod destination_part_tests {
                     .expect("commit retained pre-discontinuity fMP4 segment");
             }
             assert!(
-                !live_destination_plan_eligible(&track, &plan),
-                "raw fMP4 appending must stop at an actual or slid-out discontinuity"
+                live_destination_plan_eligible(&track, &plan),
+                "fMP4 remains eligible because epoch and init-map runs are written to separate parts"
             );
         }
     }

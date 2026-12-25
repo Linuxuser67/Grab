@@ -186,6 +186,107 @@ async fn send_dash_request(
     }
 }
 
+/// Why a bounded DASH auxiliary response fetch failed.
+#[derive(Debug)]
+enum DashAuxiliaryFetchError {
+    Fetch,
+    TooLarge,
+}
+
+/// Fetch one DASH auxiliary resource with the guarded client and, when
+/// rejected with 403/429, one browser-emulated retry at the final URL.
+async fn send_dash_auxiliary_request(
+    client: &reqwest::Client,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    requested_url: &Url,
+    request: reqwest::Request,
+    deadline: tokio::time::Instant,
+    max_bytes: usize,
+    body_context: &'static str,
+) -> Result<(reqwest::StatusCode, Vec<u8>), DashAuxiliaryFetchError> {
+    let response = tokio::time::timeout_at(
+        deadline,
+        send_dash_request(client, origin_context, false, request),
+    )
+    .await
+    .map_err(|_| DashAuxiliaryFetchError::Fetch)?
+    .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
+    let status = response.status();
+
+    if let Some(emulated) = emulated {
+        let plan = crate::download_emulation::plan_emulated_retry(
+            status,
+            requested_url,
+            response.url(),
+            deadline,
+            false,
+            crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+        )
+        .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
+        if let Some(plan) = plan {
+            drop(response);
+            // Auxiliary DASH metadata requests omit Referer. Origin remains
+            // per-request and is recalculated for the final rejected URL.
+            let retry = emulated.request_with_origin(&plan.url, false, plan.include_origin);
+            let response = tokio::time::timeout_at(
+                plan.deadline,
+                emulated.send(retry, &plan.url, plan.remaining),
+            )
+            .await
+            .map_err(|_| DashAuxiliaryFetchError::Fetch)?
+            .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
+            let status = response.status();
+            if !status.is_success() {
+                return Ok((status, Vec::new()));
+            }
+
+            let max_bytes = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+            let content_length = response.content_length();
+            let stream = response.bytes_stream();
+            let body = crate::response_body::read_bounded_stream(
+                stream,
+                content_length,
+                max_bytes,
+                plan.deadline,
+            )
+            .await
+            .map_err(|error| match error {
+                crate::response_body::BoundedBodyError::TooLarge => {
+                    DashAuxiliaryFetchError::TooLarge
+                }
+                crate::response_body::BoundedBodyError::DeadlineExceeded
+                | crate::response_body::BoundedBodyError::Stream(_) => {
+                    DashAuxiliaryFetchError::Fetch
+                }
+            })?;
+            return Ok((status, body));
+        }
+    }
+
+    if !status.is_success() {
+        return Ok((status, Vec::new()));
+    }
+    let body = tokio::time::timeout_at(
+        deadline,
+        crate::manifest_intake::read_bounded_response_with_limit(
+            response,
+            max_bytes,
+            body_context,
+        ),
+    )
+    .await
+    .map_err(|_| DashAuxiliaryFetchError::Fetch)?
+    .map_err(|error| match error {
+        crate::manifest_intake::ManifestIntakeError::Unsupported(_) => {
+            DashAuxiliaryFetchError::TooLarge
+        }
+        _ => DashAuxiliaryFetchError::Fetch,
+    })?;
+    Ok((status, body))
+}
+
+
 impl DashManifestPlan {
     /// Whether any selectable DASH representation references a query-bearing resource URL.
     ///
@@ -1166,9 +1267,6 @@ struct PatchBudget {
 /// operation cap bound the whole patch, and the patched document must still
 /// fit the manifest size limit; any failure keeps the presentation on
 /// fallback instead of guessing.
-/// Resolve a DASH MPD PatchLocation with the manifest attempt's optional
-/// emulated client. This overload is exercised by the rejected-patch regression
-/// tests; the transport retry is intentionally not implemented in this RED commit.
 pub(crate) async fn resolve_patch_locations_with_emulated(
     client: &reqwest::Client,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
@@ -1177,9 +1275,9 @@ pub(crate) async fn resolve_patch_locations_with_emulated(
     manifest_url: &str,
     body: &str,
 ) -> Result<Option<String>, DashError> {
-    let _ = emulated;
-    resolve_patch_locations_with_context(
+    resolve_patch_locations_internal(
         client,
+        emulated,
         transport_policy,
         origin_context,
         manifest_url,
@@ -1188,8 +1286,28 @@ pub(crate) async fn resolve_patch_locations_with_emulated(
     .await
 }
 
+/// Resolve PatchLocation without browser emulation for parser/unit-test callers.
 pub(crate) async fn resolve_patch_locations_with_context(
     client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    resolve_patch_locations_internal(
+        client,
+        None,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        body,
+    )
+    .await
+}
+
+async fn resolve_patch_locations_internal(
+    client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &str,
@@ -1210,6 +1328,7 @@ pub(crate) async fn resolve_patch_locations_with_context(
     };
     let operations = match fetch_patch_document(
         client,
+        emulated,
         transport_policy,
         origin_context,
         &manifest_url,
@@ -1265,6 +1384,7 @@ pub(crate) fn strip_patch_locations(body: &str) -> Result<String, DashError> {
 
 async fn fetch_patch_document(
     client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &Url,
@@ -1285,30 +1405,28 @@ async fn fetch_patch_document(
         .checked_duration_since(tokio::time::Instant::now())
         .ok_or(DashError::PatchFetchFailed)?;
     let request = client
-        .get(url)
+        .get(url.clone())
         .timeout(remaining)
         .build()
         .map_err(|_| DashError::PatchFetchFailed)?;
-    let response = send_dash_request(client, origin_context, false, request)
-        .await
-        .map_err(|_| DashError::PatchFetchFailed)?;
-    if !response.status().is_success() {
-        return Err(DashError::PatchFetchFailed);
-    }
-    let bytes = tokio::time::timeout_at(
+    let (status, bytes) = send_dash_auxiliary_request(
+        client,
+        origin_context,
+        emulated,
+        &url,
+        request,
         budget.deadline,
-        crate::manifest_intake::read_bounded_response_with_limit(
-            response,
-            MAX_MANIFEST_BYTES,
-            "DASH patch",
-        ),
+        MAX_MANIFEST_BYTES,
+        "DASH patch",
     )
     .await
-    .map_err(|_| DashError::PatchFetchFailed)?
     .map_err(|error| match error {
-        crate::manifest_intake::ManifestIntakeError::Unsupported(_) => DashError::LimitExceeded,
-        _ => DashError::PatchFetchFailed,
+        DashAuxiliaryFetchError::TooLarge => DashError::LimitExceeded,
+        DashAuxiliaryFetchError::Fetch => DashError::PatchFetchFailed,
     })?;
+    if !status.is_success() {
+        return Err(DashError::PatchFetchFailed);
+    }
     budget.bytes = budget
         .bytes
         .checked_add(bytes.len())
@@ -1337,6 +1455,7 @@ struct XlinkBudget {
 #[derive(Clone, Copy)]
 struct XlinkRequestContext<'a> {
     client: &'a reqwest::Client,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &'a Url,
@@ -1357,9 +1476,15 @@ enum XlinkElementKind {
 /// original bytes) and the merged XML otherwise. Depth, link count, bytes and
 /// one deadline bound the whole merge; any failure keeps the presentation on
 /// fallback instead of guessing.
-/// Resolve DASH XLinks with the manifest attempt's optional emulated client.
-/// This overload is exercised by the rejected-XLink regression tests; the
-/// transport retry is intentionally not implemented in this RED commit.
+/// Resolve `xlink:href` on Period and AdaptationSet elements by fetching the
+/// linked MPD fragments through the guarded client and merging them into the
+/// document.
+///
+/// Returns `None` when the document links nothing (the caller keeps the
+/// original bytes) and the merged XML otherwise. Depth, link count, bytes and
+/// one deadline bound the whole merge; any failure keeps the presentation on
+/// fallback instead of guessing. Rejected auxiliary fetches may use the
+/// manifest attempt's single browser-emulated retry.
 pub(crate) async fn resolve_xlinks_with_emulated(
     client: &reqwest::Client,
     emulated: Option<&crate::download_emulation::EmulatedClient>,
@@ -1368,12 +1493,39 @@ pub(crate) async fn resolve_xlinks_with_emulated(
     manifest_url: &str,
     body: &str,
 ) -> Result<Option<String>, DashError> {
-    let _ = emulated;
-    resolve_xlinks_with_context(client, transport_policy, origin_context, manifest_url, body).await
+    resolve_xlinks_internal(
+        client,
+        emulated,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        body,
+    )
+    .await
 }
 
+/// Resolve XLinks without browser emulation for parser/unit-test callers.
 pub(crate) async fn resolve_xlinks_with_context(
     client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    resolve_xlinks_internal(
+        client,
+        None,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        body,
+    )
+    .await
+}
+
+async fn resolve_xlinks_internal(
+    client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &str,
@@ -1393,6 +1545,7 @@ pub(crate) async fn resolve_xlinks_with_context(
     };
     resolve_mpd_xlinks(
         client,
+        emulated,
         transport_policy,
         origin_context,
         &manifest_url,
@@ -1409,6 +1562,7 @@ pub(crate) async fn resolve_xlinks_with_context(
 
 async fn resolve_mpd_xlinks(
     client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &Url,
@@ -1431,6 +1585,7 @@ async fn resolve_mpd_xlinks(
     let mpd_root = serialized_mpd[root_start..=root_end].to_string();
     let request_context = XlinkRequestContext {
         client,
+        emulated,
         transport_policy,
         origin_context,
         manifest_url,
@@ -1459,6 +1614,7 @@ async fn resolve_mpd_xlinks(
         .await?;
         Box::pin(resolve_mpd_xlinks(
             client,
+            emulated,
             transport_policy,
             origin_context,
             manifest_url,
@@ -1495,6 +1651,7 @@ async fn resolve_mpd_xlinks(
             .await?;
             Box::pin(resolve_mpd_xlinks(
                 client,
+                emulated,
                 transport_policy,
                 origin_context,
                 manifest_url,
@@ -1542,23 +1699,28 @@ async fn fetch_xlink_document(
         .ok_or(DashError::UnsupportedAddressing)?;
     let http_request = request
         .client
-        .get(url)
+        .get(url.clone())
         .timeout(remaining)
         .build()
         .map_err(|_| DashError::UnsupportedAddressing)?;
-    let response = send_dash_request(request.client, request.origin_context, false, http_request)
-        .await
-        .map_err(|_| DashError::UnsupportedAddressing)?;
-    if !response.status().is_success() {
-        return Err(DashError::UnsupportedAddressing);
-    }
-    let bytes = crate::manifest_intake::read_bounded_response_with_limit(
-        response,
+    let (status, bytes) = send_dash_auxiliary_request(
+        request.client,
+        request.origin_context,
+        request.emulated,
+        &url,
+        http_request,
+        budget.deadline,
         MAX_MANIFEST_BYTES,
         "linked DASH element",
     )
     .await
-    .map_err(|_| DashError::UnsupportedAddressing)?;
+    .map_err(|error| match error {
+        DashAuxiliaryFetchError::TooLarge => DashError::LimitExceeded,
+        DashAuxiliaryFetchError::Fetch => DashError::UnsupportedAddressing,
+    })?;
+    if !status.is_success() {
+        return Err(DashError::UnsupportedAddressing);
+    }
     budget.bytes = budget
         .bytes
         .checked_add(bytes.len())

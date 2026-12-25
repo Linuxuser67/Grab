@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use futures_util::StreamExt as _;
 use reqwest::cookie::CookieStore as _;
 use url::Url;
 
@@ -457,6 +456,7 @@ impl EmulatedClient {
         include_origin: bool,
     ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
         // A buffered body is small, so keep a real total deadline here.
+        let deadline = tokio::time::Instant::now() + timeout;
         let request = self
             .request_with_origin(url, include_referer, include_origin)
             .timeout(timeout);
@@ -474,21 +474,24 @@ impl EmulatedClient {
         if !status.is_success() {
             return Ok((status, Vec::new(), server_now));
         }
-        if response
-            .content_length()
-            .is_some_and(|length| length > max_bytes as u64)
-        {
-            return Err("The emulated response exceeds its size limit".to_string());
-        }
-        let mut body = Vec::new();
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| error.to_string())?;
-            if body.len().saturating_add(chunk.len()) > max_bytes {
-                return Err("The emulated response exceeds its size limit".to_string());
+        let content_length = response.content_length();
+        let stream = response.bytes_stream();
+        let body = crate::response_body::read_bounded_stream(
+            stream,
+            content_length,
+            u64::try_from(max_bytes).unwrap_or(u64::MAX),
+            deadline,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::response_body::BoundedBodyError::TooLarge => {
+                "The emulated response exceeds its size limit".to_string()
             }
-            body.extend_from_slice(&chunk);
-        }
+            crate::response_body::BoundedBodyError::DeadlineExceeded => {
+                "The emulated retry timed out".to_string()
+            }
+            crate::response_body::BoundedBodyError::Stream(error) => error.to_string(),
+        })?;
         Ok((status, body, server_now))
     }
 }

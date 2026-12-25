@@ -11,6 +11,27 @@ pub(crate) enum BoundedBodyError<E> {
     Stream(E),
 }
 
+impl<E: std::fmt::Display> std::fmt::Display for BoundedBodyError<E> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge => formatter.write_str("response body exceeded the byte limit"),
+            Self::DeadlineExceeded => {
+                formatter.write_str("response body read exceeded the deadline")
+            }
+            Self::Stream(error) => write!(formatter, "response body stream failed: {error}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for BoundedBodyError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Stream(error) => Some(error),
+            Self::TooLarge | Self::DeadlineExceeded => None,
+        }
+    }
+}
+
 /// Read a response stream without buffering beyond its byte cap or deadline.
 ///
 /// The optional Content-Length is checked before polling the stream. The
@@ -43,6 +64,12 @@ where
         };
         let chunk = chunk.map_err(BoundedBodyError::Stream)?;
         let chunk = chunk.as_ref();
+        if chunk.is_empty() {
+            // An endless run of empty chunks would spin at full speed until
+            // the deadline, so let the runtime schedule other work.
+            tokio::task::yield_now().await;
+            continue;
+        }
         let chunk_len = u64::try_from(chunk.len()).map_err(|_| BoundedBodyError::TooLarge)?;
         body_len = body_len
             .checked_add(chunk_len)

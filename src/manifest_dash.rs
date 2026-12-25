@@ -765,12 +765,9 @@ async fn read_emulated_sidx_response(
     use crate::response_body::BoundedBodyError;
 
     let max_bytes = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-    crate::response_body::read_bounded_stream(
-        response.bytes_stream(),
-        response.content_length(),
-        max_bytes,
-        deadline,
-    )
+    let content_length = response.content_length();
+    let stream = response.bytes_stream();
+    crate::response_body::read_bounded_stream(stream, content_length, max_bytes, deadline)
     .await
     .map_err(|error| match error {
         BoundedBodyError::TooLarge => SegmentIndexError::Unsupported(format!(

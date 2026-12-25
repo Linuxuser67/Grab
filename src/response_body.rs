@@ -1,6 +1,7 @@
 //! Streaming response-body limits shared by network callers.
 
 /// Why a bounded streaming response read failed.
+#[derive(Debug)]
 pub(crate) enum BoundedBodyError<E> {
     /// The advertised or received body exceeded the caller's byte limit.
     TooLarge,

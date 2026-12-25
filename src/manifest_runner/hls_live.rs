@@ -5109,11 +5109,18 @@ mod destination_part_tests {
         )
         .expect("first plan");
         let mut accumulator = HlsLiveAccumulator::new();
-        let first_update = accumulator.prepare_update(&first_plan).expect("first update");
+        let first_update = accumulator
+            .prepare_update(&first_plan)
+            .expect("first update");
         let mut staged = std::collections::HashMap::new();
-        let bytes = stage_unstaged_resources(&first_update.resources, &video_dir, 30, &mut staged).await;
-        accumulator.commit_update_with_budget(first_update, bytes, 0).expect("first commit");
-        write_live_playlist(&video_dir, &accumulator).await.expect("first playlist");
+        let bytes =
+            stage_unstaged_resources(&first_update.resources, &video_dir, 30, &mut staged).await;
+        accumulator
+            .commit_update_with_budget(first_update, bytes, 0)
+            .expect("first commit");
+        write_live_playlist(&video_dir, &accumulator)
+            .await
+            .expect("first playlist");
 
         let fixture = DestinationPartFixture {
             staging_root: staging.path(),
@@ -5144,7 +5151,10 @@ mod destination_part_tests {
         for name in ["init-a.mp4", "100.m4s", "101.m4s"] {
             expected_first.extend_from_slice(staged_body(&staged, &first_plan.resources, name));
         }
-        assert_eq!(tokio::fs::read(&first_part).await.expect("read first part"), expected_first);
+        assert_eq!(
+            tokio::fs::read(&first_part).await.expect("read first part"),
+            expected_first
+        );
 
         let next_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
@@ -5155,16 +5165,27 @@ mod destination_part_tests {
             live_destination_plan_eligible(&track, &next_plan),
             "a compatible format change at an epoch boundary must rotate, not retire, the destination writer"
         );
-        let next_update = track.accumulator.prepare_update(&next_plan).expect("next update");
-        let bytes = stage_unstaged_resources(&next_update.resources, &video_dir, 40, &mut staged).await;
-        track.accumulator.commit_update_with_budget(next_update, bytes, 0).expect("next commit");
-        write_live_playlist(&video_dir, &track.accumulator).await.expect("next playlist");
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("next update");
+        let bytes =
+            stage_unstaged_resources(&next_update.resources, &video_dir, 40, &mut staged).await;
+        track
+            .accumulator
+            .commit_update_with_budget(next_update, bytes, 0)
+            .expect("next commit");
+        write_live_playlist(&video_dir, &track.accumulator)
+            .await
+            .expect("next playlist");
         append_live_hls_destination_part(&mut track, &mut abort)
             .await
             .expect("append second epoch");
 
         assert_eq!(
-            tokio::fs::read(&first_part).await.expect("read closed first part"),
+            tokio::fs::read(&first_part)
+                .await
+                .expect("read closed first part"),
             expected_first,
             "the closed epoch part must remain unchanged"
         );
@@ -5174,7 +5195,9 @@ mod destination_part_tests {
             expected_second.extend_from_slice(staged_body(&staged, &next_plan.resources, name));
         }
         assert_eq!(
-            tokio::fs::read(&second_part).await.expect("read rotated second part"),
+            tokio::fs::read(&second_part)
+                .await
+                .expect("read rotated second part"),
             expected_second,
             "each epoch part must start with an init section and contain only that epoch's media"
         );
@@ -5201,10 +5224,15 @@ mod destination_part_tests {
         )
         .expect("first plan");
         let mut accumulator = HlsLiveAccumulator::new();
-        let first_update = accumulator.prepare_update(&first_plan).expect("first update");
+        let first_update = accumulator
+            .prepare_update(&first_plan)
+            .expect("first update");
         let mut staged = std::collections::HashMap::new();
-        let bytes = stage_unstaged_resources(&first_update.resources, &video_dir, 30, &mut staged).await;
-        accumulator.commit_update_with_budget(first_update, bytes, 0).expect("first commit");
+        let bytes =
+            stage_unstaged_resources(&first_update.resources, &video_dir, 30, &mut staged).await;
+        accumulator
+            .commit_update_with_budget(first_update, bytes, 0)
+            .expect("first commit");
 
         let fixture = DestinationPartFixture {
             staging_root: staging.path(),
@@ -5244,17 +5272,29 @@ mod destination_part_tests {
             live_destination_plan_eligible(&track, &next_plan),
             "a discontinuity does not change TS format eligibility; it creates a new part"
         );
-        let next_update = track.accumulator.prepare_update(&next_plan).expect("next update");
-        let bytes = stage_unstaged_resources(&next_update.resources, &video_dir, 40, &mut staged).await;
-        track.accumulator.commit_update_with_budget(next_update, bytes, 0).expect("next commit");
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("next update");
+        let bytes =
+            stage_unstaged_resources(&next_update.resources, &video_dir, 40, &mut staged).await;
+        track
+            .accumulator
+            .commit_update_with_budget(next_update, bytes, 0)
+            .expect("next commit");
         append_live_hls_destination_part(&mut track, &mut abort)
             .await
             .expect("append second epoch");
 
-        assert_eq!(tokio::fs::read(&first_part).await.expect("read first part"), expected_first);
+        assert_eq!(
+            tokio::fs::read(&first_part).await.expect("read first part"),
+            expected_first
+        );
         let second_part = destination_dir.path().join("recording.83.video-1.part");
         assert_eq!(
-            tokio::fs::read(&second_part).await.expect("read second part"),
+            tokio::fs::read(&second_part)
+                .await
+                .expect("read second part"),
             staged_body(&staged, &next_plan.resources, "102.ts"),
             "the second TS part must contain only the new discontinuity epoch"
         );
@@ -5281,11 +5321,18 @@ mod destination_part_tests {
         )
         .expect("first plan");
         let mut accumulator = HlsLiveAccumulator::new();
-        let first_update = accumulator.prepare_update(&first_plan).expect("first update");
+        let first_update = accumulator
+            .prepare_update(&first_plan)
+            .expect("first update");
         let mut staged = std::collections::HashMap::new();
-        let bytes = stage_unstaged_resources(&first_update.resources, &video_dir, 30, &mut staged).await;
-        accumulator.commit_update_with_budget(first_update, bytes, 0).expect("first commit");
-        write_live_playlist(&video_dir, &accumulator).await.expect("first playlist");
+        let bytes =
+            stage_unstaged_resources(&first_update.resources, &video_dir, 30, &mut staged).await;
+        accumulator
+            .commit_update_with_budget(first_update, bytes, 0)
+            .expect("first commit");
+        write_live_playlist(&video_dir, &accumulator)
+            .await
+            .expect("first playlist");
 
         let fixture = DestinationPartFixture {
             staging_root: staging.path(),
@@ -5326,16 +5373,27 @@ mod destination_part_tests {
             live_destination_plan_eligible(&track, &next_plan),
             "a new init map is a rotation boundary, not a destination format failure"
         );
-        let next_update = track.accumulator.prepare_update(&next_plan).expect("next update");
-        let bytes = stage_unstaged_resources(&next_update.resources, &video_dir, 40, &mut staged).await;
-        track.accumulator.commit_update_with_budget(next_update, bytes, 0).expect("next commit");
-        write_live_playlist(&video_dir, &track.accumulator).await.expect("next playlist");
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("next update");
+        let bytes =
+            stage_unstaged_resources(&next_update.resources, &video_dir, 40, &mut staged).await;
+        track
+            .accumulator
+            .commit_update_with_budget(next_update, bytes, 0)
+            .expect("next commit");
+        write_live_playlist(&video_dir, &track.accumulator)
+            .await
+            .expect("next playlist");
         append_live_hls_destination_part(&mut track, &mut abort)
             .await
             .expect("append second init");
 
         assert_eq!(
-            tokio::fs::read(&first_part).await.expect("read closed first part"),
+            tokio::fs::read(&first_part)
+                .await
+                .expect("read closed first part"),
             expected_first
         );
         let second_part = destination_dir.path().join("recording.82.video-1.part");
@@ -5345,7 +5403,9 @@ mod destination_part_tests {
         ]
         .concat();
         assert_eq!(
-            tokio::fs::read(&second_part).await.expect("read rotated part"),
+            tokio::fs::read(&second_part)
+                .await
+                .expect("read rotated part"),
             expected_second
         );
         assert_eq!(
@@ -5354,7 +5414,6 @@ mod destination_part_tests {
             "multi-init fMP4 must finish through staged playlist muxing"
         );
     }
-
 }
 
 #[cfg(test)]

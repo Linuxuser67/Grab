@@ -479,7 +479,11 @@ pub(crate) fn http_client_and_policy_for_manual_redirects(
     let client = apply_proxies(builder, proxy)
         .build()
         .map_err(|error| error.to_string())?;
-    Ok(GuardedClient { client, hosts })
+    Ok(GuardedClient {
+        client,
+        hosts,
+        default_source_headers: false,
+    })
 }
 
 /// Jar-backed manual-redirect client paired with its public-DNS policy.
@@ -496,7 +500,11 @@ pub(crate) fn http_client_and_policy_with_jar(
     let client = apply_proxies(builder, proxy)
         .build()
         .map_err(|error| error.to_string())?;
-    Ok(GuardedClient { client, hosts })
+    Ok(GuardedClient {
+        client,
+        hosts,
+        default_source_headers: false,
+    })
 }
 
 fn same_origin(left: &url::Url, right: &url::Url) -> bool {
@@ -638,7 +646,7 @@ async fn execute_following_redirects(
 mod browser_referer_tests {
     use super::{
         DEFAULT_USER_AGENT, guarded_manifest_clients_with_shared_dns_policy, http_client_for,
-        source_referer_headers,
+        public_dns_policy, source_referer_headers,
     };
     use crate::referrer::{RefererContext, origin_for_target};
 
@@ -842,9 +850,15 @@ mod browser_referer_tests {
             request
         });
 
-        let (primary, fallback) =
-            guarded_manifest_clients_with_shared_dns_policy(None, None, None, None, &target_url)
-                .expect("build guarded manifest clients");
+        let (primary, fallback) = guarded_manifest_clients_with_shared_dns_policy(
+            None,
+            None,
+            None,
+            None,
+            &target_url,
+            &public_dns_policy(),
+        )
+        .expect("build guarded manifest clients");
         assert!(
             fallback.is_none(),
             "a request without source headers has no header-free fallback client"
@@ -954,6 +968,7 @@ mod browser_referer_tests {
             None,
             Some(referer_context),
             &first_url,
+            &public_dns_policy(),
         )
         .expect("build guarded manifest clients");
         let request = primary
@@ -1077,6 +1092,7 @@ mod browser_referer_tests {
             None,
             Some(referer_context),
             &playlist_url,
+            &public_dns_policy(),
         )
         .expect("build guarded manifest clients");
         let request = primary
@@ -1283,11 +1299,13 @@ pub(crate) fn http_clients_with_shared_dns_policy(
     user_agent: Option<&str>,
     primary_headers: reqwest::header::HeaderMap,
     target_url: &str,
+    hosts: &PublicDnsPolicy,
 ) -> Result<(reqwest::Client, reqwest::Client), String> {
     validate_client_pair_arguments(proxy, &jar, user_agent, target_url)?;
 
-    let ((primary_redirect, primary_resolver), (fallback_redirect, fallback_resolver)) =
-        guarded_network_policy_pair();
+    let (primary_redirect, primary_resolver) = guarded_network_policy_with_hosts(Arc::clone(hosts));
+    let (fallback_redirect, fallback_resolver) =
+        guarded_network_policy_with_hosts(Arc::clone(hosts));
     let primary_builder = client_builder_with_policy(primary_redirect, primary_resolver)
         .default_headers(primary_headers);
     let fallback_builder = client_builder_with_policy(fallback_redirect, fallback_resolver);
@@ -1312,10 +1330,11 @@ pub(crate) fn guarded_manifest_clients_with_shared_dns_policy(
     user_agent: Option<&str>,
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     target_url: &str,
+    hosts: &PublicDnsPolicy,
 ) -> Result<(GuardedClient, Option<GuardedClient>), String> {
     validate_client_pair_arguments(proxy, &jar, user_agent, target_url)?;
 
-    let hosts = public_dns_policy();
+    let hosts = Arc::clone(hosts);
     let (_, primary_resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
     let (_, fallback_resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
     let primary_headers = source_referer_headers(referer_context);
@@ -1343,12 +1362,18 @@ pub(crate) fn guarded_manifest_clients_with_shared_dns_policy(
                 })?,
         )
     };
+    let carries_source_headers = !primary_headers.is_empty();
     Ok((
         GuardedClient {
             client: primary,
             hosts: Arc::clone(&hosts),
+            default_source_headers: carries_source_headers,
         },
-        fallback.map(|client| GuardedClient { client, hosts }),
+        fallback.map(|client| GuardedClient {
+            client,
+            hosts,
+            default_source_headers: false,
+        }),
     ))
 }
 
@@ -1861,6 +1886,10 @@ impl std::error::Error for GuardedRequestError {
 pub(crate) struct GuardedClient {
     client: reqwest::Client,
     hosts: PublicDnsPolicy,
+    /// Whether this client attaches the source page's Referer as a default
+    /// header. Such a client must never be used for a source-origin-only
+    /// request: after a redirect reqwest would re-apply the stale Referer.
+    default_source_headers: bool,
 }
 
 impl GuardedClient {
@@ -1884,6 +1913,15 @@ impl GuardedClient {
         request: reqwest::Request,
         source_page: Option<&str>,
     ) -> Result<reqwest::Response, GuardedRequestError> {
+        if self.default_source_headers {
+            // reqwest re-applies the client's default headers on every execute,
+            // so a redirected hop would carry the stale Referer the caller
+            // asked to omit. Refuse instead of trusting the caller.
+            return Err(GuardedRequestError::Policy(
+                "the source-header client cannot be used without its header-free fallback"
+                    .to_string(),
+            ));
+        }
         execute_following_redirects(&self.client, None, request, &self.hosts, source_page).await
     }
 
@@ -2057,6 +2095,7 @@ fn guarded_network_policy() -> GuardedNetworkPolicy {
 }
 
 /// Build two guarded policies for one attempt; redirects and DNS filtering share one cache.
+#[cfg(test)]
 fn guarded_network_policy_pair() -> (GuardedNetworkPolicy, GuardedNetworkPolicy) {
     let public_dns_hosts = public_dns_policy();
     (

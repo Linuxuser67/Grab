@@ -201,8 +201,7 @@ async fn inspect_response_headers(
             deadline,
             used_source_header_fallback,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
-        )
-        .map_err(|_| "The direct-resource probe timed out".to_string())?;
+        );
         if let Some(plan) = plan
             && let Some(retried) = send_emulated_probe(
                 emulated,

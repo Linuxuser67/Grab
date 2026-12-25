@@ -140,8 +140,7 @@ async fn fetch_remote_torrent_bytes_with_emulated(
             deadline,
             false,
             crate::download_emulation::RetryHeaderPolicy::RefererOnly,
-        )
-        .map_err(|_| TorrentFetchError::TimedOut)?;
+        );
         if let Some(plan) = plan {
             // The guarded client has already checked redirects and DNS. Retry
             // only the final rejected URL; navigation retries keep Referer only.

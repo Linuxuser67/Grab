@@ -700,6 +700,8 @@ pub(crate) fn build_manifest_attempt_clients(
     target_url: &str,
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_referer_headers(referer_context);
+    // One public-DNS cache for every client of this attempt.
+    let hosts = crate::download_net::public_dns_policy();
     let (origin_primary, origin_without_source_headers) =
         crate::download_net::guarded_manifest_clients_with_shared_dns_policy(
             proxy,
@@ -707,6 +709,7 @@ pub(crate) fn build_manifest_attempt_clients(
             user_agent,
             referer_context,
             target_url,
+            &hosts,
         )?;
     let origin_context = ManifestOriginContext {
         primary: origin_primary,
@@ -723,6 +726,7 @@ pub(crate) fn build_manifest_attempt_clients(
                 user_agent,
                 source_headers,
                 target_url,
+                &hosts,
             )?;
         return Ok(ManifestAttemptClients {
             primary,
@@ -2516,10 +2520,8 @@ async fn fetch_manifest_once_with_options(
             deadline.0,
             used_source_header_fallback,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
-        )
-        .map_err(|_| {
-            ManifestIntakeError::Retryable(gettext("The stream manifest lookup timed out"))
-        })?;
+        );
+
         if let Some(plan) = plan
             && emulated.try_claim_retry()
         {
@@ -3476,7 +3478,6 @@ video.m3u8
             false,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        .expect("same-origin retry deadline")
         .expect("same-origin retry plan");
         assert!(same.include_referer);
         assert!(same.include_origin);
@@ -3490,7 +3491,6 @@ video.m3u8
                 false,
                 crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
             )
-            .expect("cross-origin retry deadline")
             .expect("cross-origin retry plan");
             assert!(!cross.include_referer);
             assert!(cross.include_origin);
@@ -3504,7 +3504,6 @@ video.m3u8
             true,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        .expect("header-free retry deadline")
         .expect("header-free retry plan");
         assert!(!fallback.include_referer);
         assert!(!fallback.include_origin);

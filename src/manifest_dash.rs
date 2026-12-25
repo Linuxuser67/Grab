@@ -1561,8 +1561,7 @@ async fn resolve_xlinks_internal(
         origin_context,
         manifest_url: &manifest_url,
     };
-    resolve_mpd_xlinks(request_context, &mut mpd, 0, &mut budget)
-    .await?;
+    resolve_mpd_xlinks(request_context, &mut mpd, 0, &mut budget).await?;
     if !budget.resolved {
         return Ok(None);
     }
@@ -1617,13 +1616,7 @@ async fn resolve_mpd_xlinks(
             budget,
         )
         .await?;
-        Box::pin(resolve_mpd_xlinks(
-            resolver,
-            &mut linked,
-            depth + 1,
-            budget,
-        ))
-        .await?;
+        Box::pin(resolve_mpd_xlinks(resolver, &mut linked, depth + 1, budget)).await?;
         if linked.periods.is_empty() {
             return Err(DashError::UnsupportedAddressing);
         }

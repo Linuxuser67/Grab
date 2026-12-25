@@ -1218,8 +1218,14 @@ pub(crate) async fn cleanup_destination_part_for_index(
     let candidates = [
         filename.to_string(),
         track.part_filename_for_index(crate::manifest_destination::TrackFileFormat::Ts, part_index),
-        track.part_filename_for_index(crate::manifest_destination::TrackFileFormat::Mp4, part_index),
-        track.part_filename_for_index(crate::manifest_destination::TrackFileFormat::Vtt, part_index),
+        track.part_filename_for_index(
+            crate::manifest_destination::TrackFileFormat::Mp4,
+            part_index,
+        ),
+        track.part_filename_for_index(
+            crate::manifest_destination::TrackFileFormat::Vtt,
+            part_index,
+        ),
     ];
     for candidate in candidates {
         remove_regular_file_if_present(

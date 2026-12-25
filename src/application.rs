@@ -60,7 +60,7 @@ impl From<crate::download_emulation::EmulatedSendError> for TorrentFetchError {
     fn from(error: crate::download_emulation::EmulatedSendError) -> Self {
         match error {
             crate::download_emulation::EmulatedSendError::TimedOut => Self::TimedOut,
-            crate::download_emulation::EmulatedSendError::Failed(message) => {
+            crate::download_emulation::EmulatedSendError::Failed { message, .. } => {
                 Self::Failed(crate::backend_debug::redact_query_tokens(&message))
             }
         }
@@ -1495,9 +1495,13 @@ mod tests {
             TorrentFetchError::TimedOut
         );
         assert_eq!(
-            TorrentFetchError::from(crate::download_emulation::EmulatedSendError::Failed(
-                "Could not retry the .torrent link with browser emulation: HTTP 403".to_string()
-            )),
+            TorrentFetchError::from(
+                crate::download_emulation::EmulatedSendError::Failed {
+                    message: "Could not retry the .torrent link with browser emulation: HTTP 403"
+                        .to_string(),
+                    source: None,
+                }
+            ),
             TorrentFetchError::Failed(
                 "Could not retry the .torrent link with browser emulation: HTTP 403".to_string()
             ),

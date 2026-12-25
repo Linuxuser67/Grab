@@ -102,12 +102,18 @@ enum EmulatedRequestKind {
 }
 
 /// Failure while sending a browser-emulated retry.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum EmulatedSendError {
     #[error("The emulated retry timed out")]
     TimedOut,
-    #[error("{0}")]
-    Failed(String),
+    /// The retry could not be sent. `message` is the user-facing text; the
+    /// transport cause stays reachable through `source()`.
+    #[error("{message}")]
+    Failed {
+        message: String,
+        #[source]
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
 }
 
 /// One attempt's browser-emulated client.
@@ -416,10 +422,11 @@ impl EmulatedClient {
             let public_only = !crate::download_net::is_local_or_private_host(host);
             crate::download_net::lookup_guarded_addresses(host, public_only)
                 .await
-                .map_err(|error| {
-                    EmulatedSendError::Failed(format!(
+                .map_err(|error| EmulatedSendError::Failed {
+                    message: format!(
                         "The emulated retry destination is not permitted: {error}"
-                    ))
+                    ),
+                    source: None,
                 })?;
         }
         // The outer timeout covers headers; the per-read timeout covers a
@@ -427,7 +434,10 @@ impl EmulatedClient {
         let response = tokio::time::timeout(timeout, request.read_timeout(timeout).send())
             .await
             .map_err(|_| EmulatedSendError::TimedOut)?
-            .map_err(|error| EmulatedSendError::Failed(error.to_string()))?;
+            .map_err(|error| EmulatedSendError::Failed {
+                message: error.to_string(),
+                source: Some(Box::new(error)),
+            })?;
         // reqwest's clients update the attempt jar automatically; the retry
         // must not lose a rotated session cookie.
         if let Some(jar) = self.jar.as_ref() {

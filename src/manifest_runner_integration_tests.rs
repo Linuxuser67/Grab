@@ -2082,10 +2082,16 @@ async fn finish_with_staged_segments_but_no_local_playlist_fails_loudly() {
     })
     .await;
 
-    let error = prepared.expect_err(
-        "a finish with staged segments but no local playlist must fail loudly, \
-         not silently abort into the generic interrupted outcome",
-    );
+    let error = match prepared {
+        Err(error) => error,
+        Ok(LiveCapturePreparation::Stopped(outcome)) => panic!(
+            "a finish with staged segments but no local playlist must fail loudly, \
+             not silently stop as {outcome:?}"
+        ),
+        Ok(LiveCapturePreparation::Ready { .. }) => {
+            panic!("a finish without a staged playlist must not reach finalization")
+        }
+    };
     assert!(
         matches!(error, ManifestRunError::Failed(ref message)
             if message == "The saved live HLS recording is no longer available"),

@@ -3026,10 +3026,7 @@ mod destination_part_tests {
             .await
             .expect("a committed part-only poll must write the local playlist");
         assert!(
-            directory
-                .path()
-                .join("local.m3u8.grab-journal-v2")
-                .exists(),
+            directory.path().join("local.m3u8.grab-journal-v2").exists(),
             "the journal stamp is written beside the local playlist"
         );
         let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(

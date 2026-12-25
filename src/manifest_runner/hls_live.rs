@@ -2178,6 +2178,11 @@ pub(super) async fn run_live_hls_tracks(
     let destination_format = match standard_destination_format {
         Some(crate::media_types::ManifestContainer::Ts) => TrackFileFormat::Ts,
         Some(crate::media_types::ManifestContainer::Mp4) => TrackFileFormat::Mp4,
+        Some(crate::media_types::ManifestContainer::Mkv) => {
+            return Err(ManifestRunError::Failed(
+                "Live HLS destination parts do not support MKV container input".to_string(),
+            ));
+        }
         None if plain_ts_parts || aes128_ts_parts => TrackFileFormat::Ts,
         None => TrackFileFormat::Mp4,
     };

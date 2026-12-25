@@ -186,6 +186,113 @@ async fn send_dash_request(
     }
 }
 
+/// Network state and deadline shared by one DASH auxiliary request.
+#[derive(Clone, Copy)]
+struct DashAuxiliaryRequestContext<'a> {
+    client: &'a reqwest::Client,
+    origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
+    deadline: tokio::time::Instant,
+}
+
+/// Why a bounded DASH auxiliary response fetch failed.
+#[derive(Debug)]
+enum DashAuxiliaryFetchError {
+    Fetch,
+    TooLarge,
+}
+
+/// Fetch one DASH auxiliary resource with the guarded client and, when
+/// rejected with 403/429, one browser-emulated retry at the final URL.
+async fn send_dash_auxiliary_request(
+    request_context: DashAuxiliaryRequestContext<'_>,
+    requested_url: &Url,
+    request: reqwest::Request,
+    max_bytes: usize,
+    body_context: &'static str,
+) -> Result<(reqwest::StatusCode, Vec<u8>), DashAuxiliaryFetchError> {
+    let response = tokio::time::timeout_at(
+        request_context.deadline,
+        send_dash_request(
+            request_context.client,
+            request_context.origin_context,
+            false,
+            request,
+        ),
+    )
+    .await
+    .map_err(|_| DashAuxiliaryFetchError::Fetch)?
+    .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
+    let status = response.status();
+
+    if let Some(emulated) = request_context.emulated {
+        let plan = crate::download_emulation::plan_emulated_retry(
+            status,
+            requested_url,
+            response.url(),
+            request_context.deadline,
+            false,
+            crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
+        )
+        .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
+        if let Some(plan) = plan {
+            drop(response);
+            // Auxiliary DASH metadata requests omit Referer. Origin remains
+            // per-request and is recalculated for the final rejected URL.
+            let retry = emulated.request_with_origin(&plan.url, false, plan.include_origin);
+            let response = tokio::time::timeout_at(
+                plan.deadline,
+                emulated.send(retry, &plan.url, plan.remaining),
+            )
+            .await
+            .map_err(|_| DashAuxiliaryFetchError::Fetch)?
+            .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
+            let status = response.status();
+            if !status.is_success() {
+                return Ok((status, Vec::new()));
+            }
+
+            let max_bytes = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+            let content_length = response.content_length();
+            let stream = response.bytes_stream();
+            let body = crate::response_body::read_bounded_stream(
+                stream,
+                content_length,
+                max_bytes,
+                plan.deadline,
+            )
+            .await
+            .map_err(|error| match error {
+                crate::response_body::BoundedBodyError::TooLarge => {
+                    DashAuxiliaryFetchError::TooLarge
+                }
+                crate::response_body::BoundedBodyError::DeadlineExceeded
+                | crate::response_body::BoundedBodyError::Stream(_) => {
+                    DashAuxiliaryFetchError::Fetch
+                }
+            })?;
+            return Ok((status, body));
+        }
+    }
+
+    if !status.is_success() {
+        return Ok((status, Vec::new()));
+    }
+    let body = tokio::time::timeout_at(
+        request_context.deadline,
+        crate::manifest_intake::read_bounded_response_with_limit(response, max_bytes, body_context),
+    )
+    .await
+    .map_err(|_| DashAuxiliaryFetchError::Fetch)?
+    .map_err(|error| match error {
+        crate::manifest_intake::ManifestIntakeError::Unsupported(_) => {
+            DashAuxiliaryFetchError::TooLarge
+        }
+        _ => DashAuxiliaryFetchError::Fetch,
+    })?;
+    Ok((status, body))
+}
+
 impl DashManifestPlan {
     /// Whether any selectable DASH representation references a query-bearing resource URL.
     ///
@@ -1166,8 +1273,48 @@ struct PatchBudget {
 /// operation cap bound the whole patch, and the patched document must still
 /// fit the manifest size limit; any failure keeps the presentation on
 /// fallback instead of guessing.
+pub(crate) async fn resolve_patch_locations_with_emulated(
+    client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    resolve_patch_locations_internal(
+        client,
+        emulated,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        body,
+    )
+    .await
+}
+
+/// Resolve PatchLocation without browser emulation for parser/unit-test callers.
+#[cfg(test)]
 pub(crate) async fn resolve_patch_locations_with_context(
     client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    resolve_patch_locations_internal(
+        client,
+        None,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        body,
+    )
+    .await
+}
+
+async fn resolve_patch_locations_internal(
+    client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &str,
@@ -1188,6 +1335,7 @@ pub(crate) async fn resolve_patch_locations_with_context(
     };
     let operations = match fetch_patch_document(
         client,
+        emulated,
         transport_policy,
         origin_context,
         &manifest_url,
@@ -1243,6 +1391,7 @@ pub(crate) fn strip_patch_locations(body: &str) -> Result<String, DashError> {
 
 async fn fetch_patch_document(
     client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &Url,
@@ -1263,30 +1412,30 @@ async fn fetch_patch_document(
         .checked_duration_since(tokio::time::Instant::now())
         .ok_or(DashError::PatchFetchFailed)?;
     let request = client
-        .get(url)
+        .get(url.clone())
         .timeout(remaining)
         .build()
         .map_err(|_| DashError::PatchFetchFailed)?;
-    let response = send_dash_request(client, origin_context, false, request)
-        .await
-        .map_err(|_| DashError::PatchFetchFailed)?;
-    if !response.status().is_success() {
-        return Err(DashError::PatchFetchFailed);
-    }
-    let bytes = tokio::time::timeout_at(
-        budget.deadline,
-        crate::manifest_intake::read_bounded_response_with_limit(
-            response,
-            MAX_MANIFEST_BYTES,
-            "DASH patch",
-        ),
+    let (status, bytes) = send_dash_auxiliary_request(
+        DashAuxiliaryRequestContext {
+            client,
+            origin_context,
+            emulated,
+            deadline: budget.deadline,
+        },
+        &url,
+        request,
+        MAX_MANIFEST_BYTES,
+        "DASH patch",
     )
     .await
-    .map_err(|_| DashError::PatchFetchFailed)?
     .map_err(|error| match error {
-        crate::manifest_intake::ManifestIntakeError::Unsupported(_) => DashError::LimitExceeded,
-        _ => DashError::PatchFetchFailed,
+        DashAuxiliaryFetchError::TooLarge => DashError::LimitExceeded,
+        DashAuxiliaryFetchError::Fetch => DashError::PatchFetchFailed,
     })?;
+    if !status.is_success() {
+        return Err(DashError::PatchFetchFailed);
+    }
     budget.bytes = budget
         .bytes
         .checked_add(bytes.len())
@@ -1313,8 +1462,18 @@ struct XlinkBudget {
 }
 
 #[derive(Clone, Copy)]
+struct XlinkResolverContext<'a> {
+    client: &'a reqwest::Client,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &'a Url,
+}
+
+#[derive(Clone, Copy)]
 struct XlinkRequestContext<'a> {
     client: &'a reqwest::Client,
+    emulated: Option<&'a crate::download_emulation::EmulatedClient>,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     origin_context: Option<&'a crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &'a Url,
@@ -1334,9 +1493,50 @@ enum XlinkElementKind {
 /// Returns `None` when the document links nothing (the caller keeps the
 /// original bytes) and the merged XML otherwise. Depth, link count, bytes and
 /// one deadline bound the whole merge; any failure keeps the presentation on
-/// fallback instead of guessing.
+/// fallback instead of guessing. Rejected auxiliary fetches may use the
+/// manifest attempt's single browser-emulated retry.
+pub(crate) async fn resolve_xlinks_with_emulated(
+    client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    resolve_xlinks_internal(
+        client,
+        emulated,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        body,
+    )
+    .await
+}
+
+/// Resolve XLinks without browser emulation for parser/unit-test callers.
+#[cfg(test)]
 pub(crate) async fn resolve_xlinks_with_context(
     client: &reqwest::Client,
+    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
+    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
+    manifest_url: &str,
+    body: &str,
+) -> Result<Option<String>, DashError> {
+    resolve_xlinks_internal(
+        client,
+        None,
+        transport_policy,
+        origin_context,
+        manifest_url,
+        body,
+    )
+    .await
+}
+
+async fn resolve_xlinks_internal(
+    client: &reqwest::Client,
+    emulated: Option<&crate::download_emulation::EmulatedClient>,
     transport_policy: crate::manifest_intake::ManifestTransportPolicy,
     origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
     manifest_url: &str,
@@ -1354,16 +1554,14 @@ pub(crate) async fn resolve_xlinks_with_context(
         links: 0,
         resolved: false,
     };
-    resolve_mpd_xlinks(
+    let request_context = XlinkResolverContext {
         client,
+        emulated,
         transport_policy,
         origin_context,
-        &manifest_url,
-        &mut mpd,
-        0,
-        &mut budget,
-    )
-    .await?;
+        manifest_url: &manifest_url,
+    };
+    resolve_mpd_xlinks(request_context, &mut mpd, 0, &mut budget).await?;
     if !budget.resolved {
         return Ok(None);
     }
@@ -1371,10 +1569,7 @@ pub(crate) async fn resolve_xlinks_with_context(
 }
 
 async fn resolve_mpd_xlinks(
-    client: &reqwest::Client,
-    transport_policy: crate::manifest_intake::ManifestTransportPolicy,
-    origin_context: Option<&crate::manifest_intake::ManifestOriginContext>,
-    manifest_url: &Url,
+    resolver: XlinkResolverContext<'_>,
     mpd: &mut broadcast_dash::Mpd,
     depth: u8,
     budget: &mut XlinkBudget,
@@ -1393,10 +1588,11 @@ async fn resolve_mpd_xlinks(
         .ok_or(DashError::Parse)?;
     let mpd_root = serialized_mpd[root_start..=root_end].to_string();
     let request_context = XlinkRequestContext {
-        client,
-        transport_policy,
-        origin_context,
-        manifest_url,
+        client: resolver.client,
+        emulated: resolver.emulated,
+        transport_policy: resolver.transport_policy,
+        origin_context: resolver.origin_context,
+        manifest_url: resolver.manifest_url,
         mpd_root: &mpd_root,
     };
 
@@ -1420,16 +1616,7 @@ async fn resolve_mpd_xlinks(
             budget,
         )
         .await?;
-        Box::pin(resolve_mpd_xlinks(
-            client,
-            transport_policy,
-            origin_context,
-            manifest_url,
-            &mut linked,
-            depth + 1,
-            budget,
-        ))
-        .await?;
+        Box::pin(resolve_mpd_xlinks(resolver, &mut linked, depth + 1, budget)).await?;
         if linked.periods.is_empty() {
             return Err(DashError::UnsupportedAddressing);
         }
@@ -1456,16 +1643,7 @@ async fn resolve_mpd_xlinks(
                 budget,
             )
             .await?;
-            Box::pin(resolve_mpd_xlinks(
-                client,
-                transport_policy,
-                origin_context,
-                manifest_url,
-                &mut linked,
-                depth + 1,
-                budget,
-            ))
-            .await?;
+            Box::pin(resolve_mpd_xlinks(resolver, &mut linked, depth + 1, budget)).await?;
             let linked_adaptations: Vec<_> = linked
                 .periods
                 .into_iter()
@@ -1505,23 +1683,30 @@ async fn fetch_xlink_document(
         .ok_or(DashError::UnsupportedAddressing)?;
     let http_request = request
         .client
-        .get(url)
+        .get(url.clone())
         .timeout(remaining)
         .build()
         .map_err(|_| DashError::UnsupportedAddressing)?;
-    let response = send_dash_request(request.client, request.origin_context, false, http_request)
-        .await
-        .map_err(|_| DashError::UnsupportedAddressing)?;
-    if !response.status().is_success() {
-        return Err(DashError::UnsupportedAddressing);
-    }
-    let bytes = crate::manifest_intake::read_bounded_response_with_limit(
-        response,
+    let (status, bytes) = send_dash_auxiliary_request(
+        DashAuxiliaryRequestContext {
+            client: request.client,
+            origin_context: request.origin_context,
+            emulated: request.emulated,
+            deadline: budget.deadline,
+        },
+        &url,
+        http_request,
         MAX_MANIFEST_BYTES,
         "linked DASH element",
     )
     .await
-    .map_err(|_| DashError::UnsupportedAddressing)?;
+    .map_err(|error| match error {
+        DashAuxiliaryFetchError::TooLarge => DashError::LimitExceeded,
+        DashAuxiliaryFetchError::Fetch => DashError::UnsupportedAddressing,
+    })?;
+    if !status.is_success() {
+        return Err(DashError::UnsupportedAddressing);
+    }
     budget.bytes = budget
         .bytes
         .checked_add(bytes.len())
@@ -4970,6 +5155,25 @@ mod tests {
     use super::*;
 
     const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
+
+    async fn read_loopback_request(socket: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt as _;
+
+        let mut request = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 1024];
+            let read = socket
+                .read(&mut chunk)
+                .await
+                .expect("read loopback request");
+            assert_ne!(read, 0, "request ended before HTTP headers");
+            request.extend_from_slice(&chunk[..read]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+    }
+
     #[derive(Clone)]
     struct SharedLogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -6914,6 +7118,132 @@ mod tests {
             ],
             "the nested read stops at the child index, not the end of its reference"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn xlinked_period_retries_after_forbidden_with_browser_fingerprint() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind xlink retry fixture");
+        let address = listener.local_addr().expect("xlink retry fixture address");
+        let linked = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="1" media="s-$Number$.m4s"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener
+                .accept()
+                .await
+                .expect("accept original XLink fetch");
+            read_loopback_request(&mut first).await;
+            first
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("reject original XLink fetch");
+
+            let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+            let Ok(Ok((mut retry, _))) = accepted else {
+                return false;
+            };
+            read_loopback_request(&mut retry).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{linked}",
+                linked.len()
+            );
+            retry
+                .write_all(response.as_bytes())
+                .await
+                .expect("write retried XLink document");
+            true
+        });
+
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S" xlink:href="http://{address}/period.mpd" xlink:actuate="onLoad"/></MPD>"#
+        );
+        let client = loopback_patch_client();
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build emulated XLink client");
+        let merged = resolve_xlinks_with_emulated(
+            &client,
+            Some(&emulated),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("a rejected XLink fetch is retried")
+        .expect("the retried XLink document is merged");
+        assert!(
+            server.await.expect("XLink retry fixture task"),
+            "expected a second request"
+        );
+        let plan = parse_dash_manifest_at(BASE_URL, &merged, SystemTime::now())
+            .expect("the retried XLink document plans");
+        assert_eq!(plan.video_representations.len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mpd_patch_retries_after_forbidden_with_browser_fingerprint() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind patch retry fixture");
+        let address = listener.local_addr().expect("patch retry fixture address");
+        let patch = r#"<Patch xmlns="urn:mpeg:dash:schema:mpd:2011" originalMpdId="manifest-1"><replace sel="MPD/Period[@id='p1']/AdaptationSet[@id='1']/Representation[@id='v1']/@bandwidth">1500</replace></Patch>"#;
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener
+                .accept()
+                .await
+                .expect("accept original patch fetch");
+            read_loopback_request(&mut first).await;
+            first
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("reject original patch fetch");
+
+            let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+            let Ok(Ok((mut retry, _))) = accepted else {
+                return false;
+            };
+            read_loopback_request(&mut retry).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{patch}",
+                patch.len()
+            );
+            retry
+                .write_all(response.as_bytes())
+                .await
+                .expect("write retried patch document");
+            true
+        });
+
+        let body = patched_source_mpd(&address.to_string());
+        let client = loopback_patch_client();
+        let emulated = crate::download_emulation::EmulatedClient::new(None, None, None)
+            .expect("build emulated patch client");
+        let patched = resolve_patch_locations_with_emulated(
+            &client,
+            Some(&emulated),
+            crate::manifest_intake::ManifestTransportPolicy::HttpFixture,
+            None,
+            BASE_URL,
+            &body,
+        )
+        .await
+        .expect("a rejected MPD patch fetch is retried")
+        .expect("the retried patch is applied");
+        assert!(
+            server.await.expect("patch retry fixture task"),
+            "expected a second request"
+        );
+        let plan = parse_dash_manifest_at(BASE_URL, &patched, SystemTime::now())
+            .expect("patched MPD remains plannable");
+        assert_eq!(plan.video_representations[0].bandwidth, Some(1500));
     }
 
     #[tokio::test(flavor = "current_thread")]

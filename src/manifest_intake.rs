@@ -1378,8 +1378,9 @@ async fn lookup_with_client_policy(
             // header-free client keeps the source page's referer away from
             // the patch and linked hosts.
             let patch_client = source_header_fallback.unwrap_or(client);
-            let body = match crate::manifest::dash::resolve_patch_locations_with_context(
+            let body = match crate::manifest::dash::resolve_patch_locations_with_emulated(
                 patch_client,
+                emulated,
                 transport_policy,
                 origin_context,
                 final_url.as_str(),
@@ -1403,8 +1404,9 @@ async fn lookup_with_client_policy(
             };
             // Merge xlinked Period/AdaptationSet elements before every other
             // pass sees the document.
-            let body = match crate::manifest::dash::resolve_xlinks_with_context(
+            let body = match crate::manifest::dash::resolve_xlinks_with_emulated(
                 patch_client,
+                emulated,
                 transport_policy,
                 origin_context,
                 final_url.as_str(),

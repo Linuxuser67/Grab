@@ -3038,6 +3038,203 @@ mod destination_part_tests {
     }
 
     #[tokio::test]
+    async fn finish_mid_fetch_commits_staged_prefix_and_writes_playlist() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXTINF:4,\n101.ts\n#EXTINF:4,\n102.ts\n",
+        )
+        .expect("plan live snapshot with three segments");
+        assert_eq!(plan.resources.len(), 3);
+        let directory = tempfile::tempdir().expect("create live staging directory");
+        // Segments 100 and 101 are fully staged (published final names);
+        // 102's fetch is what Save interrupts.
+        stage_update_resources(&plan.resources[..2], directory.path(), 40).await;
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = directory.path().to_path_buf();
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        stop_tx
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue the Finish intent before the fetch");
+
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &plan,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("a mid-fetch Finish recovers the staged prefix instead of failing");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
+                crate::video::StopIntent::Finish
+            )),
+            "the capture still ends as a Finish after prefix recovery"
+        );
+        assert_eq!(
+            track.accumulator.segment_count(),
+            2,
+            "exactly the fully staged prefix (100, 101) is committed"
+        );
+        let journal = tokio::fs::read(directory.path().join("local.m3u8"))
+            .await
+            .expect("prefix recovery writes the local playlist");
+        assert!(
+            directory.path().join("local.m3u8.grab-journal-v2").exists(),
+            "prefix recovery writes the journal stamp"
+        );
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &journal,
+            crate::manifest::JournalProvenance::StampedClearMap,
+        )
+        .expect("the recovered local playlist restores through the accumulator");
+        assert_eq!(restored.segment_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn finish_mid_fetch_with_middle_gap_commits_only_the_prefix_before_the_gap() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXTINF:4,\n101.ts\n#EXTINF:4,\n102.ts\n",
+        )
+        .expect("plan live snapshot with three segments");
+        let directory = tempfile::tempdir().expect("create live staging directory");
+        // 100 and 102 are fully staged; 101 exists only as a partial .part
+        // file from the interrupted fetch, which must never be committed.
+        let staged = [plan.resources[0].clone(), plan.resources[2].clone()];
+        stage_update_resources(&staged, directory.path(), 40).await;
+        tokio::fs::write(
+            directory
+                .path()
+                .join(format!("{}.part", plan.resources[1].filename)),
+            b"partial-body",
+        )
+        .await
+        .expect("leave the interrupted fetch's partial file behind");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = directory.path().to_path_buf();
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        stop_tx
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue the Finish intent before the fetch");
+
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &plan,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("a gapped mid-fetch Finish recovers the pre-gap prefix");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
+                crate::video::StopIntent::Finish
+            ))
+        );
+        assert_eq!(
+            track.accumulator.segment_count(),
+            1,
+            "only segment 100 precedes the gap; the partial .part and the \
+             post-gap segment are never committed"
+        );
+        let journal = tokio::fs::read(directory.path().join("local.m3u8"))
+            .await
+            .expect("prefix recovery writes the local playlist");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &journal,
+            crate::manifest::JournalProvenance::StampedClearMap,
+        )
+        .expect("the recovered local playlist restores through the accumulator");
+        assert_eq!(restored.segment_count(), 1);
+        assert!(
+            !restored
+                .resource_names()
+                .any(|name| name == plan.resources[2].filename),
+            "the post-gap staged segment is not referenced by the recovered playlist"
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_before_any_resource_staged_commits_nothing_and_writes_no_playlist() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXTINF:4,\n101.ts\n",
+        )
+        .expect("plan live snapshot with two segments");
+        let directory = tempfile::tempdir().expect("create live staging directory");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = directory.path().to_path_buf();
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        stop_tx
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue the Finish intent before the fetch");
+
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &plan,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("an early Finish with nothing staged still stops cleanly");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
+                crate::video::StopIntent::Finish
+            )),
+            "with no committed prefix the capture ends as the existing loud-failure Finish path"
+        );
+        assert_eq!(track.accumulator.segment_count(), 0);
+        assert!(
+            !directory.path().join("local.m3u8").exists(),
+            "nothing staged means no playlist is fabricated"
+        );
+    }
+
+    #[tokio::test]
     async fn uncommitted_delta_does_not_refresh_the_ll_hls_skip_freshness_window() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

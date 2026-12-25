@@ -1534,17 +1534,15 @@ mod retry_plan_tests {
             reqwest::StatusCode::TOO_MANY_REQUESTS,
         ] {
             assert!(
-                matches!(
-                    plan_emulated_retry(
-                        status,
-                        &requested,
-                        &rejected,
-                        deadline,
-                        false,
-                        RetryHeaderPolicy::MediaSubresource,
-                    ),
-                    Some(_)
-                ),
+                plan_emulated_retry(
+                    status,
+                    &requested,
+                    &rejected,
+                    deadline,
+                    false,
+                    RetryHeaderPolicy::MediaSubresource,
+                )
+                .is_some(),
                 "status {status} should allow one browser retry"
             );
         }
@@ -1554,17 +1552,15 @@ mod retry_plan_tests {
             reqwest::StatusCode::INTERNAL_SERVER_ERROR,
         ] {
             assert!(
-                matches!(
-                    plan_emulated_retry(
-                        status,
-                        &requested,
-                        &rejected,
-                        deadline,
-                        false,
-                        RetryHeaderPolicy::MediaSubresource,
-                    ),
-                    None
-                ),
+                plan_emulated_retry(
+                    status,
+                    &requested,
+                    &rejected,
+                    deadline,
+                    false,
+                    RetryHeaderPolicy::MediaSubresource,
+                )
+                .is_none(),
                 "status {status} must not create a browser retry plan"
             );
         }
@@ -1681,17 +1677,15 @@ mod retry_plan_tests {
     fn retry_plan_rejects_an_expired_deadline() {
         let (requested, rejected, _) = urls();
         assert!(
-            matches!(
-                plan_emulated_retry(
-                    reqwest::StatusCode::FORBIDDEN,
-                    &requested,
-                    &rejected,
-                    tokio::time::Instant::now(),
-                    false,
-                    RetryHeaderPolicy::MediaSubresource,
-                ),
-                None
-            ),
+            plan_emulated_retry(
+                reqwest::StatusCode::FORBIDDEN,
+                &requested,
+                &rejected,
+                tokio::time::Instant::now(),
+                false,
+                RetryHeaderPolicy::MediaSubresource,
+            )
+            .is_none(),
             "no retry may start after its original deadline"
         );
     }

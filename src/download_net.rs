@@ -2095,6 +2095,7 @@ fn guarded_network_policy() -> GuardedNetworkPolicy {
 }
 
 /// Build two guarded policies for one attempt; redirects and DNS filtering share one cache.
+#[cfg(test)]
 fn guarded_network_policy_pair() -> (GuardedNetworkPolicy, GuardedNetworkPolicy) {
     let public_dns_hosts = public_dns_policy();
     (

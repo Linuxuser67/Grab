@@ -240,7 +240,15 @@ jobs:
       - name: Install cargo-deny
         # Keep this aligned with deny.toml's configuration schema. Bump
         # deliberately after checking the new release's changelog.
-        run: cargo install --locked --version 0.22.1 cargo-deny
+        run: |
+          curl --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 180 --connect-timeout 20 --max-time 60 -sSL --fail https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.1/cargo-deny-0.22.1-x86_64-unknown-linux-musl.tar.gz -o /tmp/cargo-deny.tgz
+          # Pinned hash of the release asset (the extracted binary was
+          # verified to report 0.22.1): a swapped asset fails here instead of
+          # running unverified, matching the gitleaks/cargo-audit pins.
+          echo "13f7e825e9cb811c2f8de63f29b0f45851dfb53004029f0f2501af524728364d  /tmp/cargo-deny.tgz" | sha256sum -c -
+          tar -xzf /tmp/cargo-deny.tgz -C /tmp
+          install -m 755 /tmp/cargo-deny-0.22.1-x86_64-unknown-linux-musl/cargo-deny /usr/local/bin/cargo-deny
+          cargo-deny --version
       # cargo-audit owns RustSec advisory scanning; avoid running the
       # overlapping cargo-deny advisory check a second time.
       - run: cargo deny check bans licenses sources

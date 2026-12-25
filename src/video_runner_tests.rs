@@ -1963,7 +1963,10 @@ fn run_ytdlp_attempt_preserves_stop_intent_when_aborted() {
             }
         };
         assert!(
-            matches!(&result, Ok(super::YtdlpAttemptOutcome::Aborted(Some(super::StopIntent::Pause)))),
+            matches!(
+                &result,
+                Ok(super::YtdlpAttemptOutcome::Aborted(Some(super::StopIntent::Pause)))
+            ),
             "the abort result must retain the exact stop intent; got {result:?}"
         );
     });

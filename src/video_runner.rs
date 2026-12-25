@@ -1988,7 +1988,7 @@ impl YtdlpSupervision<'_> {
     }
 }
 
-/// Result of a yt-dlp attempt after its process group and pipe drains are settled.
+/// Terminal outcome of a yt-dlp attempt.
 enum YtdlpAttemptOutcome {
     Completed { after_move: Option<String> },
     Aborted(Option<StopIntent>),

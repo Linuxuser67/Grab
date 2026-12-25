@@ -1800,3 +1800,107 @@ fn probe_stream_kinds_whitelists_file_protocol() {
     assert!(whitelist_at < input_at, "whitelist must precede the input");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn playlist_drain_join_preserves_progress_summary_and_log_tail() {
+    let summary = super::PlaylistStreamSummary {
+        finished_ids: ["entry-1".to_string()].into_iter().collect(),
+        total_size: 1234,
+    };
+    let progress = tokio::spawn(async move { summary });
+    let logs = tokio::spawn(async { "playlist diagnostic".to_string() });
+
+    let (actual_summary, log_tail) = super::join_playlist_drains(progress, logs).await;
+
+    assert_eq!(
+        actual_summary.finished_ids,
+        std::collections::HashSet::from(["entry-1".to_string()])
+    );
+    assert_eq!(actual_summary.total_size, 1234);
+    assert_eq!(log_tail, "playlist diagnostic");
+}
+
+#[tokio::test]
+async fn playlist_drain_join_is_bounded_when_pipe_owners_outlive_the_child() {
+    let progress = tokio::spawn(std::future::pending::<super::PlaylistStreamSummary>());
+    let logs = tokio::spawn(std::future::pending::<String>());
+    let progress_abort = progress.abort_handle();
+    let logs_abort = logs.abort_handle();
+
+    let joined = tokio::time::timeout(
+        std::time::Duration::from_secs(7),
+        super::join_playlist_drains(progress, logs),
+    )
+    .await;
+    // Cancelling the join future drops its JoinHandles but detaches their tasks.
+    // Keep abort handles so the test can clean up even when the bound fails.
+    progress_abort.abort();
+    logs_abort.abort();
+
+    let (summary, log_tail) =
+        joined.expect("playlist pipe drains must not wait indefinitely for orphaned writers");
+    assert!(summary.finished_ids.is_empty());
+    assert_eq!(summary.total_size, 0);
+    assert!(log_tail.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
+    const CHILD_BINARY_ENV: &str = "GRAB_TEST_YTDLP_ATTEMPT_ECHO_BINARY";
+
+    if let Some(binary) = std::env::var_os(CHILD_BINARY_ENV) {
+        crate::backend_debug::init();
+        let binary = std::path::PathBuf::from(binary);
+        let argv = vec!["--".to_string(), "file:///tmp/video".to_string()];
+        let (stop_sender, mut abort) = tokio::sync::oneshot::channel();
+        let result = crate::runtime::tokio_rt().block_on(super::run_ytdlp_attempt(
+            &binary,
+            &argv,
+            std::sync::Arc::new(|_, _| {}),
+            None,
+            None,
+            &mut abort,
+            std::time::Duration::from_secs(5),
+        ));
+        drop(stop_sender);
+        assert!(
+            matches!(&result, Ok((Some(()), None, None))),
+            "fake yt-dlp attempt should succeed, got {result:?}"
+        );
+        return;
+    }
+
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("create fake yt-dlp directory");
+    let binary = directory.path().join("fake-ytdlp");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\nprintf 'video-attempt-debug-stderr-marker\\n' >&2\nexit 0\n",
+    )
+    .expect("write fake yt-dlp executable");
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
+        .expect("make fake yt-dlp executable");
+
+    let output = std::process::Command::new(
+        std::env::current_exe().expect("locate current Rust test executable"),
+    )
+    .arg("--nocapture")
+    .arg("run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled")
+    .env(CHILD_BINARY_ENV, &binary)
+    .env("GRAB_DEBUG_BACKEND", "1")
+    .output()
+    .expect("run the isolated backend-debug test process");
+    assert!(
+        output.status.success(),
+        "child test failed; stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("video-attempt-debug-stderr-marker"),
+        "run_ytdlp_attempt must echo backend stderr when GRAB_DEBUG_BACKEND=1; stderr was: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

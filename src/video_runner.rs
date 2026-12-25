@@ -17,7 +17,6 @@ use crate::video_probe::page_host;
 use crate::video_progress::{
     HlsProgress, PROGRESS_GRANULARITY, YtdlpPlaylistEvent, is_ytdlp_merge_line, last_error_line,
     last_log_line, parse_ytdlp_after_move, parse_ytdlp_playlist_event, parse_ytdlp_template,
-    trace_format_lines,
 };
 use crate::video_quality::default_video_filename;
 use crate::video_spawn::{
@@ -246,6 +245,15 @@ pub async fn run_video_playlist_download(
 struct PlaylistStreamSummary {
     finished_ids: std::collections::HashSet<String>,
     total_size: u64,
+}
+
+/// Join the playlist's progress and stderr drains after the yt-dlp child exits.
+async fn join_playlist_drains(
+    progress: tokio::task::JoinHandle<PlaylistStreamSummary>,
+    logs: tokio::task::JoinHandle<String>,
+) -> (PlaylistStreamSummary, String) {
+    let (summary, log_tail) = tokio::join!(join_drain(progress), join_drain(logs));
+    (summary.unwrap_or_default(), log_tail.unwrap_or_default())
 }
 
 async fn run_video_playlist_download_inner(
@@ -699,8 +707,7 @@ async fn run_video_playlist_download_inner(
         }
     };
 
-    let summary = progress.await.unwrap_or_default();
-    let log_tail = logs.await.unwrap_or_default();
+    let (summary, log_tail) = join_playlist_drains(progress, logs).await;
 
     // A crash can occur after a file is moved but before its event is read.
     // A fresh --print event is authoritative; otherwise an unreported output
@@ -2057,26 +2064,7 @@ async fn run_ytdlp_attempt(
         }
         after_move
     });
-    let logs = tokio::spawn(async move {
-        let mut reader = tokio::io::BufReader::new(stderr);
-        let mut tail = Vec::new();
-        let mut pending = String::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            use tokio::io::AsyncReadExt as _;
-            match reader.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    trace_format_lines(&mut pending, &buf[..n]);
-                    tail.extend_from_slice(&buf[..n]);
-                    if tail.len() > 8192 {
-                        tail.drain(..tail.len() - 8192);
-                    }
-                }
-            }
-        }
-        String::from_utf8_lossy(&tail).into_owned()
-    });
+    let logs = drain_stderr_to_tail(stderr);
     let drain_handles = [progress.abort_handle(), logs.abort_handle()];
     let supervised = {
         let mut supervision = YtdlpSupervision {

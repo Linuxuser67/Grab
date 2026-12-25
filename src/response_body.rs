@@ -43,8 +43,7 @@ where
         };
         let chunk = chunk.map_err(BoundedBodyError::Stream)?;
         let chunk = chunk.as_ref();
-        let chunk_len =
-            u64::try_from(chunk.len()).map_err(|_| BoundedBodyError::TooLarge)?;
+        let chunk_len = u64::try_from(chunk.len()).map_err(|_| BoundedBodyError::TooLarge)?;
         body_len = body_len
             .checked_add(chunk_len)
             .filter(|length| *length <= max_bytes)
@@ -65,7 +64,12 @@ mod tests {
             Ok::<_, &'static str>(b"first".to_vec()),
             Ok(b" second".to_vec()),
         ]);
-        let body = read_bounded_stream(chunks, Some(12), 12, tokio::time::Instant::now() + std::time::Duration::from_secs(1))
+        let body = read_bounded_stream(
+            chunks,
+            Some(12),
+            12,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
             .await
             .expect("body is within the byte and time limits");
 
@@ -85,7 +89,12 @@ mod tests {
     #[tokio::test]
     async fn rejects_a_stream_that_exceeds_the_limit() {
         let chunks = stream::iter([Ok::<_, &'static str>(b"123456".to_vec())]);
-        let error = read_bounded_stream(chunks, None, 5, tokio::time::Instant::now() + std::time::Duration::from_secs(1))
+        let error = read_bounded_stream(
+            chunks,
+            None,
+            5,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
             .await
             .expect_err("received bytes must remain within the cap");
 
@@ -105,7 +114,12 @@ mod tests {
     #[tokio::test]
     async fn preserves_stream_errors_for_the_caller() {
         let chunks = stream::iter([Err::<Vec<u8>, _>("broken stream")]);
-        let error = read_bounded_stream(chunks, None, 12, tokio::time::Instant::now() + std::time::Duration::from_secs(1))
+        let error = read_bounded_stream(
+            chunks,
+            None,
+            12,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
             .await
             .expect_err("stream errors must be surfaced");
 

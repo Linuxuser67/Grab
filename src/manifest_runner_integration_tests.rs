@@ -5800,6 +5800,7 @@ async fn live_hls_snapshot_appends_fetched_mpegts_fragments_to_visible_destinati
         destination: destination.clone(),
         item_id: 731,
         track: crate::manifest_destination::TrackKind::Video,
+        part_index: 0,
         format: crate::manifest_destination::TrackFileFormat::Ts,
         filename: "video-track.ts",
     });

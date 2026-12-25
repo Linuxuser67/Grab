@@ -365,7 +365,9 @@ pub(crate) fn ensure_live_part(
         .parts
         .iter()
         .position(|part| part.track == track && part.part_index == 0)
-        .ok_or_else(|| "The requested manifest track is absent from the destination plan".to_string())?;
+        .ok_or_else(|| {
+            "The requested manifest track is absent from the destination plan".to_string()
+        })?;
     let initial = &plan.parts[initial_position];
     if initial.epoch.is_none()
         && initial.init_filename.is_none()
@@ -514,11 +516,13 @@ fn replace_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(
         .as_file()
         .sync_all()
         .map_err(|error| format!("Could not sync manifest destination metadata: {error}"))?;
-    temporary.persist(path).map_err(|error| format!(
-        "Could not replace manifest destination metadata {}: {}",
-        path.display(),
-        error.error
-    ))?;
+    temporary.persist(path).map_err(|error| {
+        format!(
+            "Could not replace manifest destination metadata {}: {}",
+            path.display(),
+            error.error
+        )
+    })?;
     sync_staging_directory(staging)
 }
 

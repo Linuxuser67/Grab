@@ -235,7 +235,9 @@ async fn send_dash_auxiliary_request(
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
         .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
-        if let Some(plan) = plan {
+        if let Some(plan) = plan
+            && emulated.try_claim_retry()
+        {
             drop(response);
             // Auxiliary DASH metadata requests omit Referer. Origin remains
             // per-request and is recalculated for the final rejected URL.
@@ -820,6 +822,7 @@ async fn fetch_sidx_resource(
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
         .map_err(|_| SegmentIndexError::Fetch(format!("Timed out retrying the {context}")))?
+        && emulated.try_claim_retry()
     {
         drop(response);
         let mut retry =

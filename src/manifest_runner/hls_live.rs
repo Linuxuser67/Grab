@@ -5295,7 +5295,7 @@ mod destination_part_tests {
             tokio::fs::read(&second_part)
                 .await
                 .expect("read second part"),
-            staged_body(&staged, &next_plan.resources, "102.ts"),
+            staged_body(&staged, &next_plan.resources, "102.ts").to_vec(),
             "the second TS part must contain only the new discontinuity epoch"
         );
         assert_eq!(
@@ -5358,11 +5358,9 @@ mod destination_part_tests {
             TrackKind::Video,
         )
         .expect("first part path");
-        let expected_first = [
-            staged_body(&staged, &first_plan.resources, "init-a.mp4"),
-            staged_body(&staged, &first_plan.resources, "100.m4s"),
-        ]
-        .concat();
+        let mut expected_first = Vec::new();
+        expected_first.extend_from_slice(staged_body(&staged, &first_plan.resources, "init-a.mp4"));
+        expected_first.extend_from_slice(staged_body(&staged, &first_plan.resources, "100.m4s"));
 
         let next_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
@@ -5397,11 +5395,9 @@ mod destination_part_tests {
             expected_first
         );
         let second_part = destination_dir.path().join("recording.82.video-1.part");
-        let expected_second = [
-            staged_body(&staged, &next_plan.resources, "init-b.mp4"),
-            staged_body(&staged, &next_plan.resources, "101.m4s"),
-        ]
-        .concat();
+        let mut expected_second = Vec::new();
+        expected_second.extend_from_slice(staged_body(&staged, &next_plan.resources, "init-b.mp4"));
+        expected_second.extend_from_slice(staged_body(&staged, &next_plan.resources, "101.m4s"));
         assert_eq!(
             tokio::fs::read(&second_part)
                 .await

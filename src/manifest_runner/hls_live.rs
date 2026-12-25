@@ -224,7 +224,7 @@ pub(super) async fn load_live_hls_track(
         .map(|resource| (resource.filename.as_str(), resource))
         .collect();
     let current_standard_resources: std::collections::HashMap<String, &HlsResource> =
-        if accumulator.is_ll_capture() {
+        if accumulator.is_ll_part_capture() {
             std::collections::HashMap::new()
         } else {
             plan.resources

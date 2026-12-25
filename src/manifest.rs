@@ -1738,10 +1738,13 @@ impl HlsLiveAccumulator {
             .enumerate()
             .skip(overlap_len)
             .map(|(index, segment)| {
-                segment_resource_filenames(segment, snapshot_keys.get(index).and_then(Option::as_ref))
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect()
+                segment_resource_filenames(
+                    segment,
+                    snapshot_keys.get(index).and_then(Option::as_ref),
+                )
+                .into_iter()
+                .map(str::to_string)
+                .collect()
             })
             .collect::<Vec<Vec<String>>>();
         let (resources, referenced_resources) = resource_collector.into_parts();

@@ -253,7 +253,16 @@ async fn join_playlist_drains(
     logs: tokio::task::JoinHandle<String>,
 ) -> (PlaylistStreamSummary, String) {
     let (summary, log_tail) = tokio::join!(join_drain(progress), join_drain(logs));
-    (summary.unwrap_or_default(), log_tail.unwrap_or_default())
+    (
+        summary.unwrap_or_else(|| {
+            tracing::warn!("playlist progress drain abandoned; entry results may be missing");
+            PlaylistStreamSummary::default()
+        }),
+        log_tail.unwrap_or_else(|| {
+            tracing::warn!("playlist log drain abandoned; the yt-dlp log tail may be missing");
+            String::new()
+        }),
+    )
 }
 
 async fn run_video_playlist_download_inner(

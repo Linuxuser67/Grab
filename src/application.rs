@@ -56,6 +56,17 @@ enum TorrentFetchError {
     TooLarge,
 }
 
+impl From<crate::download_emulation::EmulatedSendError> for TorrentFetchError {
+    fn from(error: crate::download_emulation::EmulatedSendError) -> Self {
+        match error {
+            crate::download_emulation::EmulatedSendError::TimedOut => Self::TimedOut,
+            crate::download_emulation::EmulatedSendError::Failed(_) => {
+                Self::Failed("Could not retry the .torrent link with browser emulation".to_string())
+            }
+        }
+    }
+}
+
 /// Remote torrent files are small; refuse absurd payloads before buffering them.
 const MAX_TORRENT_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -151,15 +162,7 @@ async fn fetch_remote_torrent_bytes_with_emulated(
             )
             .await
             .map_err(|_| TorrentFetchError::TimedOut)?
-            .map_err(|error| {
-                if error == "The emulated retry timed out" {
-                    TorrentFetchError::TimedOut
-                } else {
-                    TorrentFetchError::Failed(
-                        "Could not retry the .torrent link with browser emulation".to_string(),
-                    )
-                }
-            })?;
+            .map_err(TorrentFetchError::from)?;
             if !response.status().is_success() {
                 return Err(TorrentFetchError::Failed(format!(
                     "The .torrent retry returned HTTP {}",
@@ -1493,6 +1496,23 @@ mod tests {
     use gettextrs::gettext;
     use gtk4::gio;
     use gtk4::prelude::*;
+
+    #[test]
+    fn torrent_retry_classifies_typed_send_errors_without_message_matching() {
+        assert_eq!(
+            TorrentFetchError::from(crate::download_emulation::EmulatedSendError::TimedOut),
+            TorrentFetchError::TimedOut
+        );
+        assert_eq!(
+            TorrentFetchError::from(crate::download_emulation::EmulatedSendError::Failed(
+                "The emulated retry timed out".to_string()
+            )),
+            TorrentFetchError::Failed(
+                "Could not retry the .torrent link with browser emulation".to_string()
+            ),
+            "ordinary transport text must never determine timeout classification"
+        );
+    }
 
     fn auto_add_test_settings(
         enabled: bool,

@@ -101,6 +101,15 @@ enum EmulatedRequestKind {
     Navigation,
 }
 
+/// Failure while sending a browser-emulated retry.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub(crate) enum EmulatedSendError {
+    #[error("The emulated retry timed out")]
+    TimedOut,
+    #[error("{0}")]
+    Failed(String),
+}
+
 /// One attempt's browser-emulated client.
 #[derive(Clone)]
 pub(crate) struct EmulatedClient {
@@ -365,7 +374,7 @@ impl EmulatedClient {
         request: primp::RequestBuilder,
         url: &Url,
         timeout: Duration,
-    ) -> Result<primp::Response, String> {
+    ) -> Result<primp::Response, EmulatedSendError> {
         // primp consults /etc/hosts before the custom resolver; re-check the
         // guarded answer here so a hosts-file shortcut cannot bypass it. A
         // proxy resolves the destination itself, so only direct requests may
@@ -377,15 +386,17 @@ impl EmulatedClient {
             crate::download_net::lookup_guarded_addresses(host, public_only)
                 .await
                 .map_err(|error| {
-                    format!("The emulated retry destination is not permitted: {error}")
+                    EmulatedSendError::Failed(format!(
+                        "The emulated retry destination is not permitted: {error}"
+                    ))
                 })?;
         }
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
         let response = tokio::time::timeout(timeout, request.read_timeout(timeout).send())
             .await
-            .map_err(|_| "The emulated retry timed out".to_string())?
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| EmulatedSendError::TimedOut)?
+            .map_err(|error| EmulatedSendError::Failed(error.to_string()))?;
         // reqwest's clients update the attempt jar automatically; the retry
         // must not lose a rotated session cookie.
         if let Some(jar) = self.jar.as_ref() {
@@ -417,7 +428,10 @@ impl EmulatedClient {
         let request = self
             .request_with_origin(url, include_referer, include_origin)
             .timeout(timeout);
-        let response = self.send(request, url, timeout).await?;
+        let response = self
+            .send(request, url, timeout)
+            .await
+            .map_err(|error| error.to_string())?;
         let status = response.status();
         let server_now = response
             .headers()

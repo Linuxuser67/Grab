@@ -1131,9 +1131,17 @@ fn live_hls_byte_limit_outcome(video_segment_count: usize) -> LiveHlsCaptureOutc
 /// while every armed track still has one; any eligibility loss on either
 /// track selects the staged-playlist output.
 fn live_capture_output(video: &LiveHlsTrack, audio: Option<&LiveHlsTrack>) -> LiveHlsOutput {
-    if video.destination_part.is_some()
-        && audio.is_none_or(|track| track.destination_part.is_some())
-    {
+    let has_one_video_part = video
+        .destination_part
+        .as_ref()
+        .is_some_and(|part| part.part_index == 0);
+    let audio_has_one_part = audio.is_none_or(|track| {
+        track
+            .destination_part
+            .as_ref()
+            .is_some_and(|part| part.part_index == 0)
+    });
+    if has_one_video_part && audio_has_one_part {
         LiveHlsOutput::DestinationParts
     } else {
         LiveHlsOutput::LocalPlaylist
@@ -1149,12 +1157,26 @@ fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool 
     let Some(destination) = track.destination_part.as_ref() else {
         return true;
     };
-    // Destination-part assembly is valid only while the capture remains
-    // within one uninterrupted epoch. Use the retained epoch vectors here:
-    // MediaPlaylist's boolean marker cannot distinguish repeated tags. A
-    // non-zero source DSEQ alone is safe when capture starts in that epoch;
-    // only a boundary within the selected window or a changed committed tail
-    // makes raw appending unsafe.
+    let plan_has_parts = plan
+        .low_latency
+        .as_ref()
+        .is_some_and(crate::manifest::HlsLowLatencyPlan::has_partial_units);
+    if !plan_has_parts && !track.accumulator.is_ll_part_capture() {
+        return match destination.format {
+            TrackFileFormat::Ts => {
+                plan.live_destination_part_format()
+                    == Some(crate::media_types::ManifestContainer::Ts)
+            }
+            TrackFileFormat::Mp4 => {
+                plan.live_destination_part_format()
+                    == Some(crate::media_types::ManifestContainer::Mp4)
+                    || (track.accumulator.staged_init_filename().is_some()
+                        && plan.is_clear_fmp4_delta_snapshot())
+            }
+            TrackFileFormat::Vtt => false,
+        };
+    }
+
     let incoming_playlist = plan.local_playlist();
     if plan
         .discontinuity_epochs
@@ -1206,22 +1228,48 @@ async fn retire_live_destination_part(track: &mut LiveHlsTrack) {
     let Some(destination) = track.destination_part.take() else {
         return;
     };
-    if let Err(error) = crate::manifest_writer::cleanup_destination_part(
-        &destination.staging,
-        &track.directory,
-        &destination.destination,
+    let indexes = match crate::manifest_destination::part_indices_async(
+        destination.staging.clone(),
+        destination.destination.clone(),
         destination.item_id,
         destination.track,
-        destination.filename,
     )
     .await
     {
-        tracing::warn!(
-            playlist = %diagnostic_url(&track.playlist_url),
-            track = ?destination.track,
-            error = %error,
-            "could not clean destination part; continuing via staged playlist"
-        );
+        Ok(indexes) => indexes,
+        Err(error) => {
+            tracing::warn!(
+                playlist = %diagnostic_url(&track.playlist_url),
+                track = ?destination.track,
+                error = %error,
+                "could not enumerate live destination parts for cleanup; continuing via staged playlist"
+            );
+            return;
+        }
+    };
+    for part_index in indexes {
+        let filename = destination
+            .track
+            .part_filename_for_index(destination.format, part_index);
+        if let Err(error) = crate::manifest_writer::cleanup_destination_part_for_index(
+            &destination.staging,
+            &track.directory,
+            &destination.destination,
+            destination.item_id,
+            destination.track,
+            part_index,
+            &filename,
+        )
+        .await
+        {
+            tracing::warn!(
+                playlist = %diagnostic_url(&track.playlist_url),
+                track = ?destination.track,
+                part_index,
+                error = %error,
+                "could not clean live destination part; continuing via staged playlist"
+            );
+        }
     }
 }
 
@@ -1307,7 +1355,1481 @@ fn aes128_segment_transform(
     ))
 }
 
+async fn append_standard_live_hls_destination_parts(
+    track: &mut LiveHlsTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
+    let Some(destination) = track.destination_part.clone() else {
+        return Ok(None);
+    };
+    let format = match destination.format {
+        TrackFileFormat::Ts => crate::media_types::ManifestContainer::Ts,
+        TrackFileFormat::Mp4 => crate::media_types::ManifestContainer::Mp4,
+        TrackFileFormat::Vtt => {
+            return Err(ManifestRunError::Failed(
+                "A live HLS destination cannot use a subtitle format".to_string(),
+            ));
+        }
+    };
+    let Some(groups) = track.accumulator.destination_part_resources(format) else {
+        retire_live_destination_part(track).await;
+        return Ok(None);
+    };
+
+    let mut latest_part_index = 0;
+    for group in groups {
+        let part_index = crate::manifest_destination::ensure_live_part_async(
+            destination.staging.clone(),
+            destination.destination.clone(),
+            destination.item_id,
+            destination.track,
+            group.epoch,
+            group.init_filename.clone(),
+            group.start_segment_filename.clone(),
+        )
+        .await
+        .map_err(ManifestRunError::Failed)?;
+        latest_part_index = part_index;
+        if let Some(current) = track.destination_part.as_mut() {
+            current.part_index = part_index;
+        }
+
+        let checkpoint_filename = destination
+            .track
+            .part_filename_for_index(destination.format, part_index);
+        let (writer, _) =
+            crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
+                group.resources.clone(),
+                &track.directory,
+                &destination.staging,
+                &checkpoint_filename,
+                &destination.destination,
+                destination.item_id,
+                destination.track,
+                part_index,
+            )
+            .await
+            .map_err(ManifestRunError::Failed)?;
+        let Some(mut writer) = writer else {
+            continue;
+        };
+
+        if group.encrypted {
+            match aes128_segment_transform(track) {
+                Some(transform) => writer.set_segment_transform(transform),
+                None => {
+                    drop(writer);
+                    retire_live_destination_part(track).await;
+                    return Ok(None);
+                }
+            }
+        }
+
+        if writer.next_resource_index() > group.resources.len() {
+            return Err(ManifestRunError::Failed(
+                "The live HLS destination-part checkpoint exceeds its resource plan".to_string(),
+            ));
+        }
+        while writer.next_resource_index() < group.resources.len() {
+            match writer.append_next_outcome(abort).await {
+                Ok(crate::manifest_writer::AppendNextOutcome::Committed) => {}
+                Ok(crate::manifest_writer::AppendNextOutcome::Stopped(intent)) => {
+                    return Ok(Some(intent));
+                }
+                Err(error) => {
+                    if group.encrypted && error.is_transform() {
+                        let message = error.into_message();
+                        tracing::warn!(
+                            item_id = destination.item_id,
+                            part_index,
+                            error = %message,
+                            "encrypted live HLS segment could not be decrypted; retiring destination parts to staged recording"
+                        );
+                        drop(writer);
+                        retire_live_destination_part(track).await;
+                        return Ok(None);
+                    }
+                    return Err(ManifestRunError::Failed(error.into_message()));
+                }
+            }
+        }
+        writer.finish().await.map_err(ManifestRunError::Failed)?;
+    }
+
+    if let Some(current) = track.destination_part.as_mut() {
+        current.part_index = latest_part_index;
+    }
+    Ok(None)
+}
+
 async fn append_live_hls_destination_part(
+    track: &mut LiveHlsTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
+    if !track.accumulator.is_ll_part_capture() {
+        return append_standard_live_hls_destination_parts(track, abort).await;
+    }
+    append_ll_hls_destination_part(track, abort).await
+}
+
+//! HLS live-capture staging, polling, and recovery.
+
+use std::collections::HashSet;
+
+use gettextrs::ngettext;
+
+use super::*;
+
+/// Provenance sidecar written beside `local.m3u8` by current builds:
+/// its presence proves the journal's per-segment key state is faithful,
+/// so restore applies the precise encrypted-MAP check instead of the
+/// legacy strict shape guard (see `from_local_playlist_bytes_provenance`).
+const JOURNAL_STAMP_FILENAME: &str = "local.m3u8.grab-journal-v2";
+
+/// Journal provenance from the stamp sidecar written beside
+/// `local.m3u8`. Any inspection failure or unrecognized content reads
+/// as legacy (strict guard).
+async fn journal_provenance(directory: &Path) -> crate::manifest::JournalProvenance {
+    use crate::manifest::JournalProvenance;
+    let path = directory.join(JOURNAL_STAMP_FILENAME);
+    let Ok(Some(metadata)) = super::inspect_staged_regular_file(&path).await else {
+        return JournalProvenance::Legacy;
+    };
+    if metadata.len() > 64 {
+        return JournalProvenance::Legacy;
+    }
+    match tokio::fs::read(&path).await {
+        Ok(bytes) if bytes.trim_ascii() == b"v2-encrypted-map" => {
+            JournalProvenance::StampedEncryptedMap
+        }
+        Ok(bytes) if bytes.trim_ascii() == b"v2-clear" => JournalProvenance::StampedClearMap,
+        _ => JournalProvenance::Legacy,
+    }
+}
+
+pub(super) async fn read_local_live_hls_plan(
+    source_url: &str,
+    directory: &Path,
+) -> Result<Option<HlsPlan>, ManifestRunError> {
+    let path = directory.join("local.m3u8");
+    let Some(metadata) = super::inspect_staged_regular_file(&path)
+        .await
+        .map_err(|error| match error {
+            super::StagedFileError::NotRegularFile => ManifestRunError::Failed(
+                "The staged live HLS playlist is not a regular file".to_string(),
+            ),
+            super::StagedFileError::Io(error) => ManifestRunError::Failed(format!(
+                "Could not inspect the staged live HLS playlist: {error}"
+            )),
+        })?
+    else {
+        return Ok(None);
+    };
+    if metadata.len() > crate::manifest::MAX_HLS_LOCAL_PLAYLIST_BYTES as u64 {
+        return Err(ManifestRunError::Failed(
+            "The staged live HLS playlist exceeds its size limit".to_string(),
+        ));
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not read the staged live HLS recording: {error}"
+        ))
+    })?;
+    let provenance = journal_provenance(directory).await;
+    HlsPlan::from_local_capture_with_provenance(source_url, &bytes, provenance)
+        .map(Some)
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not restore the staged live HLS recording: {error}"
+            ))
+        })
+}
+
+pub(super) async fn restore_local_live_hls_tracks(
+    source_url: &str,
+    video_dir: &Path,
+    audio_dir: &Path,
+) -> Result<Option<Tracks>, ManifestRunError> {
+    let Some(video) = read_local_live_hls_plan(source_url, video_dir).await? else {
+        return Ok(None);
+    };
+    let audio = read_local_live_hls_plan(source_url, audio_dir).await?;
+    Ok(Some(Tracks::Hls {
+        video: Box::new(video),
+        audio: audio.map(Box::new),
+        subtitle: None,
+        subtitle_language: None,
+        subtitle_metadata: None,
+        subtitle_format: SubtitleFormat::Text,
+    }))
+}
+
+/// Sum the durable bytes retained by the committed local live-HLS playlists.
+///
+/// Unlike the transfer counter, each staged file is counted once, so this is
+/// safe to persist in the live finish marker. The marker is advisory, so a
+/// damaged or unreadable track is skipped here and reported by finalization.
+pub(super) async fn staged_live_hls_bytes(
+    source_url: &str,
+    video_dir: &Path,
+    audio_dir: Option<&Path>,
+) -> Result<u64, ManifestRunError> {
+    let mut total = 0_u64;
+    for directory in std::iter::once(video_dir).chain(audio_dir) {
+        let plan = match read_local_live_hls_plan(source_url, directory).await {
+            Ok(Some(plan)) => plan,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(
+                    directory = %directory.display(),
+                    error = %error,
+                    "could not read a staged live HLS playlist while estimating finish bytes"
+                );
+                continue;
+            }
+        };
+        let track = match load_live_hls_track(&plan, directory).await {
+            Ok(track) => track,
+            Err(error) => {
+                tracing::warn!(
+                    directory = %directory.display(),
+                    error = %error,
+                    "could not restore a staged live HLS track while estimating finish bytes"
+                );
+                continue;
+            }
+        };
+        total = total
+            .checked_add(track.accumulator.resource_bytes())
+            .ok_or_else(|| {
+                ManifestRunError::Failed(
+                    "The staged live HLS recording byte total overflowed".to_string(),
+                )
+            })?;
+    }
+    Ok(total)
+}
+
+pub(super) async fn read_live_hls_marker(directory: &Path) -> Result<bool, String> {
+    let marker = directory.join(LIVE_HLS_MARKER_NAME);
+    let Some(metadata) = super::inspect_staged_regular_file(&marker)
+        .await
+        .map_err(|error| match error {
+            super::StagedFileError::NotRegularFile => {
+                "The live HLS staging marker is not a regular file".to_string()
+            }
+            super::StagedFileError::Io(error) => {
+                format!("Could not inspect live HLS staging marker: {error}")
+            }
+        })?
+    else {
+        return Ok(false);
+    };
+    if metadata.len() != LIVE_HLS_MARKER_CONTENT.len() as u64 {
+        return Err("The live HLS staging marker has an unsupported version".to_string());
+    }
+    let contents = tokio::fs::read(&marker)
+        .await
+        .map_err(|error| format!("Could not read live HLS staging marker: {error}"))?;
+    if contents != LIVE_HLS_MARKER_CONTENT {
+        return Err("The live HLS staging marker has an unsupported version".to_string());
+    }
+    Ok(true)
+}
+
+pub(super) async fn ensure_live_hls_marker(directory: &Path) -> Result<(), String> {
+    if read_live_hls_marker(directory).await? {
+        return Ok(());
+    }
+    crate::staged_file::write_staged_file_atomic(
+        directory,
+        "live-hls.capture.part",
+        LIVE_HLS_MARKER_NAME,
+        LIVE_HLS_MARKER_CONTENT,
+        crate::staged_file::StagedPublish::NoReplace,
+    )
+    .await?;
+    super::sync_staging_directory(directory).await
+}
+
+pub(super) async fn load_live_hls_track(
+    plan: &HlsPlan,
+    directory: &Path,
+) -> Result<LiveHlsTrack, ManifestRunError> {
+    let playlist_received_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
+    let local_playlist = directory.join("local.m3u8");
+    let metadata = super::inspect_staged_regular_file(&local_playlist)
+        .await
+        .map_err(|error| match error {
+            super::StagedFileError::NotRegularFile => ManifestRunError::Failed(
+                "The staged live HLS playlist is not a regular file".to_string(),
+            ),
+            super::StagedFileError::Io(error) => ManifestRunError::Failed(format!(
+                "Could not inspect the staged live HLS recording: {error}"
+            )),
+        })?;
+    let mut accumulator = match metadata {
+        Some(metadata) if metadata.len() > crate::manifest::MAX_HLS_LOCAL_PLAYLIST_BYTES as u64 => {
+            return Err(ManifestRunError::Failed(
+                "The staged live HLS playlist exceeds its size limit".to_string(),
+            ));
+        }
+        Some(_) => {
+            let bytes = tokio::fs::read(&local_playlist).await.map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not read the staged live HLS recording: {error}"
+                ))
+            })?;
+            let provenance = journal_provenance(directory).await;
+            HlsLiveAccumulator::from_local_playlist_bytes_provenance(&bytes, provenance).map_err(
+                |error| {
+                    ManifestRunError::Failed(format!(
+                        "Could not restore the staged live HLS recording: {error}"
+                    ))
+                },
+            )?
+        }
+        None => HlsLiveAccumulator::new(),
+    };
+
+    let current_resources: std::collections::HashMap<&str, &HlsResource> = plan
+        .resources
+        .iter()
+        .map(|resource| (resource.filename.as_str(), resource))
+        .collect();
+    let current_standard_resources: std::collections::HashMap<String, &HlsResource> =
+        if accumulator.is_ll_capture() {
+            std::collections::HashMap::new()
+        } else {
+            plan.resources
+                .iter()
+                .filter_map(|resource| {
+                    crate::manifest::standard_live_resource_identity(&resource.filename)
+                        .map(|identity| (identity.to_string(), resource))
+                })
+                .collect()
+        };
+    let restored_names = accumulator
+        .resource_names()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let mut total_resource_bytes = 0_u64;
+    for filename in restored_names {
+        let path = directory.join(&filename);
+        let metadata =
+            super::inspect_staged_regular_file(&path)
+                .await
+                .map_err(|error| match error {
+                    super::StagedFileError::NotRegularFile => ManifestRunError::Failed(
+                        "A staged live HLS resource is not a regular file".to_string(),
+                    ),
+                    super::StagedFileError::Io(error) => ManifestRunError::Failed(format!(
+                        "Could not inspect a staged live HLS resource: {error}"
+                    )),
+                })?;
+        let expected = current_resources
+            .get(filename.as_str())
+            .copied()
+            .or_else(|| {
+                crate::manifest::standard_live_resource_identity(&filename)
+                    .and_then(|identity| current_standard_resources.get(identity).copied())
+            });
+        let is_key = accumulator.is_key_resource(&filename)
+            || expected.is_some_and(|resource| resource.kind == HlsResourceKind::Key);
+        let cached_is_valid = metadata.as_ref().is_some_and(|metadata| {
+            super::staged_resource_size_ok(
+                metadata.len(),
+                expected.and_then(|resource| resource.range),
+                is_key,
+            )
+        });
+        if cached_is_valid {
+            if let Some(metadata) = metadata.as_ref() {
+                total_resource_bytes = total_resource_bytes
+                    .checked_add(metadata.len())
+                    .ok_or_else(|| {
+                        ManifestRunError::Failed(
+                            "The staged live HLS recording byte total overflowed".to_string(),
+                        )
+                    })?;
+            }
+        } else {
+            if expected.is_none() {
+                let state = if metadata.is_some() {
+                    "invalid"
+                } else {
+                    "missing"
+                };
+                return Err(ManifestRunError::Failed(format!(
+                    "A captured live HLS resource is {state} and cannot be repaired from the current playlist: {filename}"
+                )));
+            }
+
+            // A resource may now use a new MSN-derived staging name. Forget the
+            // missing old name here; prepare_update repairs it only after proving
+            // that the current snapshot contains the same stable resource identity.
+            accumulator.forget_resource(&filename);
+        }
+    }
+    accumulator
+        .restore_resource_bytes(total_resource_bytes)
+        .map_err(|error| ManifestRunError::Failed(error.to_string()))?;
+
+    Ok(LiveHlsTrack {
+        playlist_url: plan.playlist_url.clone(),
+        inherited_variables: plan.inherited_variables.clone(),
+        independent_segments: plan.independent_segments,
+        directory: directory.to_path_buf(),
+        accumulator,
+        snapshot_at: playlist_received_at,
+        last_successful_playlist_at: playlist_received_at,
+        last_full_resource_verification: Instant::now(),
+        ended: false,
+        next_poll_at: None,
+        target_duration: plan.source_target_duration,
+        low_latency: plan.low_latency.clone(),
+        destination_part: None,
+    })
+}
+
+const MAX_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// Floor for every server-influenced reload delay (part target, rendition
+/// reports, blocking-reload fast paths): a hostile or broken origin must
+/// not be able to schedule a no-delay polling loop.
+const MIN_LIVE_HLS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER: u32 = 3;
+const MIN_LIVE_HLS_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(30);
+const MAX_LIVE_HLS_LOW_LATENCY_RELOAD_STALL_WINDOW: Duration = Duration::from_secs(60);
+
+/// Largest playlist-declared target duration trusted for scheduling.
+///
+/// `EXT-X-TARGETDURATION` comes from the origin. Without a cap, a hostile or
+/// broken origin could keep a capture idle for that long between polls and
+/// delay reload-stall detection by three times as much. The poll cap is the
+/// natural bound; a queued stop request is still observed while a poll waits.
+const MAX_LIVE_HLS_SCHEDULING_TARGET_DURATION: Duration = MAX_LIVE_HLS_POLL_INTERVAL;
+
+fn live_hls_scheduling_target_duration(target_duration: u64) -> Duration {
+    Duration::from_secs(target_duration).min(MAX_LIVE_HLS_SCHEDULING_TARGET_DURATION)
+}
+
+fn live_hls_reload_stall_window(target_duration: u64) -> Duration {
+    live_hls_scheduling_target_duration(target_duration)
+        .saturating_mul(LIVE_HLS_RELOAD_STALL_TARGET_MULTIPLIER)
+        .max(MIN_LIVE_HLS_RELOAD_STALL_WINDOW)
+}
+
+fn live_hls_low_latency_reload_stall_window(target_duration: u64) -> Duration {
+    live_hls_reload_stall_window(target_duration).min(MAX_LIVE_HLS_LOW_LATENCY_RELOAD_STALL_WINDOW)
+}
+
+fn live_hls_part_poll_delay(part_target: Duration) -> Duration {
+    part_target
+        .min(MAX_LIVE_HLS_POLL_INTERVAL)
+        .max(MIN_LIVE_HLS_POLL_INTERVAL)
+}
+
+fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
+    let target = live_hls_scheduling_target_duration(target_duration);
+    if changed { target } else { target.div_f32(2.0) }
+}
+
+pub(super) async fn write_live_playlist(
+    directory: &Path,
+    accumulator: &HlsLiveAccumulator,
+) -> Result<(), String> {
+    let bytes = accumulator
+        .local_playlist_bytes()
+        .map_err(|error| error.to_string())?;
+    crate::staged_file::write_staged_file_atomic(
+        directory,
+        "local.m3u8.next.part",
+        "local.m3u8",
+        &bytes,
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await?;
+    // Stamp after the playlist: a crash in between leaves an unstamped
+    // journal, which restore treats with the legacy strict guard.
+    let stamp: &[u8] = if accumulator.init_map_encrypted() {
+        b"v2-encrypted-map\n"
+    } else {
+        b"v2-clear\n"
+    };
+    crate::staged_file::write_staged_file_atomic(
+        directory,
+        "local.m3u8.grab-journal-v2.next.part",
+        JOURNAL_STAMP_FILENAME,
+        stamp,
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await?;
+    sync_staging_directory(directory).await
+}
+
+async fn missing_hls_resources(
+    directory: &Path,
+    resources: &[HlsResource],
+) -> Result<Vec<HlsResource>, ManifestRunError> {
+    let mut missing = Vec::new();
+    for resource in resources {
+        let path = directory.join(&resource.filename);
+        match super::inspect_staged_regular_file(&path).await {
+            Ok(Some(metadata)) => {
+                let valid_size = super::staged_resource_size_ok(
+                    metadata.len(),
+                    resource.range,
+                    resource.kind == HlsResourceKind::Key,
+                );
+                if valid_size {
+                    continue;
+                }
+                tokio::fs::remove_file(&path).await.map_err(|error| {
+                    manifest_storage_error("Could not remove an invalid staged HLS resource", error)
+                })?;
+                missing.push(resource.clone());
+            }
+            Ok(None) => missing.push(resource.clone()),
+            Err(super::StagedFileError::NotRegularFile) => {
+                return Err(ManifestRunError::Unsupported(
+                    "A staged HLS resource path is not a regular file".to_string(),
+                ));
+            }
+            Err(super::StagedFileError::Io(error)) => {
+                return Err(manifest_storage_error(
+                    "Could not inspect a staged HLS resource",
+                    error,
+                ));
+            }
+        }
+    }
+    Ok(missing)
+}
+
+async fn fetched_hls_resource_bytes(
+    directory: &Path,
+    resources: &[HlsResource],
+) -> Result<u64, ManifestRunError> {
+    let mut total = 0_u64;
+    for resource in resources {
+        let path = directory.join(&resource.filename);
+        let metadata = super::inspect_staged_regular_file(&path)
+            .await
+            .map_err(|error| match error {
+                super::StagedFileError::NotRegularFile => ManifestRunError::Unsupported(
+                    "A fetched live HLS resource is not a regular file".to_string(),
+                ),
+                super::StagedFileError::Io(error) => {
+                    manifest_storage_error("Could not inspect a fetched live HLS resource", error)
+                }
+            })?
+            .ok_or_else(|| {
+                ManifestRunError::Failed("A fetched live HLS resource is missing".to_string())
+            })?;
+        let size = metadata.len();
+        if !super::staged_resource_size_ok(
+            size,
+            resource.range,
+            resource.kind == HlsResourceKind::Key,
+        ) {
+            return Err(ManifestRunError::Unsupported(
+                "A fetched live HLS resource has an invalid size".to_string(),
+            ));
+        }
+        total = total.checked_add(size).ok_or_else(|| {
+            ManifestRunError::Unsupported(
+                "The live HLS resource byte total exceeds its supported limit".to_string(),
+            )
+        })?;
+    }
+    Ok(total)
+}
+
+/// Maximum prefix read when rejecting obvious text error responses as live HLS media.
+pub(super) const LIVE_HLS_RESPONSE_PREFIX_BYTES: usize = 64;
+
+pub(super) fn is_obvious_text_error_body(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let first_non_whitespace = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    let body = &bytes[first_non_whitespace..];
+
+    body.starts_with(b"<") || body.starts_with(b"{") || body.starts_with(b"#EXTM3U")
+}
+
+async fn fetched_resource_is_obvious_text_error(path: &Path) -> Result<bool, ManifestRunError> {
+    use tokio::io::AsyncReadExt as _;
+
+    let mut file = tokio::fs::File::open(path).await.map_err(|error| {
+        manifest_storage_error("Could not inspect a fetched live HLS segment", error)
+    })?;
+    let mut prefix = [0_u8; LIVE_HLS_RESPONSE_PREFIX_BYTES];
+    let mut filled = 0;
+
+    while filled < prefix.len() {
+        match file.read(&mut prefix[filled..]).await {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(manifest_storage_error(
+                    "Could not inspect a fetched live HLS segment",
+                    error,
+                ));
+            }
+        }
+    }
+
+    Ok(is_obvious_text_error_body(&prefix[..filled]))
+}
+
+const LIVE_HLS_FULL_RESOURCE_VERIFY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Preserve previously committed segments when a newly observed playlist or
+/// resource no longer satisfies the native live-capture contract.
+fn preserve_captured_or_fail(
+    track: &LiveHlsTrack,
+    playlist_url: &Url,
+    context: &'static str,
+    error: ManifestRunError,
+) -> Result<LiveHlsSnapshotOutcome, ManifestRunError> {
+    if track.accumulator.segment_count() > 0 {
+        tracing::warn!(
+            playlist = %diagnostic_url(playlist_url),
+            error = %error,
+            "{context}; preserving captured media"
+        );
+        Ok(LiveHlsSnapshotOutcome::ContinuityLost)
+    } else {
+        Err(error)
+    }
+}
+
+async fn verify_live_hls_resource_files<'a>(
+    directory: &Path,
+    filenames: impl Iterator<Item = &'a str>,
+    has_committed_media: bool,
+) -> Result<(), ManifestRunError> {
+    for filename in filenames {
+        let path = directory.join(filename);
+        let metadata = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let message = if has_committed_media {
+                    "An LL-HLS resource referenced by the recording is missing"
+                } else {
+                    "An LL-HLS resource referenced by the local playlist is missing"
+                };
+                return Err(ManifestRunError::Unsupported(message.to_string()));
+            }
+            Err(error) => {
+                return Err(manifest_storage_error(
+                    "Could not verify an HLS staged resource",
+                    error,
+                ));
+            }
+        };
+        if !metadata.file_type().is_file() {
+            return Err(ManifestRunError::Unsupported(
+                "An LL-HLS resource referenced by the recording is not a regular file".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn preserve_captured_or_fail_apply(
+    track: &LiveHlsTrack,
+    playlist_url: &Url,
+    context: &'static str,
+    error: ManifestRunError,
+) -> Result<LiveHlsApplyOutcome, ManifestRunError> {
+    preserve_captured_or_fail(track, playlist_url, context, error)
+        .map(LiveHlsApplyOutcome::Snapshot)
+}
+
+async fn recover_staged_live_hls_prefix(
+    track: &mut LiveHlsTrack,
+    mut update: crate::manifest::HlsLiveUpdate,
+    other_rendition_bytes: u64,
+    playlist_url: &Url,
+) -> Result<(), ManifestRunError> {
+    let Some(segment_resources) = update.new_segment_resource_names() else {
+        // LL-HLS has finer-grained unit identity and reconciliation rules;
+        // this recovery path is deliberately limited to standard HLS.
+        return Ok(());
+    };
+
+    // Never extend a journal whose earlier committed resources are already
+    // missing. The existing capture remains authoritative for finalization.
+    if track.accumulator.segment_count() > 0
+        && let Err(error) = verify_live_hls_resource_files(
+            &track.directory,
+            track.accumulator.resource_names(),
+            true,
+        )
+        .await
+    {
+        tracing::warn!(
+            playlist = %diagnostic_url(playlist_url),
+            error = %error,
+            "could not recover a staged live HLS prefix because an earlier committed resource is unavailable"
+        );
+        return Ok(());
+    }
+
+    let mut prefix_len = 0;
+    for names in segment_resources {
+        // A gap segment has no media resource. It is a hard boundary for
+        // this recovery because the fetched suffix cannot be committed as a
+        // contiguous prefix before it.
+        if names.is_empty() {
+            break;
+        }
+
+        let mut complete = true;
+        for filename in names {
+            let path = track.directory.join(filename);
+            match tokio::fs::symlink_metadata(&path).await {
+                Ok(metadata) if metadata.file_type().is_file() => {}
+                Ok(_) => {
+                    return Err(ManifestRunError::Unsupported(
+                        "A staged live HLS resource is not a regular file".to_string(),
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    complete = false;
+                    break;
+                }
+                Err(error) => {
+                    return Err(manifest_storage_error(
+                        "Could not inspect a staged live HLS resource during Finish recovery",
+                        error,
+                    ));
+                }
+            }
+        }
+        if !complete {
+            break;
+        }
+        prefix_len += 1;
+    }
+
+    if prefix_len == 0 || !update.retain_new_segment_prefix(prefix_len) {
+        return Ok(());
+    }
+
+    for resource in &update.resources {
+        if resource.kind != HlsResourceKind::Key
+            && fetched_resource_is_obvious_text_error(&track.directory.join(&resource.filename))
+                .await?
+        {
+            return Err(ManifestRunError::Unsupported(
+                "A staged live HLS segment response contains a text error body".to_string(),
+            ));
+        }
+    }
+    let added_resource_bytes =
+        fetched_hls_resource_bytes(&track.directory, &update.resources).await?;
+    track
+        .accumulator
+        .commit_update_with_budget(update, added_resource_bytes, other_rendition_bytes)
+        .map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not commit the completed live HLS prefix: {error}"
+            ))
+        })?;
+    write_live_playlist(&track.directory, &track.accumulator)
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    tracing::info!(
+        playlist = %diagnostic_url(playlist_url),
+        committed_segments = prefix_len,
+        "committed the fully staged live HLS prefix before Finish"
+    );
+    Ok(())
+}
+
+async fn apply_live_hls_snapshot_step(
+    transfer: &LiveManifestTransfer<'_>,
+    plan: &HlsPlan,
+    track: &mut LiveHlsTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    other_rendition_bytes: u64,
+) -> Result<LiveHlsApplyOutcome, ManifestRunError> {
+    let client = transfer.client;
+    let connections = transfer.concurrency;
+    let tx = transfer.tx;
+    let downloaded = transfer.downloaded;
+    if plan.is_live == plan.end_list {
+        if track.accumulator.segment_count() > 0 {
+            return Ok(LiveHlsApplyOutcome::Snapshot(
+                LiveHlsSnapshotOutcome::ContinuityLost,
+            ));
+        }
+        return Err(ManifestRunError::Unsupported(
+            "The live HLS playlist state is inconsistent".to_string(),
+        ));
+    }
+    if !live_destination_plan_eligible(track, plan) {
+        // Format changed mid-capture (new init, discontinuity, ranges):
+        // drop destination appending and keep recording - finalization
+        // muxes the staged local playlist instead of a truncated part.
+        tracing::warn!(
+            playlist = %diagnostic_url(&plan.playlist_url),
+            "live HLS format changed; continuing via staged playlist"
+        );
+        retire_live_destination_part(track).await;
+    }
+    let playlist_url = plan.playlist_url.clone();
+    let update = match track.accumulator.prepare_update(plan) {
+        Ok(update) => update,
+        Err(crate::manifest::ManifestError::LiveSequenceGap)
+            if plan
+                .low_latency
+                .as_ref()
+                .is_some_and(|state| state.skipped_segments.is_some()) =>
+        {
+            tracing::debug!(
+                playlist = %diagnostic_url(&playlist_url),
+                "LL-HLS delta omitted media not present in the local capture; requesting a complete playlist"
+            );
+            return Ok(LiveHlsApplyOutcome::NeedsFullPlaylist);
+        }
+        Err(crate::manifest::ManifestError::LiveSequenceGap) => {
+            tracing::warn!(
+                playlist = %diagnostic_url(&playlist_url),
+                "live HLS playlist continuity was lost; preserving captured media"
+            );
+            return Ok(LiveHlsApplyOutcome::Snapshot(
+                LiveHlsSnapshotOutcome::ContinuityLost,
+            ));
+        }
+        Err(crate::manifest::ManifestError::LiveCaptureLimit) => {
+            tracing::warn!(
+                playlist = %diagnostic_url(&playlist_url),
+                "live HLS capture reached a configured resource limit; preserving captured media"
+            );
+            return Ok(LiveHlsApplyOutcome::Snapshot(
+                LiveHlsSnapshotOutcome::ContinuityLost,
+            ));
+        }
+        Err(error) if track.accumulator.segment_count() > 0 => {
+            tracing::warn!(
+                playlist = %diagnostic_url(&playlist_url),
+                error = %error,
+                "live HLS update is no longer supported; preserving captured media"
+            );
+            return Ok(LiveHlsApplyOutcome::Snapshot(
+                LiveHlsSnapshotOutcome::ContinuityLost,
+            ));
+        }
+        Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
+    };
+    let changed = update.changed;
+    let end_list = update.end_list;
+    let missed_source_segments = update.missed_source_segments();
+    let reload_delay = if plan
+        .low_latency
+        .as_ref()
+        .and_then(|state| state.blocking_reload)
+        .is_some()
+        && changed
+    {
+        MIN_LIVE_HLS_POLL_INTERVAL
+    } else if let Some(part_target) = plan
+        .low_latency
+        .as_ref()
+        .and_then(|state| state.part_target)
+    {
+        live_hls_part_poll_delay(part_target)
+    } else {
+        live_hls_poll_interval(plan.source_target_duration, changed)
+    };
+    let next_poll_at = if end_list {
+        None
+    } else {
+        match track.snapshot_at.checked_add(reload_delay) {
+            Some(deadline) => Some(deadline),
+            None if track.accumulator.segment_count() > 0 => {
+                tracing::warn!(
+                    playlist = %diagnostic_url(&playlist_url),
+                    "live HLS reload deadline is out of range; preserving captured media"
+                );
+                return Ok(LiveHlsApplyOutcome::Snapshot(
+                    LiveHlsSnapshotOutcome::ContinuityLost,
+                ));
+            }
+            None => {
+                return Err(ManifestRunError::Unsupported(
+                    "The live HLS target duration is too large".to_string(),
+                ));
+            }
+        }
+    };
+    // LL-HLS snapshots intentionally include overlapping resources so a
+    // missing staged file can be repaired. Do not fetch an already-staged
+    // regular file again (notably the shared EXT-X-MAP).
+    let missing_resources = match missing_hls_resources(&track.directory, &update.resources).await {
+        Ok(resources) => resources,
+        Err(ManifestRunError::Unsupported(error)) if track.accumulator.segment_count() > 0 => {
+            tracing::warn!(
+                playlist = %diagnostic_url(&playlist_url),
+                error = %error,
+                "a staged live HLS resource became unsafe; preserving captured media"
+            );
+            return Ok(LiveHlsApplyOutcome::Snapshot(
+                LiveHlsSnapshotOutcome::ContinuityLost,
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    let resources = hls_resources_from(&missing_resources);
+    let fetch_outcome = if resources.is_empty() {
+        Ok(ResourceFetchOutcome::Complete)
+    } else {
+        fetch_resources_with_stop_and_retry(
+            super::ManifestResourceClients {
+                primary: client,
+                without_source_headers: transfer.resource_retry_client,
+                emulated: transfer.emulated,
+                origin_context: transfer.origin_context,
+            },
+            resources,
+            &track.directory,
+            connections,
+            tx,
+            downloaded,
+            abort,
+            None,
+        )
+        .await
+    };
+    let fetch_outcome = match fetch_outcome {
+        Err(error @ ManifestRunError::Unsupported(_)) => {
+            return preserve_captured_or_fail_apply(
+                track,
+                &playlist_url,
+                "live HLS resource update is no longer supported",
+                error,
+            );
+        }
+        Err(error) => return Err(error),
+        Ok(outcome) => outcome,
+    };
+    match fetch_outcome {
+        ResourceFetchOutcome::Complete => {}
+        ResourceFetchOutcome::Stopped(intent) => {
+            if intent == crate::video::StopIntent::Finish {
+                recover_staged_live_hls_prefix(track, update, other_rendition_bytes, &playlist_url)
+                    .await?;
+            }
+            return Ok(LiveHlsApplyOutcome::Snapshot(
+                LiveHlsSnapshotOutcome::Stopped(intent),
+            ));
+        }
+    }
+
+    let new_resource_names = update.new_resource_names().collect::<HashSet<_>>();
+    let newly_accounted_resources = update
+        .resources
+        .iter()
+        .filter(|resource| new_resource_names.contains(resource.filename.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let added_resource_bytes =
+        match fetched_hls_resource_bytes(&track.directory, &newly_accounted_resources).await {
+            Ok(bytes) => bytes,
+            Err(error @ ManifestRunError::Unsupported(_)) => {
+                return preserve_captured_or_fail_apply(
+                    track,
+                    &playlist_url,
+                    "a newly fetched live HLS resource is invalid",
+                    error,
+                );
+            }
+            Err(error) => return Err(error),
+        };
+    // The full staged set is verified on restore, periodically, and on ENDLIST.
+    // The steady-state poll path checks only the resources referenced by this snapshot.
+    let full_resource_verification_due = end_list
+        || track.last_full_resource_verification.elapsed()
+            >= LIVE_HLS_FULL_RESOURCE_VERIFY_INTERVAL;
+    let mut verification_names = update
+        .referenced_resource_names()
+        .map(str::to_string)
+        .collect::<HashSet<_>>();
+    if full_resource_verification_due {
+        verification_names.extend(track.accumulator.resource_names().map(str::to_string));
+    }
+    let verification = verify_live_hls_resource_files(
+        &track.directory,
+        verification_names.iter().map(String::as_str),
+        track.accumulator.segment_count() > 0,
+    )
+    .await;
+    if let Err(ManifestRunError::Unsupported(error)) = &verification
+        && track.accumulator.segment_count() > 0
+    {
+        tracing::warn!(
+            playlist = %diagnostic_url(&playlist_url),
+            error = %error,
+            "a staged live HLS resource became unavailable; preserving captured media"
+        );
+        return Ok(LiveHlsApplyOutcome::Snapshot(
+            LiveHlsSnapshotOutcome::ContinuityLost,
+        ));
+    }
+    verification?;
+    if full_resource_verification_due {
+        track.last_full_resource_verification = Instant::now();
+    }
+    if let Some(destination) = track.destination_part.as_ref() {
+        // An AES-128 MPEG-TS destination part is assembled from decrypted
+        // media: its KEY resources are fetched but never appended, and
+        // ranged ciphertext is a supported layout.
+        let encrypted_ts = destination.format == TrackFileFormat::Ts
+            && track.accumulator.aes128_mpegts_resource_names().is_some();
+        for resource in &newly_accounted_resources {
+            // The single fMP4 init resource is part of the destination
+            // layout (written first); every other resource must be a
+            // plain segment/part slice, or an encrypted-TS key.
+            let is_init = destination.format == TrackFileFormat::Mp4
+                && resource.kind == HlsResourceKind::InitMap;
+            let is_key = encrypted_ts && resource.kind == HlsResourceKind::Key;
+            if !is_init
+                && !is_key
+                && (resource.kind != HlsResourceKind::Segment
+                    || (resource.range.is_some() && !encrypted_ts))
+            {
+                if track.accumulator.segment_count() > 0 {
+                    return Ok(LiveHlsApplyOutcome::Snapshot(
+                        LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
+                    ));
+                }
+                let layout = match destination.format {
+                    TrackFileFormat::Ts => "MPEG-TS",
+                    TrackFileFormat::Mp4 => "fMP4",
+                    TrackFileFormat::Vtt => "text",
+                };
+                return Err(ManifestRunError::Unsupported(format!(
+                    "A live HLS resource no longer matches the {layout} destination-part layout"
+                )));
+            }
+
+            // Keep FFmpeg responsible for container validation, but do not append
+            // obvious HTML/XML, JSON, or playlist responses to a long-running TS part.
+            // A key is binary by nature and never appended.
+            if resource.kind != HlsResourceKind::Key
+                && fetched_resource_is_obvious_text_error(&track.directory.join(&resource.filename))
+                    .await?
+            {
+                let error = ManifestRunError::Unsupported(
+                    "A live HLS segment response contains a text error body".to_string(),
+                );
+                return preserve_captured_or_fail_apply(
+                    track,
+                    &playlist_url,
+                    "a live HLS segment response was not media content",
+                    error,
+                );
+            }
+        }
+    }
+    match track.accumulator.commit_update_with_budget(
+        update,
+        added_resource_bytes,
+        other_rendition_bytes,
+    ) {
+        Ok(()) => {}
+        Err(crate::manifest::ManifestError::LiveCaptureLimit) => {
+            tracing::warn!(
+                playlist = %diagnostic_url(&playlist_url),
+                "live HLS capture reached a configured resource limit; preserving captured media"
+            );
+            return Ok(LiveHlsApplyOutcome::Snapshot(
+                LiveHlsSnapshotOutcome::ContinuityLost,
+            ));
+        }
+        Err(error) if track.accumulator.segment_count() > 0 => {
+            tracing::warn!(
+                playlist = %diagnostic_url(&playlist_url),
+                error = %error,
+                "live HLS commit is no longer supported; preserving captured media"
+            );
+            return Ok(LiveHlsApplyOutcome::Snapshot(
+                LiveHlsSnapshotOutcome::ContinuityLost,
+            ));
+        }
+        Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
+    }
+    write_live_playlist(&track.directory, &track.accumulator)
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    // Delta-skip eligibility and the reload-stall grace are based on durable
+    // local state, not on an HTTP response that may not have been committed.
+    track.last_successful_playlist_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
+    // A gap arriving after a destination part was armed can no longer be
+    // byte-appended (gap units have no file): retire to staged-playlist
+    // output instead of failing the capture.
+    if track.destination_part.is_some() && track.accumulator.has_retained_gap_segment() {
+        retire_live_destination_part(track).await;
+    }
+    if let Some(intent) = append_live_hls_destination_part(track, abort).await? {
+        return Ok(LiveHlsApplyOutcome::Snapshot(
+            LiveHlsSnapshotOutcome::Stopped(intent),
+        ));
+    }
+    if let Some(missed_segments) = missed_source_segments {
+        tracing::warn!(
+            playlist = %diagnostic_url(&playlist_url),
+            missed_source_segments = missed_segments,
+            "live HLS capture resumed after the source window advanced"
+        );
+        let count = u32::try_from(missed_segments).unwrap_or(u32::MAX);
+        let detail = ngettext(
+            "Missed {n} source segment while the live capture was paused",
+            "Missed {n} source segments while the live capture was paused",
+            count,
+        )
+        .replace("{n}", &missed_segments.to_string());
+        tx.send(EngineMsg::Phase(detail)).ok();
+    }
+    track.playlist_url = playlist_url;
+    track.ended = end_list;
+    track.next_poll_at = next_poll_at;
+    track.target_duration = plan.source_target_duration;
+    track.low_latency = plan.low_latency.clone();
+    Ok(LiveHlsApplyOutcome::Snapshot(
+        LiveHlsSnapshotOutcome::Committed,
+    ))
+}
+
+pub(super) async fn apply_live_hls_snapshot(
+    transfer: &LiveManifestTransfer<'_>,
+    plan: &HlsPlan,
+    track: &mut LiveHlsTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    other_rendition_bytes: u64,
+) -> Result<LiveHlsSnapshotOutcome, ManifestRunError> {
+    match apply_live_hls_snapshot_step(transfer, plan, track, abort, other_rendition_bytes).await? {
+        LiveHlsApplyOutcome::Snapshot(outcome) => Ok(outcome),
+        LiveHlsApplyOutcome::NeedsFullPlaylist => Err(ManifestRunError::Unsupported(
+            "The initial live HLS playlist was a delta and cannot be reconstructed".to_string(),
+        )),
+    }
+}
+
+fn reload_target_is_ahead(candidate: (u64, Option<u64>), current: (u64, Option<u64>)) -> bool {
+    if candidate.0 != current.0 {
+        return candidate.0 > current.0;
+    }
+    match (candidate.1, current.1) {
+        (Some(candidate_part), Some(current_part)) => candidate_part > current_part,
+        (Some(_), None) => true,
+        (None, Some(_)) | (None, None) => false,
+    }
+}
+
+/// Apply a selected rendition's report to its matching peer track.
+///
+/// Reports never cause Grab to fetch an arbitrary URI. The resolved report URI
+/// must identify the already-selected peer playlist, and the reported next
+/// position must be beyond the peer's last committed LL-HLS unit.
+fn apply_rendition_report(source: &LiveHlsTrack, peer: &mut LiveHlsTrack) -> bool {
+    if peer.ended || !peer.accumulator.is_ll_capture() {
+        return false;
+    }
+    let peer_identity = crate::manifest::resource_cache_key(&peer.playlist_url);
+    let Some(report) = source
+        .rendition_reports()
+        .iter()
+        .find(|report| crate::manifest::resource_cache_key(&report.playlist_url) == peer_identity)
+    else {
+        return false;
+    };
+    // HLS2 allows an omitted LAST-MSN to be inferred from this playlist's
+    // last committed unit; the ahead checks below keep the inference safe.
+    let inferred_last = source.accumulator.last_ll_unit().map(|unit| match unit {
+        crate::manifest::hls_ll::HlsLiveUnitId::Segment(sequence) => (*sequence, None),
+        crate::manifest::hls_ll::HlsLiveUnitId::Part {
+            media_sequence,
+            part_index,
+        } => (*media_sequence, Some(u64::from(*part_index))),
+    });
+    let Some(target) = report.next_reload(inferred_last) else {
+        return false;
+    };
+    if peer
+        .blocking_reload()
+        .is_some_and(|current| !reload_target_is_ahead(target, current))
+    {
+        return false;
+    }
+
+    let target_is_ahead = match peer.accumulator.last_ll_unit() {
+        None => true,
+        Some(crate::manifest::hls_ll::HlsLiveUnitId::Segment(sequence)) => target.0 > *sequence,
+        Some(crate::manifest::hls_ll::HlsLiveUnitId::Part {
+            media_sequence,
+            part_index,
+        }) => {
+            target.0 > *media_sequence
+                || (target.0 == *media_sequence
+                    && target.1.is_some_and(|part| part > u64::from(*part_index)))
+                || (target.0 == *media_sequence && target.1.is_none())
+        }
+    };
+    if !target_is_ahead {
+        return false;
+    }
+
+    if peer.blocking_reload().is_some() {
+        peer.set_blocking_reload(Some(target));
+    }
+    peer.next_poll_at = Some(Instant::now() + MIN_LIVE_HLS_POLL_INTERVAL);
+    true
+}
+
+fn live_hls_byte_limit_outcome(video_segment_count: usize) -> LiveHlsCaptureOutcome {
+    if video_segment_count > 0 {
+        LiveHlsCaptureOutcome::FinishVideoOnly
+    } else {
+        LiveHlsCaptureOutcome::Discard
+    }
+}
+
+/// Capture output for the current track states: destination parts only
+/// while every armed track still has one; any eligibility loss on either
+/// track selects the staged-playlist output.
+fn live_capture_output(video: &LiveHlsTrack, audio: Option<&LiveHlsTrack>) -> LiveHlsOutput {
+    let has_one_video_part = video
+        .destination_part
+        .as_ref()
+        .is_some_and(|part| part.part_index == 0);
+    let audio_has_one_part = audio.is_none_or(|track| {
+        track
+            .destination_part
+            .as_ref()
+            .is_some_and(|part| part.part_index == 0)
+    });
+    if has_one_video_part && audio_has_one_part {
+        LiveHlsOutput::DestinationParts
+    } else {
+        LiveHlsOutput::LocalPlaylist
+    }
+}
+
+/// Whether `plan` still fits the track's destination-part layout. No
+/// destination configured is vacuously eligible. fMP4 delta snapshots may
+/// omit EXT-X-MAP (carried forward); a different init, discontinuity, or
+/// ranged/otherwise-encrypted segment loses eligibility. Identity
+/// AES-128 TS stays eligible: segments are decrypted before append.
+fn live_destination_plan_eligible(track: &LiveHlsTrack, plan: &HlsPlan) -> bool {
+    let Some(destination) = track.destination_part.as_ref() else {
+        return true;
+    };
+    let plan_has_parts = plan
+        .low_latency
+        .as_ref()
+        .is_some_and(crate::manifest::HlsLowLatencyPlan::has_partial_units);
+    if !plan_has_parts && !track.accumulator.is_ll_part_capture() {
+        return match destination.format {
+            TrackFileFormat::Ts => {
+                plan.live_destination_part_format()
+                    == Some(crate::media_types::ManifestContainer::Ts)
+            }
+            TrackFileFormat::Mp4 => {
+                plan.live_destination_part_format()
+                    == Some(crate::media_types::ManifestContainer::Mp4)
+                    || (track.accumulator.staged_init_filename().is_some()
+                        && plan.is_clear_fmp4_delta_snapshot())
+            }
+            TrackFileFormat::Vtt => false,
+        };
+    }
+
+    let incoming_playlist = plan.local_playlist();
+    if plan
+        .discontinuity_epochs
+        .iter()
+        .any(|epoch| *epoch > incoming_playlist.discontinuity_sequence)
+    {
+        return false;
+    }
+    let Some(incoming_epoch) = plan.discontinuity_epochs.first().copied() else {
+        return false;
+    };
+    if let Some(captured) = track.accumulator.local_playlist() {
+        let captured_epochs = track.accumulator.discontinuity_epochs();
+        if captured_epochs
+            .iter()
+            .any(|epoch| *epoch > captured.discontinuity_sequence)
+        {
+            return false;
+        }
+        let Some(captured_epoch) = captured_epochs.last().copied() else {
+            return false;
+        };
+        if incoming_epoch != captured_epoch {
+            return false;
+        }
+    }
+    match destination.format {
+        TrackFileFormat::Ts => {
+            plan.is_plain_mpegts_presentation() || plan.is_aes128_mpegts_live_candidate()
+        }
+        TrackFileFormat::Mp4 => match plan.single_staged_init_filename() {
+            Some(init) => track
+                .accumulator
+                .staged_init_filename()
+                .is_none_or(|current| current == init),
+            None => {
+                !plan.has_any_segment_map() && track.accumulator.staged_init_filename().is_some()
+            }
+        },
+        TrackFileFormat::Vtt => false,
+    }
+}
+
+/// Retire one track's destination part after capture-wide eligibility
+/// loss: clean its files and disarm, so finalization falls back to the
+/// staged playlist. Cleanup failure warns and continues - the staged
+/// playlist remains authoritative either way.
+async fn retire_live_destination_part(track: &mut LiveHlsTrack) {
+    let Some(destination) = track.destination_part.take() else {
+        return;
+    };
+    let indexes = match crate::manifest_destination::part_indices_async(
+        destination.staging.clone(),
+        destination.destination.clone(),
+        destination.item_id,
+        destination.track,
+    )
+    .await
+    {
+        Ok(indexes) => indexes,
+        Err(error) => {
+            tracing::warn!(
+                playlist = %diagnostic_url(&track.playlist_url),
+                track = ?destination.track,
+                error = %error,
+                "could not enumerate live destination parts for cleanup; continuing via staged playlist"
+            );
+            return;
+        }
+    };
+    for part_index in indexes {
+        let filename = destination
+            .track
+            .part_filename_for_index(destination.format, part_index);
+        if let Err(error) = crate::manifest_writer::cleanup_destination_part_for_index(
+            &destination.staging,
+            &track.directory,
+            &destination.destination,
+            destination.item_id,
+            destination.track,
+            part_index,
+            &filename,
+        )
+        .await
+        {
+            tracing::warn!(
+                playlist = %diagnostic_url(&track.playlist_url),
+                track = ?destination.track,
+                part_index,
+                error = %error,
+                "could not clean live destination part; continuing via staged playlist"
+            );
+        }
+    }
+}
+
+fn live_hls_track_uses_plain_mpegts_resource_plan(track: &LiveHlsTrack) -> bool {
+    // This selects only the byte-concatenation optimization. FFmpeg validates
+    // the assembled transport stream when the complete track is finalized.
+    track.accumulator.plain_mpegts_resource_names().is_some()
+}
+
+fn live_hls_track_uses_aes128_mpegts_resource_plan(track: &LiveHlsTrack) -> bool {
+    track.accumulator.aes128_mpegts_resource_names().is_some()
+}
+
+/// Build the per-segment decrypt transform for an AES-128 track from its
+/// retained local playlist: staged key URI + explicit or media-sequence
+/// IV per segment filename. Clear segments are absent from the map and
+/// pass through unchanged. `None` when the retained playlist cannot
+/// supply complete parameters (caller retires the destination part).
+fn aes128_segment_transform(
+    track: &LiveHlsTrack,
+) -> Option<crate::manifest_writer::SegmentTransform> {
+    let playlist = track.accumulator.local_playlist()?;
+    let base_sequence = playlist.msn.value();
+    let keys = crate::manifest::resolved_hls_segment_keys(playlist).ok()?;
+    let mut params: std::collections::HashMap<String, (String, [u8; 16])> =
+        std::collections::HashMap::new();
+    let mut clear: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (index, (segment, key)) in playlist.segments.iter().zip(&keys).enumerate() {
+        let Some(key) = key.as_ref() else {
+            clear.insert(segment.uri.clone());
+            continue;
+        };
+        match key.method {
+            broadcast_hls::EncryptionMethod::None => {
+                clear.insert(segment.uri.clone());
+                continue;
+            }
+            broadcast_hls::EncryptionMethod::Aes128 => {}
+            // Any other method cannot be decrypted here: refuse the track
+            // instead of appending ciphertext as plaintext.
+            _ => return None,
+        }
+        let uri = key.uri.as_deref()?;
+        if !crate::file_names::is_single_component(uri) {
+            return None;
+        }
+        let iv = match key.iv {
+            Some(iv) => iv,
+            None => super::hls_decrypt::implicit_iv_at(base_sequence, index as u64)?,
+        };
+        params.insert(segment.uri.clone(), (uri.to_string(), iv));
+    }
+    let directory = track.directory.clone();
+    let key_cache: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    Some(std::sync::Arc::new(
+        move |name: &str, ciphertext: Vec<u8>| -> Result<Vec<u8>, String> {
+            let Some((key_uri, iv)) = params.get(name) else {
+                if clear.contains(name) {
+                    return Ok(ciphertext);
+                }
+                return Err(format!("unmapped HLS segment {name}"));
+            };
+            let key = {
+                let mut cache = key_cache
+                    .lock()
+                    .map_err(|_| "AES-128 key cache lock poisoned".to_string())?;
+                match cache.get(key_uri) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let bytes = std::fs::read(directory.join(key_uri)).map_err(|error| {
+                            format!("Could not read the staged AES-128 key: {error}")
+                        })?;
+                        let cached = std::sync::Arc::new(bytes);
+                        cache.insert(key_uri.clone(), cached.clone());
+                        cached
+                    }
+                }
+            };
+            super::hls_decrypt::decrypt_aes128_segment(&key, iv, ciphertext)
+        },
+    ))
+}
+
+async fn append_ll_hls_destination_part(
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
@@ -1473,6 +2995,7 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
         destination: destination.to_path_buf(),
         item_id,
         track: TrackKind::Video,
+                    part_index: 0,
         format,
         filename: TrackKind::Video.part_filename(format),
     });
@@ -1515,6 +3038,7 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
             destination: destination.to_path_buf(),
             item_id,
             track: TrackKind::Audio,
+                    part_index: 0,
             format: audio_format,
             filename: TrackKind::Audio.part_filename(audio_format),
         });
@@ -1937,6 +3461,28 @@ pub(super) async fn run_live_hls_tracks(
     } else {
         None
     };
+    let video_format = video_plan
+        .live_destination_part_format()
+        .or_else(|| {
+            (video.accumulator.staged_init_filename().is_some()
+                && video_plan.is_clear_fmp4_delta_snapshot())
+            .then_some(crate::media_types::ManifestContainer::Mp4)
+        });
+    let audio_format = audio_plan.zip(audio.as_ref()).and_then(|(plan, track)| {
+        plan.live_destination_part_format().or_else(|| {
+            (track.accumulator.staged_init_filename().is_some()
+                && plan.is_clear_fmp4_delta_snapshot())
+            .then_some(crate::media_types::ManifestContainer::Mp4)
+        })
+    });
+    let standard_destination_format = video_format.filter(|format| {
+        audio
+            .as_ref()
+            .is_none_or(|_| audio_format == Some(*format))
+    });
+
+    // Actual LL-HLS partial Part units retain the established writer. Complete
+    // segments with LL reload metadata use the epoch/init-aware standard path.
     let plain_ts_parts = video_plan.is_plain_mpegts_presentation()
         && audio_plan.is_none_or(HlsPlan::is_plain_mpegts_presentation);
     let fmp4_parts = !plain_ts_parts
@@ -1948,36 +3494,54 @@ pub(super) async fn run_live_hls_tracks(
         && audio_plan.is_none_or(|plan| {
             plan.is_plain_mpegts_presentation() || plan.is_aes128_mpegts_live_candidate()
         });
-    let mut use_destination_parts = plain_ts_parts || fmp4_parts || aes128_ts_parts;
-    if use_destination_parts && plain_ts_parts {
-        use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(&video);
-        if use_destination_parts && let Some(track) = audio.as_ref() {
-            use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track);
-        }
-    }
-    if use_destination_parts && fmp4_parts {
+    let legacy_destination_parts = plain_ts_parts || fmp4_parts || aes128_ts_parts;
+    let mut use_destination_parts =
+        standard_destination_format.is_some() || legacy_destination_parts;
+
+    if let Some(format) = standard_destination_format {
         use_destination_parts = video
             .accumulator
-            .fmp4_destination_resource_names()
+            .destination_part_resources(format)
             .is_some();
         if use_destination_parts && let Some(track) = audio.as_ref() {
             use_destination_parts = track
                 .accumulator
-                .fmp4_destination_resource_names()
+                .destination_part_resources(format)
                 .is_some();
         }
-    }
-    if use_destination_parts && aes128_ts_parts {
-        use_destination_parts = live_hls_track_uses_aes128_mpegts_resource_plan(&video);
-        if use_destination_parts && let Some(track) = audio.as_ref() {
-            use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track)
-                || live_hls_track_uses_aes128_mpegts_resource_plan(track);
+    } else {
+        if use_destination_parts && plain_ts_parts {
+            use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(&video);
+            if use_destination_parts && let Some(track) = audio.as_ref() {
+                use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track);
+            }
+        }
+        if use_destination_parts && fmp4_parts {
+            use_destination_parts = video
+                .accumulator
+                .fmp4_destination_resource_names()
+                .is_some();
+            if use_destination_parts && let Some(track) = audio.as_ref() {
+                use_destination_parts = track
+                    .accumulator
+                    .fmp4_destination_resource_names()
+                    .is_some();
+            }
+        }
+        if use_destination_parts && aes128_ts_parts {
+            use_destination_parts = live_hls_track_uses_aes128_mpegts_resource_plan(&video);
+            if use_destination_parts && let Some(track) = audio.as_ref() {
+                use_destination_parts = live_hls_track_uses_plain_mpegts_resource_plan(track)
+                    || live_hls_track_uses_aes128_mpegts_resource_plan(track);
+            }
         }
     }
-    let destination_format = if plain_ts_parts || aes128_ts_parts {
-        TrackFileFormat::Ts
-    } else {
-        TrackFileFormat::Mp4
+
+    let destination_format = match standard_destination_format {
+        Some(crate::media_types::ManifestContainer::Ts) => TrackFileFormat::Ts,
+        Some(crate::media_types::ManifestContainer::Mp4) => TrackFileFormat::Mp4,
+        None if plain_ts_parts || aes128_ts_parts => TrackFileFormat::Ts,
+        None => TrackFileFormat::Mp4,
     };
     if use_destination_parts {
         video.destination_part = Some(LiveHlsDestination {
@@ -1985,6 +3549,7 @@ pub(super) async fn run_live_hls_tracks(
             destination: destination.to_path_buf(),
             item_id,
             track: TrackKind::Video,
+                    part_index: 0,
             format: destination_format,
             filename: TrackKind::Video.part_filename(destination_format),
         });
@@ -1994,6 +3559,7 @@ pub(super) async fn run_live_hls_tracks(
                 destination: destination.to_path_buf(),
                 item_id,
                 track: TrackKind::Audio,
+                    part_index: 0,
                 format: destination_format,
                 filename: TrackKind::Audio.part_filename(destination_format),
             });
@@ -2417,6 +3983,7 @@ mod destination_part_tests {
                 destination: PathBuf::new(),
                 item_id: 41,
                 track: TrackKind::Video,
+                    part_index: 0,
                 format,
                 filename,
             }),
@@ -3581,6 +5148,7 @@ mod destination_part_tests {
             destination: staging.path().join("recording.mp4"),
             item_id: 7,
             track: TrackKind::Video,
+                    part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         });
@@ -4095,6 +5663,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 73,
             track: TrackKind::Video,
+                    part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4269,6 +5838,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 90,
             track: TrackKind::Video,
+                    part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4363,6 +5933,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 89,
             track: TrackKind::Video,
+                    part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4517,6 +6088,7 @@ mod destination_part_tests {
             destination: PathBuf::from("/tmp/recording.ts"),
             item_id: 91,
             track: TrackKind::Video,
+                    part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         });
@@ -4641,6 +6213,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 92,
             track: TrackKind::Video,
+                    part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4806,6 +6379,7 @@ mod destination_part_tests {
                 destination: PathBuf::new(),
                 item_id: 75,
                 track: TrackKind::Video,
+                    part_index: 0,
                 format: TrackFileFormat::Mp4,
                 filename: "video-track.mp4",
             }),
@@ -4897,6 +6471,7 @@ mod destination_part_tests {
                     destination: PathBuf::new(),
                     item_id: 76,
                     track: TrackKind::Video,
+                    part_index: 0,
                     format: TrackFileFormat::Mp4,
                     filename: "video-track.mp4",
                 }),
@@ -4964,6 +6539,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 74,
             track: TrackKind::Video,
+                    part_index: 0,
             format: TrackFileFormat::Mp4,
             filename: "video-track.mp4",
         };
@@ -5087,6 +6663,7 @@ mod destination_part_tests {
                 destination: fixture.destination.to_path_buf(),
                 item_id: fixture.item_id,
                 track: TrackKind::Video,
+                    part_index: 0,
                 format,
                 filename,
             }),

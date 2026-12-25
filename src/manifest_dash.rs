@@ -1475,14 +1475,6 @@ enum XlinkElementKind {
 /// Returns `None` when the document links nothing (the caller keeps the
 /// original bytes) and the merged XML otherwise. Depth, link count, bytes and
 /// one deadline bound the whole merge; any failure keeps the presentation on
-/// fallback instead of guessing.
-/// Resolve `xlink:href` on Period and AdaptationSet elements by fetching the
-/// linked MPD fragments through the guarded client and merging them into the
-/// document.
-///
-/// Returns `None` when the document links nothing (the caller keeps the
-/// original bytes) and the merged XML otherwise. Depth, link count, bytes and
-/// one deadline bound the whole merge; any failure keeps the presentation on
 /// fallback instead of guessing. Rejected auxiliary fetches may use the
 /// manifest attempt's single browser-emulated retry.
 pub(crate) async fn resolve_xlinks_with_emulated(

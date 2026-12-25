@@ -649,10 +649,8 @@ async fn recover_staged_live_hls_prefix(
 
     for resource in &update.resources {
         if resource.kind != HlsResourceKind::Key
-            && fetched_resource_is_obvious_text_error(
-                &track.directory.join(&resource.filename),
-            )
-            .await?
+            && fetched_resource_is_obvious_text_error(&track.directory.join(&resource.filename))
+                .await?
         {
             return Err(ManifestRunError::Unsupported(
                 "A staged live HLS segment response contains a text error body".to_string(),
@@ -851,13 +849,8 @@ async fn apply_live_hls_snapshot_step(
         ResourceFetchOutcome::Complete => {}
         ResourceFetchOutcome::Stopped(intent) => {
             if intent == crate::video::StopIntent::Finish {
-                recover_staged_live_hls_prefix(
-                    track,
-                    update,
-                    other_rendition_bytes,
-                    &playlist_url,
-                )
-                .await?;
+                recover_staged_live_hls_prefix(track, update, other_rendition_bytes, &playlist_url)
+                    .await?;
             }
             return Ok(LiveHlsApplyOutcome::Snapshot(
                 LiveHlsSnapshotOutcome::Stopped(intent),

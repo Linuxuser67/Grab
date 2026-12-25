@@ -1638,7 +1638,7 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
         destination: destination.to_path_buf(),
         item_id,
         track: TrackKind::Video,
-                    part_index: 0,
+        part_index: 0,
         format,
         filename: TrackKind::Video.part_filename(format),
     });
@@ -1681,7 +1681,7 @@ pub(super) async fn complete_saved_live_hls_destination_parts(
             destination: destination.to_path_buf(),
             item_id,
             track: TrackKind::Audio,
-                    part_index: 0,
+            part_index: 0,
             format: audio_format,
             filename: TrackKind::Audio.part_filename(audio_format),
         });
@@ -2192,7 +2192,7 @@ pub(super) async fn run_live_hls_tracks(
             destination: destination.to_path_buf(),
             item_id,
             track: TrackKind::Video,
-                    part_index: 0,
+            part_index: 0,
             format: destination_format,
             filename: TrackKind::Video.part_filename(destination_format),
         });
@@ -2202,7 +2202,7 @@ pub(super) async fn run_live_hls_tracks(
                 destination: destination.to_path_buf(),
                 item_id,
                 track: TrackKind::Audio,
-                    part_index: 0,
+                part_index: 0,
                 format: destination_format,
                 filename: TrackKind::Audio.part_filename(destination_format),
             });
@@ -2626,7 +2626,7 @@ mod destination_part_tests {
                 destination: PathBuf::new(),
                 item_id: 41,
                 track: TrackKind::Video,
-                    part_index: 0,
+                part_index: 0,
                 format,
                 filename,
             }),
@@ -3791,7 +3791,7 @@ mod destination_part_tests {
             destination: staging.path().join("recording.mp4"),
             item_id: 7,
             track: TrackKind::Video,
-                    part_index: 0,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         });
@@ -4306,7 +4306,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 73,
             track: TrackKind::Video,
-                    part_index: 0,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4481,7 +4481,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 90,
             track: TrackKind::Video,
-                    part_index: 0,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4576,7 +4576,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 89,
             track: TrackKind::Video,
-                    part_index: 0,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -4731,7 +4731,7 @@ mod destination_part_tests {
             destination: PathBuf::from("/tmp/recording.ts"),
             item_id: 91,
             track: TrackKind::Video,
-                    part_index: 0,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         });
@@ -4856,7 +4856,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 92,
             track: TrackKind::Video,
-                    part_index: 0,
+            part_index: 0,
             format: TrackFileFormat::Ts,
             filename: "video-track.ts",
         };
@@ -5022,7 +5022,7 @@ mod destination_part_tests {
                 destination: PathBuf::new(),
                 item_id: 75,
                 track: TrackKind::Video,
-                    part_index: 0,
+                part_index: 0,
                 format: TrackFileFormat::Mp4,
                 filename: "video-track.mp4",
             }),
@@ -5182,7 +5182,7 @@ mod destination_part_tests {
             destination: destination.clone(),
             item_id: 74,
             track: TrackKind::Video,
-                    part_index: 0,
+            part_index: 0,
             format: TrackFileFormat::Mp4,
             filename: "video-track.mp4",
         };
@@ -5306,7 +5306,7 @@ mod destination_part_tests {
                 destination: fixture.destination.to_path_buf(),
                 item_id: fixture.item_id,
                 track: TrackKind::Video,
-                    part_index: 0,
+                part_index: 0,
                 format,
                 filename,
             }),

@@ -5105,7 +5105,7 @@ mod destination_part_tests {
 
         let first_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXTINF:2,\n101.m4s\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXTINF:2,\n101.m4s\n",
         )
         .expect("first plan");
         let mut accumulator = HlsLiveAccumulator::new();
@@ -5158,7 +5158,7 @@ mod destination_part_tests {
 
         let next_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXTINF:2,\n101.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n102.m4s\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXTINF:2,\n101.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n102.m4s\n",
         )
         .expect("next plan");
         assert!(
@@ -5220,7 +5220,7 @@ mod destination_part_tests {
 
         let first_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n",
         )
         .expect("first plan");
         let mut accumulator = HlsLiveAccumulator::new();
@@ -5265,7 +5265,7 @@ mod destination_part_tests {
 
         let next_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n102.ts\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n102.ts\n",
         )
         .expect("next plan");
         assert!(
@@ -5317,7 +5317,7 @@ mod destination_part_tests {
 
         let first_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n",
         )
         .expect("first plan");
         let mut accumulator = HlsLiveAccumulator::new();
@@ -5364,7 +5364,7 @@ mod destination_part_tests {
 
         let next_plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init-b.mp4\"\n#EXTINF:2,\n101.m4s\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-MAP:URI=\"init-a.mp4\"\n#EXTINF:2,\n100.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init-b.mp4\"\n#EXTINF:2,\n101.m4s\n",
         )
         .expect("next plan");
         assert!(

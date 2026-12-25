@@ -956,6 +956,7 @@ struct LiveHlsDestination {
     track: TrackKind,
     format: TrackFileFormat,
     filename: &'static str,
+    part_index: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2654,44 +2655,60 @@ async fn cleanup_manifest_destination_part_if_present(
     destination: &Path,
     item_id: u64,
     track_directory: &Path,
-    track: TrackKind,
-    filename: &str,
-) -> Result<(), ManifestRunError> {
-    let part = crate::manifest_destination::part_path_async(
+    track: crate::manifest_destination::TrackKind,
+    _filename: &str,
+) -> Result<(), String> {
+    let indexes = crate::manifest_destination::part_indices_async(
         staging.to_path_buf(),
         destination.to_path_buf(),
         item_id,
         track,
     )
-    .await
-    .map_err(ManifestRunError::Failed)?;
-    match tokio::fs::symlink_metadata(&part).await {
-        Ok(_) => {
-            crate::manifest_destination::verify_owned_part_async(
-                staging.to_path_buf(),
-                destination.to_path_buf(),
-                item_id,
-                track,
-            )
-            .await
-            .map_err(ManifestRunError::Failed)?;
-            crate::manifest_writer::cleanup_destination_part(
-                staging,
-                track_directory,
-                destination,
-                item_id,
-                track,
-                filename,
-            )
-            .await
-            .map_err(ManifestRunError::Failed)?;
+    .await?;
+    for part_index in indexes {
+        let part = crate::manifest_destination::part_path_for_index_async(
+            staging.to_path_buf(),
+            destination.to_path_buf(),
+            item_id,
+            track,
+            part_index,
+        )
+        .await?;
+        match tokio::fs::symlink_metadata(&part).await {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                crate::manifest_destination::verify_owned_part_for_index_async(
+                    staging.to_path_buf(),
+                    destination.to_path_buf(),
+                    item_id,
+                    track,
+                    part_index,
+                )
+                .await?;
+            }
+            Ok(_) => {
+                return Err("The manifest destination part is not a regular file".to_string());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!(
+                    "Could not inspect the manifest destination part: {error}"
+                ));
+            }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(ManifestRunError::Failed(format!(
-                "Could not inspect the live HLS destination part: {error}"
-            )));
-        }
+        let filename = track.part_filename_for_index(
+            crate::manifest_destination::TrackFileFormat::Ts,
+            part_index,
+        );
+        crate::manifest_writer::cleanup_destination_part_for_index(
+            staging,
+            track_directory,
+            destination,
+            item_id,
+            track,
+            part_index,
+            &filename,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -2837,7 +2854,33 @@ async fn prepare_live_hls_finalization(
     })
     .await?;
 
-    let destination_parts = capture.output == LiveHlsOutput::DestinationParts;
+    let mut destination_parts = capture.output == LiveHlsOutput::DestinationParts;
+    if destination_parts {
+        let video_indexes = crate::manifest_destination::part_indices_async(
+            staging.to_path_buf(),
+            destination.to_path_buf(),
+            item_id,
+            TrackKind::Video,
+        )
+        .await
+        .map_err(ManifestRunError::Failed)?;
+        if video_indexes.len() > 1 {
+            destination_parts = false;
+        }
+        if destination_parts && audio.is_some() && has_audio {
+            let audio_indexes = crate::manifest_destination::part_indices_async(
+                staging.to_path_buf(),
+                destination.to_path_buf(),
+                item_id,
+                TrackKind::Audio,
+            )
+            .await
+            .map_err(ManifestRunError::Failed)?;
+            if audio_indexes.len() > 1 {
+                destination_parts = false;
+            }
+        }
+    }
     let has_destination_audio = audio.is_some() && has_audio;
     let mut finish_stop_sender = None;
     match capture.outcome {

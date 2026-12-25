@@ -585,7 +585,7 @@ async fn recover_staged_live_hls_prefix(
     let Some(segment_resources) = update.new_segment_resource_names() else {
         // LL-HLS has finer-grained unit identity and reconciliation rules;
         // this recovery path is deliberately limited to standard HLS.
-        return Ok(false);
+        return Ok(());
     };
 
     // Never extend a journal whose earlier committed resources are already
@@ -603,7 +603,7 @@ async fn recover_staged_live_hls_prefix(
             error = %error,
             "could not recover a staged live HLS prefix because an earlier committed resource is unavailable"
         );
-        return Ok(false);
+        return Ok(());
     }
 
     let mut prefix_len = 0;

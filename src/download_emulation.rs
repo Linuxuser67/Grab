@@ -465,9 +465,7 @@ impl EmulatedClient {
     ) -> Result<(reqwest::StatusCode, Vec<u8>, std::time::SystemTime), String> {
         // A buffered body is small, so keep a real total deadline here.
         let deadline = tokio::time::Instant::now() + timeout;
-        let request = self
-            .request_with_origin(url, headers)
-            .timeout(timeout);
+        let request = self.request_with_origin(url, headers).timeout(timeout);
         let response = self
             .send(request, url, timeout)
             .await
@@ -1114,7 +1112,13 @@ mod tests {
         let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
         client
             .send(
-                client.request_with_origin(&url, SourceHeaders { referer: false, origin: true }),
+                client.request_with_origin(
+                    &url,
+                    SourceHeaders {
+                        referer: false,
+                        origin: true,
+                    },
+                ),
                 &url,
                 Duration::from_secs(5),
             )
@@ -1171,7 +1175,13 @@ mod tests {
         let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
         client
             .send(
-                client.request_with_origin(&url, SourceHeaders { referer: false, origin: false }),
+                client.request_with_origin(
+                    &url,
+                    SourceHeaders {
+                        referer: false,
+                        origin: false,
+                    },
+                ),
                 &url,
                 Duration::from_secs(5),
             )
@@ -1248,7 +1258,13 @@ mod tests {
         let client = EmulatedClient::new(None, None, Some(context)).expect("emulated client");
         client
             .send(
-                client.request_with_origin(&url, SourceHeaders { referer: true, origin: true }),
+                client.request_with_origin(
+                    &url,
+                    SourceHeaders {
+                        referer: true,
+                        origin: true,
+                    },
+                ),
                 &url,
                 Duration::from_secs(5),
             )

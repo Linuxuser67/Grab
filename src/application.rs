@@ -60,8 +60,8 @@ impl From<crate::download_emulation::EmulatedSendError> for TorrentFetchError {
     fn from(error: crate::download_emulation::EmulatedSendError) -> Self {
         match error {
             crate::download_emulation::EmulatedSendError::TimedOut => Self::TimedOut,
-            crate::download_emulation::EmulatedSendError::Failed(_) => {
-                Self::Failed("Could not retry the .torrent link with browser emulation".to_string())
+            crate::download_emulation::EmulatedSendError::Failed(message) => {
+                Self::Failed(crate::backend_debug::redact_query_tokens(&message))
             }
         }
     }
@@ -79,6 +79,7 @@ async fn read_torrent_response_body<S, B, E>(
 where
     S: futures_util::Stream<Item = Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
+    E: std::fmt::Display,
 {
     use crate::response_body::BoundedBodyError;
 
@@ -87,9 +88,9 @@ where
         .map_err(|error| match error {
             BoundedBodyError::TooLarge => TorrentFetchError::TooLarge,
             BoundedBodyError::DeadlineExceeded => TorrentFetchError::TimedOut,
-            BoundedBodyError::Stream(_) => {
-                TorrentFetchError::Failed("Could not read the .torrent response body".to_string())
-            }
+            BoundedBodyError::Stream(error) => TorrentFetchError::Failed(
+                crate::backend_debug::redact_query_tokens(&error.to_string()),
+            ),
         })
 }
 
@@ -121,9 +122,11 @@ async fn fetch_remote_torrent_bytes_with_emulated(
             crate::download_net::GuardedRequestError::Transport(error) if error.is_timeout() => {
                 TorrentFetchError::TimedOut
             }
-            crate::download_net::GuardedRequestError::Transport(_)
-            | crate::download_net::GuardedRequestError::Policy(_) => {
-                TorrentFetchError::Failed("Could not fetch the .torrent link".to_string())
+            crate::download_net::GuardedRequestError::Transport(error) => {
+                TorrentFetchError::Failed(error.without_url().to_string())
+            }
+            crate::download_net::GuardedRequestError::Policy(message) => {
+                TorrentFetchError::Failed(message)
             }
         })?;
 
@@ -1493,12 +1496,12 @@ mod tests {
         );
         assert_eq!(
             TorrentFetchError::from(crate::download_emulation::EmulatedSendError::Failed(
-                "The emulated retry timed out".to_string()
+                "Could not retry the .torrent link with browser emulation: HTTP 403".to_string()
             )),
             TorrentFetchError::Failed(
-                "Could not retry the .torrent link with browser emulation".to_string()
+                "Could not retry the .torrent link with browser emulation: HTTP 403".to_string()
             ),
-            "ordinary transport text must never determine timeout classification"
+            "the retry failure keeps its cause while staying classified as Failed"
         );
     }
 

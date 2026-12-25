@@ -3561,3 +3561,60 @@ mod manifest_fallback_terminal_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod video_spawn_preparation_tests {
+    use super::*;
+
+    fn manual_options(host: &str) -> DownloadOptions {
+        DownloadOptions {
+            limit_rate: String::new(),
+            connections: 1,
+            proxy_mode: crate::download_net::PROXY_MODE_MANUAL.to_string(),
+            proxy_type: "http".to_string(),
+            proxy_host: host.to_string(),
+            proxy_port: 8080,
+            cookies_browser: "none".to_string(),
+        }
+    }
+
+    #[test]
+    fn prepare_video_spawn_refuses_an_invalid_proxy_before_staging_credentials() {
+        let item = DownloadItem::new(
+            1,
+            "https://media.example.test/video.mp4",
+            "video.mp4",
+            "/tmp",
+        );
+
+        let error = prepare_video_spawn(&item, &manual_options("bad host"))
+            .err()
+            .expect("an invalid manual proxy must be refused");
+
+        assert!(
+            matches!(error, VideoSpawnPreparationError::Proxy(_)),
+            "a proxy refusal keeps its own message"
+        );
+        assert!(
+            error.into_message().contains("Proxy host contains invalid characters"),
+            "the user sees the proxy reason verbatim"
+        );
+    }
+
+    #[test]
+    fn prepare_video_spawn_accepts_a_valid_manual_proxy_without_credentials() {
+        let item = DownloadItem::new(
+            1,
+            "https://media.example.test/video.mp4",
+            "video.mp4",
+            "/tmp",
+        );
+        let prepared = prepare_video_spawn(&item, &manual_options("proxy.example.test"))
+            .unwrap_or_else(|_| panic!("a valid manual proxy must be accepted"));
+        assert!(prepared.proxy.is_some(), "the proxy is resolved for the spawn");
+        assert!(
+            prepared.login_config_guard.is_none(),
+            "an item without sign-in credentials stages no config file"
+        );
+    }
+}

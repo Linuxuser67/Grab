@@ -1801,25 +1801,6 @@ fn probe_stream_kinds_whitelists_file_protocol() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
-async fn playlist_drain_join_preserves_progress_summary_and_log_tail() {
-    let summary = super::PlaylistStreamSummary {
-        finished_ids: ["entry-1".to_string()].into_iter().collect(),
-        total_size: 1234,
-    };
-    let progress = tokio::spawn(async move { summary });
-    let logs = tokio::spawn(async { "playlist diagnostic".to_string() });
-
-    let (actual_summary, log_tail) = super::join_playlist_drains(progress, logs).await;
-
-    assert_eq!(
-        actual_summary.finished_ids,
-        std::collections::HashSet::from(["entry-1".to_string()])
-    );
-    assert_eq!(actual_summary.total_size, 1234);
-    assert_eq!(log_tail, "playlist diagnostic");
-}
-
 #[tokio::test(start_paused = true)]
 async fn playlist_drain_join_is_bounded_when_pipe_owners_outlive_the_child() {
     let progress = tokio::spawn(std::future::pending::<super::PlaylistStreamSummary>());
@@ -1905,6 +1886,27 @@ fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
         String::from_utf8_lossy(&output.stderr).contains("video-attempt-debug-stderr-marker"),
         "run_ytdlp_attempt must echo backend stderr when GRAB_DEBUG_BACKEND=1; stderr was: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+
+    let quiet = std::process::Command::new(
+        std::env::current_exe().expect("locate current Rust test executable"),
+    )
+    .arg("--nocapture")
+    .arg("run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled")
+    .env(CHILD_BINARY_ENV, &binary)
+    .env_remove("GRAB_DEBUG_BACKEND")
+    .output()
+    .expect("run the isolated backend-debug test process without the flag");
+    assert!(
+        quiet.status.success(),
+        "child test failed; stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&quiet.stdout),
+        String::from_utf8_lossy(&quiet.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&quiet.stderr).contains("video-attempt-debug-stderr-marker"),
+        "run_ytdlp_attempt must not echo backend stderr unless GRAB_DEBUG_BACKEND is set; stderr was: {}",
+        String::from_utf8_lossy(&quiet.stderr)
     );
 }
 

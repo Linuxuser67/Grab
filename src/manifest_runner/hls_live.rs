@@ -149,7 +149,7 @@ pub(super) async fn read_live_hls_marker(directory: &Path) -> Result<bool, Strin
             }
         })?
     else {
-        return Ok(false);
+        return Ok(());
     };
     if metadata.len() != LIVE_HLS_MARKER_CONTENT.len() as u64 {
         return Err("The live HLS staging marker has an unsupported version".to_string());
@@ -581,7 +581,7 @@ async fn recover_staged_live_hls_prefix(
     mut update: crate::manifest::HlsLiveUpdate,
     other_rendition_bytes: u64,
     playlist_url: &Url,
-) -> Result<bool, ManifestRunError> {
+ ) -> Result<(), ManifestRunError> {
     let Some(segment_resources) = update.new_segment_resource_names() else {
         // LL-HLS has finer-grained unit identity and reconciliation rules;
         // this recovery path is deliberately limited to standard HLS.
@@ -675,7 +675,7 @@ async fn recover_staged_live_hls_prefix(
         committed_segments = prefix_len,
         "committed the fully staged live HLS prefix before Finish"
     );
-    Ok(true)
+    Ok(())
 }
 
 async fn apply_live_hls_snapshot_step(

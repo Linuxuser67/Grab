@@ -1746,7 +1746,7 @@ pub(crate) async fn run_unified_ytdlp(
             }
         })
     };
-    let attempt_result = run_ytdlp_attempt(
+    let attempt_outcome = run_ytdlp_attempt(
         youtube_bin,
         &argv,
         report,
@@ -1760,27 +1760,29 @@ pub(crate) async fn run_unified_ytdlp(
         abort,
         timeout,
     )
-    .await;
-    let (done, after_move, abort_intent) = attempt_result?;
+    .await?;
     // yt-dlp is done reading it; don't keep signed URLs on disk through merge.
     info_guard.cleanup().await;
-    let Some(()) = done else {
-        // User abort: on Finish, try merging partial DASH parts into a
-        // single file instead of abandoning them.
-        if should_merge_dash_partials(abort_intent)
-            && let Some(merged) = try_merge_dash_partials(
-                ffmpeg_bin,
-                staging,
-                &job.dest,
-                job.item_id,
-                &job.page_url,
-                gate,
-            )
-            .await
-        {
-            return Ok(Some(merged));
+    let after_move = match attempt_outcome {
+        YtdlpAttemptOutcome::Completed { after_move } => after_move,
+        YtdlpAttemptOutcome::Aborted(abort_intent) => {
+            // User abort: on Finish, try merging partial DASH parts into a
+            // single file instead of abandoning them.
+            if should_merge_dash_partials(abort_intent)
+                && let Some(merged) = try_merge_dash_partials(
+                    ffmpeg_bin,
+                    staging,
+                    &job.dest,
+                    job.item_id,
+                    &job.page_url,
+                    gate,
+                )
+                .await
+            {
+                return Ok(Some(merged));
+            }
+            return Ok(None);
         }
-        return Ok(None);
     };
     let final_tmp = discover_unified_output(staging, &staging_prefix, after_move.as_deref());
     let Some(final_tmp) = final_tmp else {
@@ -1844,11 +1846,6 @@ fn stall_elapsed(last_progress: &std::sync::Mutex<std::time::Instant>) -> std::t
     lock_recover(last_progress).elapsed()
 }
 
-/// Wait for the child: bounded by the stall deadline while downloading, and by
-/// a generous wall-clock once the merge starts. yt-dlp captures ffmpeg's
-/// output instead of forwarding it, so a merge is silent on both streams — a
-/// stall deadline there would kill legitimate long merges, but a truly hung
-/// ffmpeg must not park the row forever either.
 async fn await_ytdlp_group_quiescence(pgid: Option<&ProcessGroupId>) -> Result<(), VideoError> {
     if let Some(pgid) = pgid
         && !crate::video_spawn::await_group_quiescence(pgid).await
@@ -1874,6 +1871,11 @@ async fn await_ytdlp_group_quiescence_or_abort(
     result
 }
 
+/// Wait for the child: bounded by the stall deadline while downloading, and by
+/// a generous wall-clock once the merge starts. yt-dlp captures ffmpeg's
+/// output instead of forwarding it, so a merge is silent on both streams — a
+/// stall deadline there would kill legitimate long merges, but a truly hung
+/// ffmpeg must not park the row forever either.
 pub(crate) async fn await_child(
     child: &mut tokio::process::Child,
     merging: bool,
@@ -1986,7 +1988,18 @@ impl YtdlpSupervision<'_> {
     }
 }
 
-/// One yt-dlp spawn: parse template progress, collect the log tail, capture `--print after_move:filepath`. `Ok((None, _))` is a user abort (the caller stays quiet). `on_merge` fires once on the first merge line. `timeout` is a stall budget, not a wall clock: any stdout line resets it, so only silence kills the attempt. The stall deadline gives way to a generous merge wall-clock once the merge starts (see `await_child`).
+/// Result of a yt-dlp attempt after its process group and pipe drains are settled.
+enum YtdlpAttemptOutcome {
+    Completed { after_move: Option<String> },
+    Aborted(Option<StopIntent>),
+}
+
+/// One yt-dlp spawn: parse template progress, collect the log tail, and capture
+/// `--print after_move:filepath`. A stopped attempt returns `Aborted`; a
+/// successful process returns `Completed`. `on_merge` fires once on the first
+/// merge line. `timeout` is a stall budget, not a wall clock: any stdout line
+/// resets it, so only silence kills the attempt. The stall deadline gives way
+/// to a generous merge wall-clock once merging starts (see `await_child`).
 async fn run_ytdlp_attempt(
     youtube_bin: &Path,
     argv: &[String],
@@ -1995,11 +2008,10 @@ async fn run_ytdlp_attempt(
     proxy: Option<&crate::net_types::ResolvedProxy>,
     abort: &mut oneshot::Receiver<StopIntent>,
     timeout: Duration,
-) -> Result<(Option<()>, Option<String>, Option<StopIntent>), VideoError> {
-    let guarded_argv = argv.to_vec();
-    let guarded_proxy = crate::video_spawn::guard_untrusted_args(&guarded_argv)?;
+) -> Result<YtdlpAttemptOutcome, VideoError> {
+    let guarded_proxy = crate::video_spawn::guard_untrusted_args(argv)?;
     let mut cmd = ytdlp_command(youtube_bin).await;
-    cmd.args(&guarded_argv);
+    cmd.args(argv);
     apply_proxy_env(&mut cmd, proxy);
     crate::video_spawn::apply_guarded_proxy_env(&mut cmd, guarded_proxy.as_deref());
     let (mut child, stdout, stderr) = spawn_piped_ytdlp(cmd)?;
@@ -2082,7 +2094,9 @@ async fn run_ytdlp_attempt(
     };
     let status = match supervised {
         YtdlpSupervisionOutcome::Exited(status) => status,
-        YtdlpSupervisionOutcome::Aborted(intent) => return Ok((None, None, intent)),
+        YtdlpSupervisionOutcome::Aborted(intent) => {
+            return Ok(YtdlpAttemptOutcome::Aborted(intent));
+        }
         YtdlpSupervisionOutcome::Stalled => {
             return Err(VideoError::part_failed("stalled"));
         }
@@ -2096,7 +2110,7 @@ async fn run_ytdlp_attempt(
         let detail = ytdlp_failure_detail(&log_tail);
         return Err(VideoError::part_failed(detail));
     }
-    Ok((Some(()), after_move, None))
+    Ok(YtdlpAttemptOutcome::Completed { after_move })
 }
 
 /// The failure line for a yt-dlp run. When the log shows the extractor

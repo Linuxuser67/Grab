@@ -1865,7 +1865,7 @@ fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
         ));
         drop(stop_sender);
         assert!(
-            matches!(&result, Ok((Some(()), None, None))),
+            matches!(&result, Ok(super::YtdlpAttemptOutcome::Completed { after_move: None })),
             "fake yt-dlp attempt should succeed, got {result:?}"
         );
         return;
@@ -1963,7 +1963,7 @@ fn run_ytdlp_attempt_preserves_stop_intent_when_aborted() {
             }
         };
         assert!(
-            matches!(&result, Ok((None, None, Some(super::StopIntent::Pause)))),
+            matches!(&result, Ok(super::YtdlpAttemptOutcome::Aborted(Some(super::StopIntent::Pause)))),
             "the abort result must retain the exact stop intent; got {result:?}"
         );
     });

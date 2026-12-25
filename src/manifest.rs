@@ -453,7 +453,7 @@ impl HlsPlan {
     /// the live capture limits.
     // Legacy unstamped entry point: production restore paths use the
     // provenance-aware variant; kept for existing tests/callers.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn from_local_capture(
         manifest_url: &str,
         body: &[u8],
@@ -461,7 +461,7 @@ impl HlsPlan {
         Self::from_local_capture_with_provenance(manifest_url, body, JournalProvenance::Legacy)
     }
 
-    /// Like [`Self::from_local_capture`], with journal provenance: stamped
+    /// Like the legacy unstamped restore helper, with journal provenance: stamped
     /// journals (written by current builds) get the precise encrypted-MAP
     /// check; unstamped legacy journals keep the strict #1625 guard.
     pub(crate) fn from_local_capture_with_provenance(
@@ -1220,7 +1220,7 @@ impl HlsLiveAccumulator {
     /// # Errors
     /// Returns an error for malformed or unsafe staging metadata.
     // Legacy unstamped entry point (see `from_local_capture`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn from_local_playlist_bytes(body: &[u8]) -> Result<Self, ManifestError> {
         Self::from_local_playlist_bytes_provenance(body, JournalProvenance::Legacy)
     }

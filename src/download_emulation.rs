@@ -341,7 +341,7 @@ impl EmulatedClient {
             EmulatedRequestKind::Navigation => {
                 // Fetch Metadata describes the navigation's initiator, not
                 // whether the privacy policy allowed the Referer header.
-                let site = navigation_fetch_site(url, referer);
+                let site = navigation_fetch_site(url, referer.filter(|_| include_referer));
                 request = request.header(
                     primp::header::HeaderName::from_static("sec-fetch-site"),
                     primp::header::HeaderValue::from_static(site),

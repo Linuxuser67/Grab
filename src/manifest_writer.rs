@@ -157,12 +157,12 @@ pub(crate) struct OrderedTrackWriter {
     append_only: bool,
 }
 
-struct DestinationPart {
-    staging: std::path::PathBuf,
-    destination: std::path::PathBuf,
-    item_id: u64,
-    track: crate::manifest_destination::TrackKind,
-    part_index: u32,
+pub(crate) struct DestinationPart {
+    pub(crate) staging: std::path::PathBuf,
+    pub(crate) destination: std::path::PathBuf,
+    pub(crate) item_id: u64,
+    pub(crate) track: crate::manifest_destination::TrackKind,
+    pub(crate) part_index: u32,
 }
 
 enum WriterMode {
@@ -376,12 +376,14 @@ impl OrderedTrackWriter {
         Self::open_appendable_destination_part_retaining_sources_for_index(
             resources,
             directory,
-            staging,
             filename,
-            destination,
-            item_id,
-            track,
-            0,
+            DestinationPart {
+                staging: staging.to_path_buf(),
+                destination: destination.to_path_buf(),
+                item_id,
+                track,
+                part_index: 0,
+            },
         )
         .await
     }
@@ -389,24 +391,14 @@ impl OrderedTrackWriter {
     pub(crate) async fn open_appendable_destination_part_retaining_sources_for_index(
         resources: Vec<String>,
         directory: &Path,
-        staging: &Path,
         filename: &str,
-        destination: &Path,
-        item_id: u64,
-        track: crate::manifest_destination::TrackKind,
-        part_index: u32,
+        destination_part: DestinationPart,
     ) -> Result<(Option<Self>, u64), String> {
         Box::pin(Self::open_with_mode(
             resources,
             directory,
             filename,
-            WriterMode::AppendableDestinationPartRetainingSources(DestinationPart {
-                staging: staging.to_path_buf(),
-                destination: destination.to_path_buf(),
-                item_id,
-                track,
-                part_index,
-            }),
+            WriterMode::AppendableDestinationPartRetainingSources(destination_part),
         ))
         .await
     }

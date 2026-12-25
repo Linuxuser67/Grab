@@ -5682,8 +5682,7 @@ mod destination_part_tests {
         tokio::fs::write(track_dir.join(resource_name), b"committed media")
             .await
             .expect("staged resource");
-        let checkpoint_name =
-            TrackKind::Video.part_filename_for_index(TrackFileFormat::Ts, 1);
+        let checkpoint_name = TrackKind::Video.part_filename_for_index(TrackFileFormat::Ts, 1);
         let (writer, _) =
             crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
                 vec![resource_name.to_string()],
@@ -5768,8 +5767,7 @@ mod destination_part_tests {
             "resuming index one must leave other part indexes untouched"
         );
     }
-
-}
+    }
 
 #[cfg(test)]
 mod live_hls_outcome_tests {

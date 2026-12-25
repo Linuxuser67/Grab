@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.2~beta.2" type="development" date="2026-12-25">
+      <description>
+        <ul>
+          <li>Browser-emulated requests now use fetch metadata that matches media and navigation requests, preserving the initiating site's relationship even when the Referer header is intentionally suppressed.</li>
+          <li>Blocked DASH PatchLocation and XLink resources can receive the same guarded, bounded browser-fingerprint retry used by other DASH resources.</li>
+          <li>Browser-emulated retries use shared request planning, typed transport failures, and bounded response-body reads; yt-dlp downloads select the Linux release binary for the host architecture.</li>
+          <li>yt-dlp process output remains bounded while preserving backend-debug stderr output, and playlist pipe draining has a bounded shutdown.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.2~beta.1" type="development" date="2026-12-24">
       <description>
         <ul>

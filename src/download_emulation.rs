@@ -355,7 +355,7 @@ impl EmulatedClient {
             EmulatedRequestKind::Navigation => {
                 // Fetch Metadata describes the navigation's initiator, not
                 // whether the privacy policy allowed the Referer header.
-                let site = navigation_fetch_site(url, referer.filter(|_| include_referer));
+                let site = navigation_fetch_site(url, referer);
                 request = request.header(
                     primp::header::HeaderName::from_static("sec-fetch-site"),
                     primp::header::HeaderValue::from_static(site),
@@ -1289,12 +1289,8 @@ mod navigation_tests {
         });
 
         let url = Url::parse(&format!("http://{address}/download.bin")).expect("fixture URL");
-        let context = crate::referrer::RefererContext {
-            source: "http://source.example.test/watch",
-            target: url.as_str(),
-        };
-        let client = EmulatedClient::new_navigation(None, None, Some(context))
-            .expect("build navigation retry client");
+        let client = EmulatedClient::new_navigation(None, None, None)
+            .expect("build source-less navigation retry client");
         client
             .send(client.request(&url, false), &url, Duration::from_secs(5))
             .await
@@ -1364,6 +1360,69 @@ mod navigation_tests {
             .await
             .expect("source-aware navigation request");
         server.await.expect("source-aware navigation fixture task");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_retry_keeps_initiator_site_when_referer_is_suppressed() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind suppressed-referer navigation fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .expect("accept suppressed-referer navigation request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read navigation request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            assert!(
+                request
+                    .lines()
+                    .any(|line| line.trim() == "sec-fetch-site: cross-site"),
+                "the initiator relationship must survive Referer suppression: {request}"
+            );
+            for unexpected in ["referer:", "origin:", "sec-fetch-site: none"] {
+                assert!(
+                    !request
+                        .lines()
+                        .any(|line| line.trim().starts_with(unexpected)),
+                    "unexpected source/profile header {unexpected}: {request}"
+                );
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write suppressed-referer navigation response");
+        });
+
+        let url = Url::parse(&format!("http://{address}/download.bin")).expect("fixture URL");
+        let context = crate::referrer::RefererContext {
+            source: "http://source.example.test/watch",
+            target: url.as_str(),
+        };
+        let client = EmulatedClient::new_navigation(None, None, Some(context))
+            .expect("build navigation client");
+        client
+            .send(client.request(&url, false), &url, Duration::from_secs(5))
+            .await
+            .expect("source-aware navigation without Referer");
+        server
+            .await
+            .expect("suppressed-referer navigation fixture task");
     }
 
     #[test]

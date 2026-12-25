@@ -809,12 +809,9 @@ async fn fetch_sidx_resource(
         crate::download_net::GuardedRequestError::Policy(message) => {
             SegmentIndexError::Unsupported(format!("The {context} was refused: {message}"))
         }
-        crate::download_net::GuardedRequestError::Transport(error) => {
-            SegmentIndexError::Fetch(format!(
-                "Could not fetch the {context}: {}",
-                error.without_url()
-            ))
-        }
+        crate::download_net::GuardedRequestError::Transport(error) => SegmentIndexError::Fetch(
+            format!("Could not fetch the {context}: {}", error.without_url()),
+        ),
     })?;
     let status = response.status();
     if let Some(emulated) = request_context.emulated

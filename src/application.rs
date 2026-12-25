@@ -71,20 +71,15 @@ where
 {
     use crate::response_body::BoundedBodyError;
 
-    crate::response_body::read_bounded_stream(
-        stream,
-        content_length,
-        MAX_TORRENT_BYTES,
-        deadline,
-    )
-    .await
-    .map_err(|error| match error {
-        BoundedBodyError::TooLarge => TorrentFetchError::TooLarge,
-        BoundedBodyError::DeadlineExceeded => TorrentFetchError::TimedOut,
-        BoundedBodyError::Stream(_) => TorrentFetchError::Failed(
-            "Could not read the .torrent response body".to_string(),
-        ),
-    })
+    crate::response_body::read_bounded_stream(stream, content_length, MAX_TORRENT_BYTES, deadline)
+        .await
+        .map_err(|error| match error {
+            BoundedBodyError::TooLarge => TorrentFetchError::TooLarge,
+            BoundedBodyError::DeadlineExceeded => TorrentFetchError::TimedOut,
+            BoundedBodyError::Stream(_) => {
+                TorrentFetchError::Failed("Could not read the .torrent response body".to_string())
+            }
+        })
 }
 
 /// Fetch a remote .torrent with one optional browser-emulated retry for 403/429.

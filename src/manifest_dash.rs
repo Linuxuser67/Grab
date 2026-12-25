@@ -768,18 +768,18 @@ async fn read_emulated_sidx_response(
     let content_length = response.content_length();
     let stream = response.bytes_stream();
     crate::response_body::read_bounded_stream(stream, content_length, max_bytes, deadline)
-    .await
-    .map_err(|error| match error {
-        BoundedBodyError::TooLarge => SegmentIndexError::Unsupported(format!(
-            "The {context} exceeds its byte limit"
-        )),
-        BoundedBodyError::DeadlineExceeded => {
-            SegmentIndexError::Fetch(format!("Timed out reading the {context}"))
-        }
-        BoundedBodyError::Stream(error) => {
-            SegmentIndexError::Fetch(format!("Could not read the {context}: {error}"))
-        }
-    })
+        .await
+        .map_err(|error| match error {
+            BoundedBodyError::TooLarge => {
+                SegmentIndexError::Unsupported(format!("The {context} exceeds its byte limit"))
+            }
+            BoundedBodyError::DeadlineExceeded => {
+                SegmentIndexError::Fetch(format!("Timed out reading the {context}"))
+            }
+            BoundedBodyError::Stream(error) => {
+                SegmentIndexError::Fetch(format!("Could not read the {context}: {error}"))
+            }
+        })
 }
 
 /// Byte and request budget shared by every nested index of one representation.

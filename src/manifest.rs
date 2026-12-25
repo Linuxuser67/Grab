@@ -2093,7 +2093,6 @@ impl HlsLiveAccumulator {
         if update.new_segments.len() != update.new_segment_epochs.len() {
             return Err(ManifestError::LiveUnitIdentityInvalid);
         }
-        let low_latency_update = matches!(&update.kind, HlsLiveUpdateKind::LowLatency { .. });
         let new_rebased_boundary_index =
             rebased_after_journal_gap.then_some(playlist.segments.len());
         let mut new_segments = update.new_segments;

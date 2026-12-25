@@ -8181,7 +8181,7 @@ segment.ts
         let mut accumulator = HlsLiveAccumulator::new();
         let first = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\\n#EXT-X-MEDIA-SEQUENCE:100\\n#EXTINF:2,\\n100.ts\\n#EXTINF:2,\\n101.ts\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n",
         )
         .expect("segment-only LL metadata is accepted");
 
@@ -8212,7 +8212,7 @@ segment.ts
 
         let next = plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\\n#EXT-X-MEDIA-SEQUENCE:100\\n#EXTINF:2,\\n100.ts\\n#EXTINF:2,\\n101.ts\\n#EXTINF:2,\\n102.ts\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n100.ts\n#EXTINF:2,\n101.ts\n",
         )
         .expect("next segment-only LL snapshot");
         let update = accumulator

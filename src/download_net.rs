@@ -862,7 +862,7 @@ mod browser_referer_tests {
         let sent = server.await.expect("auxiliary fixture task");
         assert!(
             sent.lines()
-                .any(|line| line.to_ascii_lowercase() == "origin: http://source.example.test"),
+                .any(|line| line.eq_ignore_ascii_case("origin: http://source.example.test")),
             "the auxiliary request must recompute Origin from the source page: {sent}"
         );
         assert!(

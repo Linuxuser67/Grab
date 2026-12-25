@@ -684,7 +684,9 @@ pub(crate) struct ManifestAttemptClients {
     pub(crate) primary: reqwest::Client,
     pub(crate) without_source_headers: Option<reqwest::Client>,
     pub(crate) origin_context: Option<ManifestOriginContext>,
-    /// One-shot browser-fingerprint retry for a rejected manifest request.
+    /// One-shot browser-fingerprint retry for a rejected manifest request,
+    /// shared by the manifest request and every auxiliary DASH fetch of the
+    /// same attempt.
     pub(crate) emulated: Option<crate::download_emulation::EmulatedClient>,
 }
 
@@ -2518,7 +2520,9 @@ async fn fetch_manifest_once_with_options(
         .map_err(|_| {
             ManifestIntakeError::Retryable(gettext("The stream manifest lookup timed out"))
         })?;
-        if let Some(plan) = plan {
+        if let Some(plan) = plan
+            && emulated.try_claim_retry()
+        {
             tracing::debug!(
                 host = %plan.url.host_str().unwrap_or_default(),
                 status = status.as_u16(),

@@ -6,6 +6,7 @@
 //! when it fails.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -125,6 +126,11 @@ pub(crate) struct EmulatedClient {
     /// The attempt proxy's no-proxy list when a proxy is configured. Matching
     /// URLs bypass it and must keep the local guarded lookup.
     proxy_no_proxy: Option<String>,
+    /// Whether this attempt already spent its single browser-emulated retry.
+    ///
+    /// Shared through `Arc` so every clone of the attempt's client competes
+    /// for the same one-shot budget.
+    retry_spent: Arc<AtomicBool>,
 }
 
 impl EmulatedClient {
@@ -256,6 +262,7 @@ impl EmulatedClient {
             include_origin,
             jar,
             proxy_no_proxy,
+            retry_spent: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -273,6 +280,15 @@ impl EmulatedClient {
             EmulatedRequestKind::Subresource,
             resolver,
         )
+    }
+
+    /// Claim the attempt's single browser-emulated retry.
+    ///
+    /// Returns `false` when the retry was already spent, so one attempt cannot
+    /// stack browser-impersonation handshakes for every auxiliary resource a
+    /// hostile manifest links.
+    pub(crate) fn try_claim_retry(&self) -> bool {
+        !self.retry_spent.swap(true, Ordering::AcqRel)
     }
 
     /// Whether the attempt's proxy handles this URL. A proxy resolves the

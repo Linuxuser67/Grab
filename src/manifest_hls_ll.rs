@@ -1970,6 +1970,20 @@ pub(super) fn prepare_live_update(
         }
     }
 
+    let segment_only = low_latency.is_segment_only();
+    let new_segment_resource_names = segment_only.then(|| {
+        delta
+            .new_segments
+            .iter()
+            .map(|segment| {
+                super::segment_resource_filenames(segment, None)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .collect()
+    });
+
     Ok(HlsLiveUpdate {
         resources,
         changed: !delta.new_segments.is_empty(),
@@ -1980,7 +1994,7 @@ pub(super) fn prepare_live_update(
             .then(|| snapshot.local_playlist.clone()),
         new_segments: delta.new_segments,
         new_segment_epochs: delta.new_discontinuity_epochs,
-        new_segment_resource_names: None,
+        new_segment_resource_names,
         referenced_resources: delta.referenced_resources,
         new_resource_names,
         missed_source_segments: None,
@@ -1993,7 +2007,7 @@ pub(super) fn prepare_live_update(
         resume_epoch_mapping: accumulator.resume_epoch_mapping,
         kind: HlsLiveUpdateKind::LowLatency {
             new_unit_ids: delta.new_ids,
-            standard_segments: false,
+            standard_segments: segment_only,
         },
     })
 }

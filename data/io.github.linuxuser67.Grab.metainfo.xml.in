@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.2~beta.4" type="development" date="2026-12-25">
+      <description>
+        <ul>
+          <li>Live HLS destination parts now keep growing in the download directory across epoch and init boundaries instead of being retired to the staged-playlist fallback, so a recording shows progress where it is expected.</li>
+          <li>A finished live recording that has lost its staged playlist now fails with the specific reason instead of the generic interrupted message.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.2~beta.3" type="development" date="2026-12-25">
       <description>
         <ul>

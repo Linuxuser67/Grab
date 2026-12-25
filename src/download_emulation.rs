@@ -229,7 +229,7 @@ impl EmulatedClient {
         // Media clients model fetch() subresources. Navigation clients
         // retain the impersonation profile's top-level request metadata.
         if request_kind == EmulatedRequestKind::Subresource {
-            for name in ["upgrade-insecure-requests", "sec-fetch-user"] {
+            for name in ["upgrade-insecure-requests", "sec-fetch-user", "priority"] {
                 client
                     .headers_mut()
                     .remove(primp::header::HeaderName::from_static(name));
@@ -333,9 +333,20 @@ impl EmulatedClient {
                 request = request.header(name, value);
             }
         }
-        if self.request_kind == EmulatedRequestKind::Subresource {
-            // Replace the profile's navigation metadata with fetch() metadata.
-            request = request.headers(subresource_fetch_headers(url, referer));
+        match self.request_kind {
+            EmulatedRequestKind::Subresource => {
+                // Replace the profile's navigation metadata with fetch() metadata.
+                request = request.headers(subresource_fetch_headers(url, referer));
+            }
+            EmulatedRequestKind::Navigation => {
+                // Fetch Metadata describes the navigation's initiator, not
+                // whether the privacy policy allowed the Referer header.
+                let site = navigation_fetch_site(url, referer);
+                request = request.header(
+                    primp::header::HeaderName::from_static("sec-fetch-site"),
+                    primp::header::HeaderValue::from_static(site),
+                );
+            }
         }
         if self.include_origin
             && include_request_origin
@@ -470,6 +481,16 @@ fn subresource_fetch_headers(url: &Url, referer: Option<&str>) -> primp::header:
         primp::header::HeaderValue::from_static(sec_fetch_site(url, referer)),
     );
     headers
+}
+
+/// `sec-fetch-site` for a top-level navigation. Without an initiator,
+/// Chrome uses `none`; otherwise the initiator relationship is preserved
+/// even when the Referer header itself is suppressed.
+fn navigation_fetch_site(url: &Url, referer: Option<&str>) -> &'static str {
+    match referer.filter(|value| Url::parse(value).is_ok()) {
+        Some(referer) => sec_fetch_site(url, Some(referer)),
+        None => "none",
+    }
 }
 
 /// `sec-fetch-site` for a subresource fetch: the initiator (the Referer's
@@ -1160,6 +1181,7 @@ mod tests {
                 "sec-fetch-user",
                 "sec-fetch-mode: navigate",
                 "sec-fetch-dest: document",
+                "priority:",
             ] {
                 assert!(
                     !request.contains(unexpected),
@@ -1218,7 +1240,11 @@ mod navigation_tests {
                 }
             }
             let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
-            for expected in ["sec-fetch-mode: navigate", "sec-fetch-dest: document"] {
+            for expected in [
+                "sec-fetch-mode: navigate",
+                "sec-fetch-dest: document",
+                "sec-fetch-site: none",
+            ] {
                 assert!(
                     request.lines().any(|line| line.trim() == expected),
                     "missing {expected}: {request}"
@@ -1255,6 +1281,64 @@ mod navigation_tests {
             .await
             .expect("navigation request");
         server.await.expect("navigation fixture task");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_retry_derives_fetch_site_from_referer() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind source-aware navigation fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .expect("accept source-aware navigation request");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 1024];
+                let read = socket
+                    .read(&mut chunk)
+                    .await
+                    .expect("read navigation request");
+                assert_ne!(read, 0, "request ended before HTTP headers");
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            for expected in [
+                "sec-fetch-mode: navigate",
+                "sec-fetch-dest: document",
+                "sec-fetch-site: cross-site",
+                "referer: http://source.example.test/",
+            ] {
+                assert!(
+                    request.lines().any(|line| line.trim() == expected),
+                    "missing {expected}: {request}"
+                );
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write source-aware navigation response");
+        });
+
+        let url = Url::parse(&format!("http://{address}/download.bin")).expect("fixture URL");
+        let context = crate::referrer::RefererContext {
+            source: "http://source.example.test/watch",
+            target: url.as_str(),
+        };
+        let client = EmulatedClient::new_navigation(None, None, Some(context))
+            .expect("build source-aware navigation retry client");
+        client
+            .send(client.request(&url, true), &url, Duration::from_secs(5))
+            .await
+            .expect("source-aware navigation request");
+        server.await.expect("source-aware navigation fixture task");
     }
 
     #[test]

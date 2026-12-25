@@ -195,9 +195,15 @@ fn indexed_visible_part_name(base: &str, part_index: u32) -> Option<String> {
 
 fn validate_plan_parts(plan: &DestinationPlan) -> Result<(), String> {
     if plan.parts.is_empty() || plan.parts.len() > MAX_PLAN_PARTS {
-        return Err("The manifest destination plan contains an invalid number of parts".to_string());
+        return Err(
+            "The manifest destination plan contains an invalid number of parts".to_string(),
+        );
     }
-    if !plan.parts.iter().any(|part| part.track == TrackKind::Video && part.part_index == 0) {
+    if !plan
+        .parts
+        .iter()
+        .any(|part| part.track == TrackKind::Video && part.part_index == 0)
+    {
         return Err("The manifest destination plan has no video track".to_string());
     }
     for (index, part) in plan.parts.iter().enumerate() {
@@ -207,21 +213,36 @@ fn validate_plan_parts(plan: &DestinationPlan) -> Result<(), String> {
                     || (previous.track == part.track && previous.part_index == part.part_index)
             })
         {
-            return Err("The manifest destination plan contains duplicate or unsafe parts".to_string());
+            return Err(
+                "The manifest destination plan contains duplicate or unsafe parts".to_string(),
+            );
         }
         if part.part_index > 0
             && (part.epoch.is_none()
-                || !part.start_segment_filename.as_deref().is_some_and(safe_staged_segment_name))
+                || !part
+                    .start_segment_filename
+                    .as_deref()
+                    .is_some_and(safe_staged_segment_name))
         {
             return Err("A rotated destination part has incomplete epoch identity".to_string());
         }
-        if part.start_segment_filename.as_deref().is_some_and(|name| !safe_staged_segment_name(name))
-            || part.init_filename.as_deref().is_some_and(|name| !safe_staged_init_name(name))
+        if part
+            .start_segment_filename
+            .as_deref()
+            .is_some_and(|name| !safe_staged_segment_name(name))
+            || part
+                .init_filename
+                .as_deref()
+                .is_some_and(|name| !safe_staged_init_name(name))
         {
-            return Err("The manifest destination plan contains an unsafe staged identity".to_string());
+            return Err(
+                "The manifest destination plan contains an unsafe staged identity".to_string(),
+            );
         }
         if part.part_index > 0 {
-            let base = plan.parts.iter()
+            let base = plan
+                .parts
+                .iter()
                 .find(|candidate| candidate.track == part.track && candidate.part_index == 0)
                 .ok_or_else(|| "A rotated destination part has no index-zero part".to_string())?;
             if indexed_visible_part_name(&base.file_name, part.part_index).as_deref()
@@ -232,12 +253,16 @@ fn validate_plan_parts(plan: &DestinationPlan) -> Result<(), String> {
         }
     }
     for base in plan.parts.iter().filter(|part| part.part_index == 0) {
-        let mut indexes = plan.parts.iter()
+        let mut indexes = plan
+            .parts
+            .iter()
             .filter(|part| part.track == base.track)
             .map(|part| part.part_index)
             .collect::<Vec<_>>();
         indexes.sort_unstable();
-        if indexes.iter().enumerate()
+        if indexes
+            .iter()
+            .enumerate()
             .any(|(expected, actual)| u32::try_from(expected).ok() != Some(*actual))
         {
             return Err("The manifest destination part indexes are not contiguous".to_string());
@@ -251,10 +276,15 @@ fn existing_plan_matches(existing: &DestinationPlan, expected: &DestinationPlan)
         && existing.item_id == expected.item_id
         && existing.destination_key == expected.destination_key
         && validate_plan_parts(existing).is_ok()
-        && expected.parts.iter().all(|base| existing.parts.iter().any(|part| {
-            part.track == base.track && part.part_index == 0 && part.file_name == base.file_name
-        }))
-        && existing.parts.iter().all(|part| expected.parts.iter().any(|base| base.track == part.track))
+        && expected.parts.iter().all(|base| {
+            existing.parts.iter().any(|part| {
+                part.track == base.track && part.part_index == 0 && part.file_name == base.file_name
+            })
+        })
+        && existing
+            .parts
+            .iter()
+            .all(|part| expected.parts.iter().any(|base| base.track == part.track))
 }
 
 fn read_plan(path: &Path) -> Result<Option<DestinationPlan>, String> {
@@ -351,8 +381,8 @@ pub(crate) fn ensure_live_part(
         .map_err(|error| format!("Could not resolve destination directory: {error}"))?;
     let destination_key = crate::video_staging::dest_key(&canonical_destination_dir);
     let path = staging.join(PLAN_FILE);
-    let mut plan = read_plan(&path)?
-        .ok_or_else(|| "The manifest destination plan is missing".to_string())?;
+    let mut plan =
+        read_plan(&path)?.ok_or_else(|| "The manifest destination plan is missing".to_string())?;
     if plan.version != PLAN_VERSION
         || plan.item_id != item_id
         || plan.destination_key != destination_key

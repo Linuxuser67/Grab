@@ -2520,10 +2520,8 @@ async fn fetch_manifest_once_with_options(
             deadline.0,
             used_source_header_fallback,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
-        )
-        .ok_or_else(|| {
-            ManifestIntakeError::Retryable(gettext("The stream manifest lookup timed out"))
-        })?;
+        );
+
         if let Some(plan) = plan
             && emulated.try_claim_retry()
         {

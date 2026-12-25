@@ -6088,7 +6088,7 @@ async fn send_manifest_resource_request_once(
             .map_err(ManifestResourceTransportError::Reqwest)
     })
     .await
-    .ok_or_else(|| ManifestRunError::Retryable(timeout_message.to_string()))?;
+    .map_err(|_| ManifestRunError::Retryable(timeout_message.to_string()))?;
     response.map_err(|error| match error {
         ManifestResourceTransportError::Guarded(error) => {
             ManifestRunError::Failed(format!("{failure_message}: {error}"))
@@ -6201,8 +6201,7 @@ async fn send_manifest_resource_request(
         deadline,
         false,
         crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
-    )
-    .ok_or_else(|| ManifestRunError::Retryable(timeout_message.to_string()))?;
+    );
 
     let (response, plan) = if initial_plan.is_some()
         && let Some(retry_client) = clients.without_source_headers
@@ -6232,8 +6231,7 @@ async fn send_manifest_resource_request(
             deadline,
             true,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
-        )
-        .ok_or_else(|| ManifestRunError::Retryable(timeout_message.to_string()))?;
+        );
         (response, plan)
     } else {
         (response, initial_plan)

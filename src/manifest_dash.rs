@@ -224,8 +224,7 @@ async fn send_dash_auxiliary_request(
             request_context.deadline,
             false,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
-        )
-        .ok_or(DashAuxiliaryFetchError::Fetch)?;
+        );
         if let Some(plan) = plan
             && emulated.try_claim_retry()
         {

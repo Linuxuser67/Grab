@@ -1643,13 +1643,7 @@ async fn resolve_mpd_xlinks(
                 budget,
             )
             .await?;
-            Box::pin(resolve_mpd_xlinks(
-                resolver,
-                &mut linked,
-                depth + 1,
-                budget,
-            ))
-            .await?;
+            Box::pin(resolve_mpd_xlinks(resolver, &mut linked, depth + 1, budget)).await?;
             let linked_adaptations: Vec<_> = linked
                 .periods
                 .into_iter()

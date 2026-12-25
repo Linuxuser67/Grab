@@ -567,6 +567,7 @@ struct PartOwner {
 }
 
 /// Resolve one planned destination-side part without creating or modifying it.
+#[cfg(test)]
 pub(crate) fn part_path(
     staging: &Path,
     destination: &Path,
@@ -658,6 +659,7 @@ pub(crate) fn open_owned_part(
 ///
 /// A caller holding a checkpoint must not extend a recreated empty part when
 /// that checkpoint still claims committed bytes.
+#[cfg(test)]
 pub(crate) fn claim_owned_part(
     staging: &Path,
     destination: &Path,
@@ -758,6 +760,7 @@ pub(crate) fn claim_owned_part_for_index(
 /// # Errors
 ///
 /// Returns an error if the ownership record or filesystem identity does not match.
+#[cfg(test)]
 pub(crate) fn verify_owned_part(
     staging: &Path,
     destination: &Path,
@@ -826,16 +829,6 @@ pub(crate) async fn open_owned_part_for_index_async(
         .map(|(file, _)| file)
 }
 
-/// Claim a destination part on a blocking worker, reporting whether it was created.
-pub(crate) async fn claim_owned_part_async(
-    staging: PathBuf,
-    destination: PathBuf,
-    item_id: u64,
-    track: TrackKind,
-) -> Result<(tokio::fs::File, bool), String> {
-    claim_owned_part_for_index_async(staging, destination, item_id, track, 0).await
-}
-
 pub(crate) async fn claim_owned_part_for_index_async(
     staging: PathBuf,
     destination: PathBuf,
@@ -857,6 +850,7 @@ pub(crate) async fn claim_owned_part_for_index_async(
 /// # Errors
 ///
 /// Returns an error if ownership cannot be proven or filesystem cleanup fails.
+#[cfg(test)]
 pub(crate) fn remove_owned_part(
     staging: &Path,
     destination: &Path,

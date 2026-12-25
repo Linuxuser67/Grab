@@ -887,6 +887,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_single_part_plan_without_rotated_parts_still_restores() {
+        let destination_dir = tempfile::tempdir().expect("create destination");
+        let staging = tempfile::tempdir().expect("create staging");
+        let destination = destination_dir.path().join("Example video.mp4");
+        let canonical = fs::canonicalize(destination_dir.path()).expect("canonical dest");
+        let key = crate::video_staging::dest_key(&canonical);
+        let old = format!(
+            "{{\"version\":1,\"item_id\":42,\"destination_key\":{key:?},\"parts\":[{{\"track\":\"video\",\"file_name\":\"Example video.42.video.part\"}}]}}"
+        );
+        fs::write(staging.path().join(PLAN_FILE), old).expect("write old plan");
+        ensure_plan(staging.path(), &destination, 42, false, false)
+            .expect("old single-part plan must still load/restore");
+        let path = part_path(staging.path(), &destination, 42, TrackKind::Video)
+            .expect("resolve old part");
+        assert_eq!(path, canonical.join("Example video.42.video.part"));
+    }
+
+    #[test]
     fn plan_records_visible_track_part_names() {
         let destination_dir = tempfile::tempdir().expect("create destination");
         let staging = tempfile::tempdir().expect("create staging");

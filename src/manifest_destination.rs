@@ -357,7 +357,6 @@ fn write_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(),
     sync_staging_directory(staging)
 }
 
-
 /// Persist or locate a separate destination part for one consecutive
 /// (discontinuity epoch, init-map, start-segment) run.
 pub(crate) fn ensure_live_part(

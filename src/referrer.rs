@@ -43,20 +43,30 @@ pub(crate) fn origin_only(raw: &str) -> Option<String> {
     Some(source.to_string())
 }
 
-/// Return the source origin only when it is safe for the target request.
+/// Validate the source page and target URL pair shared by every
+/// source-context header decision.
 ///
-/// A secure source must not be disclosed in an insecure HTTP request. Requiring
-/// an explicit HTTP(S) target also prevents callers without request context
-/// from accidentally attaching a Referer to an unrelated URL.
-pub(crate) fn origin_for_target(context: Option<RefererContext<'_>>) -> Option<String> {
+/// A secure source must not be disclosed in an insecure HTTP request, and a
+/// canvas without an HTTP(S) target cannot carry a source header at all.
+fn validated_pair(context: Option<RefererContext<'_>>) -> Option<(url::Url, url::Url)> {
     let RefererContext { source, target } = context?;
-    let mut source = parse_source(source)?;
+    let source = parse_source(source)?;
     let target = url::Url::parse(target).ok()?;
     if !matches!(target.scheme(), "http" | "https")
         || (source.scheme() == "https" && target.scheme() == "http")
     {
         return None;
     }
+    Some((source, target))
+}
+
+/// Return the source origin only when it is safe for the target request.
+///
+/// A secure source must not be disclosed in an insecure HTTP request. Requiring
+/// an explicit HTTP(S) target also prevents callers without request context
+/// from accidentally attaching a Referer to an unrelated URL.
+pub(crate) fn origin_for_target(context: Option<RefererContext<'_>>) -> Option<String> {
+    let (mut source, _) = validated_pair(context)?;
     source.set_path("/");
     source.set_query(None);
     Some(source.to_string())
@@ -69,14 +79,7 @@ pub(crate) fn origin_for_target(context: Option<RefererContext<'_>>) -> Option<S
 /// the target is not HTTP(S), or when it would disclose a secure source to an
 /// insecure target.
 pub(crate) fn http_origin_for_target(context: Option<RefererContext<'_>>) -> Option<String> {
-    let RefererContext { source, target } = context?;
-    let source = parse_source(source)?;
-    let target = url::Url::parse(target).ok()?;
-    if !matches!(target.scheme(), "http" | "https")
-        || (source.scheme() == "https" && target.scheme() == "http")
-    {
-        return None;
-    }
+    let (source, target) = validated_pair(context)?;
 
     let source_origin = source.origin();
     if source_origin == target.origin() {
@@ -93,14 +96,7 @@ pub(crate) fn http_origin_for_target(context: Option<RefererContext<'_>>) -> Opt
 /// itself is same-origin. Keep that argv behavior separate from browser Fetch,
 /// which omits Origin for same-origin subresources.
 pub(crate) fn ytdlp_origin_for_target(context: Option<RefererContext<'_>>) -> Option<String> {
-    let RefererContext { source, target } = context?;
-    let source = parse_source(source)?;
-    let target = url::Url::parse(target).ok()?;
-    if !matches!(target.scheme(), "http" | "https")
-        || (source.scheme() == "https" && target.scheme() == "http")
-    {
-        return None;
-    }
+    let (source, _) = validated_pair(context)?;
     let origin = source.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
 }

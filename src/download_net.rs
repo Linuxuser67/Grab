@@ -530,10 +530,14 @@ impl RedirectRefusal {
 /// Execute a request on a manual-redirect (`Policy::none`) client,
 /// following at most five redirects with the same refusals as the
 /// guarded redirect policy (downgrade, public-to-private/loopback
-/// bounce, unregistered changed public host). On any origin change
-/// (scheme, host, or effective port) the source-context headers are
-/// stripped, mirroring the caption path: reqwest's sensitive marking
-/// alone only strips on host changes.
+/// bounce, unregistered changed public host).
+///
+/// `Origin` is recomputed from the source page on every hop (and omitted
+/// when the hop is same-origin or downgraded), while `Referer` is dropped
+/// once the chain leaves the source origin and the request continues on
+/// the header-free `fallback_client`. reqwest's sensitive marking alone
+/// only strips on host changes, so the hop-by-hop recomputation is what
+/// keeps the policy correct.
 async fn execute_following_redirects(
     client: &reqwest::Client,
     fallback_client: Option<&reqwest::Client>,

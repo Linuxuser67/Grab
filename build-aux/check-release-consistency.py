@@ -78,12 +78,34 @@ def metainfo_release_versions() -> list[str]:
     return versions
 
 
+def _git_source_tag(node: object) -> str | None:
+    """Return the tag of the first git source anywhere in a manifest tree."""
+    if isinstance(node, dict):
+        if node.get("type") == "git" and isinstance(node.get("tag"), str):
+            return node["tag"]
+        for value in node.values():
+            found = _git_source_tag(value)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = _git_source_tag(value)
+            if found is not None:
+                return found
+    return None
+
+
 def flatpak_manifest_tag(manifest: pathlib.Path) -> str | None:
+    """Read the git source tag from a manifest.
+
+    Flatpak manifests nest sources under modules (``modules[*].sources[*]``),
+    so a top-level ``tag`` lookup never matched and the cross-check below was
+    dead code. Walk the tree instead.
+    """
     if not manifest.is_file():
         return None
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    tag = data.get("tag")
-    return tag if isinstance(tag, str) else None
+    return _git_source_tag(data)
 
 
 def normalize_tag(tag: str) -> str:

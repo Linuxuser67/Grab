@@ -1641,7 +1641,10 @@ mod raw_dump_tests {
 
     #[test]
     fn raw_dump_argv_keeps_the_source_origin_for_a_same_origin_handoff() {
-        let identity = vec!["--".to_string(), "https://media.example.test/watch".to_string()];
+        let identity = vec![
+            "--".to_string(),
+            "https://media.example.test/watch".to_string(),
+        ];
         let mut opts = options(true, true, &identity);
         opts.referer = Some("https://media.example.test/player?token=secret");
         let args = raw_dump_argv("https://media.example.test/watch", &opts);

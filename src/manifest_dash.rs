@@ -280,11 +280,7 @@ async fn send_dash_auxiliary_request(
     }
     let body = tokio::time::timeout_at(
         request_context.deadline,
-        crate::manifest_intake::read_bounded_response_with_limit(
-            response,
-            max_bytes,
-            body_context,
-        ),
+        crate::manifest_intake::read_bounded_response_with_limit(response, max_bytes, body_context),
     )
     .await
     .map_err(|_| DashAuxiliaryFetchError::Fetch)?

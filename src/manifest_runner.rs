@@ -2695,10 +2695,8 @@ async fn cleanup_manifest_destination_part_if_present(
                 ));
             }
         }
-        let filename = track.part_filename_for_index(
-            crate::manifest_destination::TrackFileFormat::Ts,
-            part_index,
-        );
+        let filename = track
+            .part_filename_for_index(crate::manifest_destination::TrackFileFormat::Ts, part_index);
         crate::manifest_writer::cleanup_destination_part_for_index(
             staging,
             track_directory,

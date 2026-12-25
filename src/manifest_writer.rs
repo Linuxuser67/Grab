@@ -442,11 +442,12 @@ impl OrderedTrackWriter {
             match tokio::fs::symlink_metadata(&part).await {
                 Ok(_) => {
                     drop(
-                        crate::manifest_destination::open_owned_part_async(
+                        crate::manifest_destination::open_owned_part_for_index_async(
                             destination_part.staging.clone(),
                             destination_part.destination.clone(),
                             destination_part.item_id,
                             destination_part.track,
+                            destination_part.part_index,
                         )
                         .await?,
                     );

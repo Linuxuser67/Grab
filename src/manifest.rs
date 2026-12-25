@@ -1177,6 +1177,9 @@ pub(crate) struct HlsLiveUpdate {
     initial_playlist: Option<MediaPlaylist>,
     new_segments: Vec<MediaSegment>,
     new_segment_epochs: Vec<u64>,
+    /// Resource filenames required by each newly added standard-HLS segment, in order.
+    /// None for LL-HLS, whose units have separate identity/reconciliation rules.
+    new_segment_resource_names: Option<Vec<Vec<String>>>,
     referenced_resources: Vec<String>,
     new_resource_names: Vec<String>,
     missed_source_segments: Option<u64>,
@@ -1202,6 +1205,50 @@ impl HlsLiveUpdate {
     /// Names whose bytes are newly included in retained-byte accounting.
     pub(crate) fn new_resource_names(&self) -> impl Iterator<Item = &str> {
         self.new_resource_names.iter().map(String::as_str)
+    }
+
+    /// Resource dependencies for each newly added standard-HLS segment.
+    pub(crate) fn new_segment_resource_names(&self) -> Option<&[Vec<String>]> {
+        self.new_segment_resource_names.as_deref()
+    }
+
+    /// Restrict this update to a fully staged, consecutive prefix of new segments.
+    ///
+    /// Resource lists are rebuilt from the broadcast-hls-derived segment
+    /// dependencies; resources belonging only to later segments are removed.
+    pub(crate) fn retain_new_segment_prefix(&mut self, segment_count: usize) -> bool {
+        let Some(segment_resource_names) = self.new_segment_resource_names.as_mut() else {
+            return false;
+        };
+        if segment_count == 0
+            || segment_count > self.new_segments.len()
+            || segment_resource_names.len() != self.new_segments.len()
+            || self.new_segment_epochs.len() != self.new_segments.len()
+        {
+            return false;
+        }
+
+        self.new_segments.truncate(segment_count);
+        self.new_segment_epochs.truncate(segment_count);
+        segment_resource_names.truncate(segment_count);
+
+        let mut referenced_resources = Vec::new();
+        let mut referenced_set = HashSet::new();
+        for filename in segment_resource_names.iter().flatten() {
+            if referenced_set.insert(filename.clone()) {
+                referenced_resources.push(filename.clone());
+            }
+        }
+        self.resources
+            .retain(|resource| referenced_set.contains(&resource.filename));
+        self.new_resource_names = self
+            .resources
+            .iter()
+            .map(|resource| resource.filename.clone())
+            .collect();
+        self.referenced_resources = referenced_resources;
+        self.changed = !self.new_segments.is_empty() || !self.resources.is_empty();
+        true
     }
 }
 
@@ -1684,6 +1731,19 @@ impl HlsLiveAccumulator {
                     .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
             }
         }
+        let new_segment_resource_names = snapshot
+            .local_playlist
+            .segments
+            .iter()
+            .enumerate()
+            .skip(overlap_len)
+            .map(|(index, segment)| {
+                segment_resource_filenames(segment, snapshot_keys.get(index).and_then(Option::as_ref))
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .collect::<Vec<Vec<String>>>();
         let (resources, referenced_resources) = resource_collector.into_parts();
         let new_resource_names = resources
             .iter()
@@ -1707,6 +1767,7 @@ impl HlsLiveAccumulator {
                 .then(|| snapshot.local_playlist.clone()),
             new_segments,
             new_segment_epochs,
+            new_segment_resource_names: Some(new_segment_resource_names),
             referenced_resources,
             new_resource_names,
             missed_source_segments,

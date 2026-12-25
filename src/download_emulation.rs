@@ -72,7 +72,9 @@ pub(crate) fn plan_emulated_retry(
 
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     if remaining.is_zero() {
-        return Err(RetryPlanError::DeadlineExpired);
+        // No budget left for a retry: keep the response already in hand
+        // instead of turning a 403/429 into a timeout error.
+        return Ok(None);
     }
 
     let same_origin = requested_url.origin() == rejected_url.origin();
@@ -1701,7 +1703,7 @@ mod retry_plan_tests {
                     false,
                     RetryHeaderPolicy::MediaSubresource,
                 ),
-                Err(RetryPlanError::DeadlineExpired)
+                None
             ),
             "no retry may start after its original deadline"
         );

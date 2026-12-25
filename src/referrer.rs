@@ -92,6 +92,10 @@ pub(crate) fn http_origin_for_target(context: Option<RefererContext<'_>>) -> Opt
 
 /// Return the source Origin used by yt-dlp's extractor request context.
 ///
+/// Suppressing Referer (`include_referer == false`) does **not** suppress the
+/// Origin: a caller that also leaves Origin enabled still discloses the source
+/// page's origin, which is why the two flags are separate inputs.
+///
 /// yt-dlp historically receives the source origin even when the extractor page
 /// itself is same-origin. Keep that argv behavior separate from browser Fetch,
 /// which omits Origin for same-origin subresources.

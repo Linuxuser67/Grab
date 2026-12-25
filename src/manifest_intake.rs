@@ -700,6 +700,8 @@ pub(crate) fn build_manifest_attempt_clients(
     target_url: &str,
 ) -> Result<ManifestAttemptClients, String> {
     let source_headers = crate::download_net::source_referer_headers(referer_context);
+    // One public-DNS cache for every client of this attempt.
+    let hosts = crate::download_net::public_dns_policy();
     let (origin_primary, origin_without_source_headers) =
         crate::download_net::guarded_manifest_clients_with_shared_dns_policy(
             proxy,
@@ -707,6 +709,7 @@ pub(crate) fn build_manifest_attempt_clients(
             user_agent,
             referer_context,
             target_url,
+            &hosts,
         )?;
     let origin_context = ManifestOriginContext {
         primary: origin_primary,
@@ -723,6 +726,7 @@ pub(crate) fn build_manifest_attempt_clients(
                 user_agent,
                 source_headers,
                 target_url,
+                &hosts,
             )?;
         return Ok(ManifestAttemptClients {
             primary,

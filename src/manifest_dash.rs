@@ -225,7 +225,7 @@ async fn send_dash_auxiliary_request(
             false,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
+        .ok_or(DashAuxiliaryFetchError::Fetch)?;
         if let Some(plan) = plan
             && emulated.try_claim_retry()
         {
@@ -831,7 +831,6 @@ async fn fetch_sidx_resource(
             false,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        .map_err(|_| SegmentIndexError::Fetch(format!("Timed out retrying the {context}")))?
         && emulated.try_claim_retry()
     {
         drop(response);

@@ -2521,7 +2521,7 @@ async fn fetch_manifest_once_with_options(
             used_source_header_fallback,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        .map_err(|_| {
+        .ok_or_else(|| {
             ManifestIntakeError::Retryable(gettext("The stream manifest lookup timed out"))
         })?;
         if let Some(plan) = plan
@@ -3480,7 +3480,6 @@ video.m3u8
             false,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        .expect("same-origin retry deadline")
         .expect("same-origin retry plan");
         assert!(same.include_referer);
         assert!(same.include_origin);
@@ -3494,7 +3493,6 @@ video.m3u8
                 false,
                 crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
             )
-            .expect("cross-origin retry deadline")
             .expect("cross-origin retry plan");
             assert!(!cross.include_referer);
             assert!(cross.include_origin);
@@ -3508,7 +3506,6 @@ video.m3u8
             true,
             crate::download_emulation::RetryHeaderPolicy::MediaSubresource,
         )
-        .expect("header-free retry deadline")
         .expect("header-free retry plan");
         assert!(!fallback.include_referer);
         assert!(!fallback.include_origin);

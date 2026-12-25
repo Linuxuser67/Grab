@@ -2421,7 +2421,7 @@ async fn execute_with_timeout(
             false,
             crate::download_emulation::RetryHeaderPolicy::Headerless,
         )
-        .map_err(|_| gettext("Connection timed out"))?;
+        .ok_or_else(|| gettext("Connection timed out"))?;
         if let Some(plan) = plan {
             // The guarded client follows redirects, so retry the final URL that
             // actually rejected the request. Direct-file retries stay headerless.

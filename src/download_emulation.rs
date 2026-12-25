@@ -33,12 +33,6 @@ pub(crate) enum RetryHeaderPolicy {
     Headerless,
 }
 
-/// Why an eligible request could not be retried within its original deadline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RetryPlanError {
-    DeadlineExpired,
-}
-
 /// One retry decision, tied to the original request deadline and final rejected URL.
 #[derive(Clone, Debug)]
 pub(crate) struct EmulatedRetryPlan {
@@ -62,19 +56,19 @@ pub(crate) fn plan_emulated_retry(
     deadline: tokio::time::Instant,
     used_source_header_fallback: bool,
     header_policy: RetryHeaderPolicy,
-) -> Result<Option<EmulatedRetryPlan>, RetryPlanError> {
+) -> Option<EmulatedRetryPlan> {
     if !matches!(
         status,
         reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
     ) {
-        return Ok(None);
+        return None;
     }
 
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     if remaining.is_zero() {
         // No budget left for a retry: keep the response already in hand
         // instead of turning a 403/429 into a timeout error.
-        return Ok(None);
+        return None;
     }
 
     let same_origin = requested_url.origin() == rejected_url.origin();
@@ -87,13 +81,13 @@ pub(crate) fn plan_emulated_retry(
         RetryHeaderPolicy::Headerless => (false, false),
     };
 
-    Ok(Some(EmulatedRetryPlan {
+    Some(EmulatedRetryPlan {
         url: rejected_url.clone(),
         deadline,
         remaining,
         include_referer,
         include_origin,
-    }))
+    })
 }
 
 /// Fetch metadata differs between media subresources and top-level downloads.
@@ -1549,7 +1543,7 @@ mod retry_plan_tests {
                         false,
                         RetryHeaderPolicy::MediaSubresource,
                     ),
-                    Ok(Some(_))
+                    Some(_)
                 ),
                 "status {status} should allow one browser retry"
             );
@@ -1569,7 +1563,7 @@ mod retry_plan_tests {
                         false,
                         RetryHeaderPolicy::MediaSubresource,
                     ),
-                    Ok(None)
+                    None
                 ),
                 "status {status} must not create a browser retry plan"
             );
@@ -1589,7 +1583,6 @@ mod retry_plan_tests {
             false,
             RetryHeaderPolicy::MediaSubresource,
         )
-        .expect("retry deadline is valid")
         .expect("same-origin retry plan");
         assert_eq!(same.url, same_origin);
         assert!(same.include_referer);
@@ -1604,7 +1597,6 @@ mod retry_plan_tests {
             false,
             RetryHeaderPolicy::MediaSubresource,
         )
-        .expect("retry deadline is valid")
         .expect("cross-origin retry plan");
         assert_eq!(cross.url, cross_origin);
         assert!(!cross.include_referer);
@@ -1623,7 +1615,6 @@ mod retry_plan_tests {
             true,
             RetryHeaderPolicy::MediaSubresource,
         )
-        .expect("retry deadline is valid")
         .expect("header-free retry plan");
         assert!(!plan.include_referer);
         assert!(!plan.include_origin);
@@ -1641,7 +1632,6 @@ mod retry_plan_tests {
             false,
             RetryHeaderPolicy::RefererOnly,
         )
-        .expect("retry deadline is valid")
         .expect("same-origin referer-only plan");
         assert!(same.include_referer);
         assert!(!same.include_origin);
@@ -1654,7 +1644,6 @@ mod retry_plan_tests {
             false,
             RetryHeaderPolicy::RefererOnly,
         )
-        .expect("retry deadline is valid")
         .expect("cross-origin referer-only plan");
         assert!(!cross.include_referer);
         assert!(!cross.include_origin);
@@ -1667,7 +1656,6 @@ mod retry_plan_tests {
             true,
             RetryHeaderPolicy::RefererOnly,
         )
-        .expect("retry deadline is valid")
         .expect("referer-only fallback retry plan");
         assert!(!fallback.include_referer);
         assert!(!fallback.include_origin);
@@ -1684,7 +1672,6 @@ mod retry_plan_tests {
             false,
             RetryHeaderPolicy::Headerless,
         )
-        .expect("retry deadline is valid")
         .expect("headerless retry plan");
         assert!(!plan.include_referer);
         assert!(!plan.include_origin);

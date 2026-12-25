@@ -646,7 +646,7 @@ async fn execute_following_redirects(
 mod browser_referer_tests {
     use super::{
         DEFAULT_USER_AGENT, guarded_manifest_clients_with_shared_dns_policy, http_client_for,
-        source_referer_headers,
+        public_dns_policy, source_referer_headers,
     };
     use crate::referrer::{RefererContext, origin_for_target};
 

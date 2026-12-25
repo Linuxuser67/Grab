@@ -1176,6 +1176,39 @@ pub(crate) fn http_client_with_jar_and_user_agent(
 
 /// Build two guarded clients for one attempt while sharing redirect/DNS decisions.
 ///
+/// Shared argument gate for the guarded client-pair constructors: a proxy the
+/// guard cannot police is refused, and a browser User-Agent needs its jar.
+fn validate_client_pair_arguments(
+    proxy: Option<&ResolvedProxy>,
+    jar: &Option<Arc<reqwest::cookie::Jar>>,
+    user_agent: Option<&str>,
+    target_url: &str,
+) -> Result<(), String> {
+    guarded_proxy_refusal(proxy, target_url)?;
+    if user_agent.is_some() && jar.is_none() {
+        return Err("A browser User-Agent requires its matching manifest cookie jar".to_string());
+    }
+    Ok(())
+}
+
+/// Give both clients of a pair the attempt's cookie jar and browser User-Agent.
+fn apply_cookie_and_user_agent(
+    mut primary: reqwest::ClientBuilder,
+    mut fallback: reqwest::ClientBuilder,
+    jar: &Option<Arc<reqwest::cookie::Jar>>,
+    user_agent: Option<&str>,
+) -> (reqwest::ClientBuilder, reqwest::ClientBuilder) {
+    if let Some(jar) = jar {
+        primary = primary.cookie_provider(Arc::clone(jar));
+        fallback = fallback.cookie_provider(Arc::clone(jar));
+    }
+    if let Some(user_agent) = user_agent {
+        primary = primary.user_agent(user_agent);
+        fallback = fallback.user_agent(user_agent);
+    }
+    (primary, fallback)
+}
+
 /// The primary client receives the supplied default headers. The second client
 /// receives the same cookies, User-Agent, and proxy, but no source-page headers.
 pub(crate) fn http_clients_with_shared_dns_policy(
@@ -1185,25 +1218,15 @@ pub(crate) fn http_clients_with_shared_dns_policy(
     primary_headers: reqwest::header::HeaderMap,
     target_url: &str,
 ) -> Result<(reqwest::Client, reqwest::Client), String> {
-    guarded_proxy_refusal(proxy, target_url)?;
-    if user_agent.is_some() && jar.is_none() {
-        return Err("A browser User-Agent requires its matching manifest cookie jar".to_string());
-    }
+    validate_client_pair_arguments(proxy, &jar, user_agent, target_url)?;
 
     let ((primary_redirect, primary_resolver), (fallback_redirect, fallback_resolver)) =
         guarded_network_policy_pair();
-    let mut primary_builder = client_builder_with_policy(primary_redirect, primary_resolver)
+    let primary_builder = client_builder_with_policy(primary_redirect, primary_resolver)
         .default_headers(primary_headers);
-    let mut fallback_builder = client_builder_with_policy(fallback_redirect, fallback_resolver);
-
-    if let Some(jar) = jar {
-        primary_builder = primary_builder.cookie_provider(Arc::clone(&jar));
-        fallback_builder = fallback_builder.cookie_provider(jar);
-    }
-    if let Some(user_agent) = user_agent {
-        primary_builder = primary_builder.user_agent(user_agent);
-        fallback_builder = fallback_builder.user_agent(user_agent);
-    }
+    let fallback_builder = client_builder_with_policy(fallback_redirect, fallback_resolver);
+    let (primary_builder, fallback_builder) =
+        apply_cookie_and_user_agent(primary_builder, fallback_builder, &jar, user_agent);
 
     let primary = apply_proxies(primary_builder, proxy)
         .build()
@@ -1224,10 +1247,7 @@ pub(crate) fn guarded_manifest_clients_with_shared_dns_policy(
     referer_context: Option<crate::referrer::RefererContext<'_>>,
     target_url: &str,
 ) -> Result<(GuardedClient, Option<GuardedClient>), String> {
-    guarded_proxy_refusal(proxy, target_url)?;
-    if user_agent.is_some() && jar.is_none() {
-        return Err("A browser User-Agent requires its matching manifest cookie jar".to_string());
-    }
+    validate_client_pair_arguments(proxy, &jar, user_agent, target_url)?;
 
     let hosts = public_dns_policy();
     let (_, primary_resolver) = guarded_network_policy_with_hosts(Arc::clone(&hosts));
@@ -1238,17 +1258,10 @@ pub(crate) fn guarded_manifest_clients_with_shared_dns_policy(
     if !primary_headers.is_empty() {
         primary_builder = primary_builder.default_headers(primary_headers.clone());
     }
-    let mut fallback_builder =
+    let fallback_builder =
         client_builder_with_policy(reqwest::redirect::Policy::none(), fallback_resolver);
-
-    if let Some(jar) = jar {
-        primary_builder = primary_builder.cookie_provider(Arc::clone(&jar));
-        fallback_builder = fallback_builder.cookie_provider(jar);
-    }
-    if let Some(user_agent) = user_agent {
-        primary_builder = primary_builder.user_agent(user_agent);
-        fallback_builder = fallback_builder.user_agent(user_agent);
-    }
+    let (primary_builder, fallback_builder) =
+        apply_cookie_and_user_agent(primary_builder, fallback_builder, &jar, user_agent);
 
     let primary = apply_proxies(primary_builder, proxy)
         .build()

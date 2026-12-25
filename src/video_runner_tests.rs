@@ -1820,7 +1820,7 @@ async fn playlist_drain_join_preserves_progress_summary_and_log_tail() {
     assert_eq!(log_tail, "playlist diagnostic");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn playlist_drain_join_is_bounded_when_pipe_owners_outlive_the_child() {
     let progress = tokio::spawn(std::future::pending::<super::PlaylistStreamSummary>());
     let logs = tokio::spawn(std::future::pending::<String>());

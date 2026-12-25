@@ -5739,7 +5739,7 @@ mod destination_part_tests {
             )
             .await
             .expect("resume the independently owned rotated part");
-        let mut writer = writer.expect("resumed rotated writer");
+        let writer = writer.expect("resumed rotated writer");
         assert_eq!(
             writer.next_resource_index(),
             1,

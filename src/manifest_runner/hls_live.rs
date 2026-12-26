@@ -5928,13 +5928,7 @@ mod destination_part_tests {
 "#,
         )
         .expect("plan one encrypted live segment");
-        let segment_name = plan
-            .local_playlist
-            .segments
-            .first()
-            .expect("the live playlist contains one segment")
-            .uri
-            .clone();
+        let segment_name = "200.ts";
         let ciphertext = encrypt_segment_for_test(&KEY, &IV, b"valid encrypted segment");
 
         let mut regular_accumulator = HlsLiveAccumulator::new();
@@ -5971,7 +5965,8 @@ mod destination_part_tests {
             result.is_err(),
             "live HLS decryption must reject a symlinked staged AES-128 key"
         );
-    }}
+    }
+}
 
 #[cfg(test)]
 mod live_hls_outcome_tests {

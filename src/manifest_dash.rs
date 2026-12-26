@@ -6634,6 +6634,81 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn indexed_ranges_are_rechecked_against_retained_addressing_budget() {
+        let index = sidx_box(0, &vec![(1, 1); 65_535]);
+        let range_end = index.len() - 1;
+        let added_ranges_bytes =
+            2 * 65_535 * std::mem::size_of::<ManifestByteRange>();
+        let timeline_entry_count =
+            (added_ranges_bytes / 4) / std::mem::size_of::<DashTimelineEntry>();
+        let timeline_bytes_per_representation =
+            timeline_entry_count * std::mem::size_of::<DashTimelineEntry>();
+        let template_representation_count = (MAX_RETAINED_ADDRESSING_BYTES
+            - added_ranges_bytes / 2)
+            / timeline_bytes_per_representation;
+        assert!(template_representation_count > 0);
+        assert!(template_representation_count + 2 <= MAX_REPRESENTATIONS);
+        let initial_timeline_bytes =
+            template_representation_count * timeline_bytes_per_representation;
+        assert!(initial_timeline_bytes <= MAX_RETAINED_ADDRESSING_BYTES);
+        assert!(
+            initial_timeline_bytes + added_ranges_bytes > MAX_RETAINED_ADDRESSING_BYTES,
+            "the retained timeline fits initially, but the SIDX leaf ranges push it over"
+        );
+
+        let (base_url, server, requests) = serve_sidx_responses(
+            index,
+            format!("bytes=0-{range_end}"),
+            2,
+        )
+        .await;
+        let timeline = "<S d=\"1\"/>".repeat(timeline_entry_count);
+        let template_representations: String = (0..template_representation_count)
+            .map(|index| {
+                format!(r#"<Representation id="template-{index}" bandwidth="1000"/>"#)
+            })
+            .collect();
+        let indexed_representations: String = (0..2)
+            .map(|index| {
+                format!(
+                    r#"<Representation id="indexed-{index}" bandwidth="1000"><BaseURL>index-{index}.mp4</BaseURL><SegmentBase indexRange="0-{range_end}"/></Representation>"#
+                )
+            })
+            .collect();
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT100000S"><Period duration="PT100000S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate timescale="1" media="segment-$Number$.m4s"><SegmentTimeline>{timeline}</SegmentTimeline></SegmentTemplate>{template_representations}</AdaptationSet><AdaptationSet contentType="audio" mimeType="audio/mp4">{indexed_representations}</AdaptationSet></Period></MPD>"#
+        );
+        assert!(
+            body.len() < MAX_MANIFEST_BYTES,
+            "the fixture must stay below the input manifest byte limit"
+        );
+        let mut manifest =
+            parse_dash_manifest(BASE_URL, &body).expect("near-budget MPD should parse");
+        for (index, representation) in manifest.audio_representations.iter_mut().enumerate() {
+            representation.source.base_url = Url::parse(&format!("{base_url}index-{index}.mp4"))
+                .expect("loopback indexed audio URL");
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build loopback SIDX client");
+
+        let result = manifest
+            .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(20))
+            .await;
+        server.await.expect("serve both representation indexes");
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::Relaxed),
+            2,
+            "both indexed audio representations should fetch once"
+        );
+        assert!(
+            result.is_err(),
+            "retained indexed ranges must be included in the manifest-wide addressing budget"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn segment_index_expansion_reads_the_declared_range() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 

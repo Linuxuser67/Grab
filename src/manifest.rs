@@ -11822,7 +11822,7 @@ mod broadcast_hls_canonical_media_model_tests {
     fn media_playlist_parse_errors_do_not_echo_signed_resource_urls() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4
-#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example/key?token=secret
+#EXT-X-KEY:METHOD=INVALID,URI="https://cdn.example/key?token=secret"
 #EXTINF:4,
 segment.ts
 #EXT-X-ENDLIST

@@ -147,7 +147,23 @@ fn validate_existing_marker(marker_path: &Path, fingerprint: &str) -> Result<(),
 /// Only the staging ownership marker and empty directories are harmless when
 /// adopting a fresh stage. Symlinks and special files are treated as data so
 /// an unrecognized entry can never be silently overwritten or discarded.
+const MAX_STAGING_DIRECTORY_SCAN_DEPTH: usize = 8;
+
+/// Only recurse through a bounded number of staging-directory levels. Treat
+/// an unexpectedly deep tree as staged data so recovery never adopts or
+/// overwrites a hierarchy it could not inspect completely.
 fn directory_has_staged_data(directory: &Path) -> Result<bool, RecoveryError> {
+    directory_has_staged_data_at_depth(directory, 0)
+}
+
+fn directory_has_staged_data_at_depth(
+    directory: &Path,
+    depth: usize,
+) -> Result<bool, RecoveryError> {
+    if depth >= MAX_STAGING_DIRECTORY_SCAN_DEPTH {
+        return Ok(true);
+    }
+
     let entries = fs::read_dir(directory).map_err(|source| RecoveryError::Io {
         operation: "reading the staging directory",
         source,
@@ -166,7 +182,7 @@ fn directory_has_staged_data(directory: &Path) -> Result<bool, RecoveryError> {
             source,
         })?;
         if file_type.is_dir() {
-            if directory_has_staged_data(&entry.path())? {
+            if directory_has_staged_data_at_depth(&entry.path(), depth + 1)? {
                 return Ok(true);
             }
         } else {

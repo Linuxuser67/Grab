@@ -929,9 +929,7 @@ mod tests {
         crate::file_names::rename_noreplace_same_device(&source, &destination)
             .expect("move staged output into pending destination");
         let gate = crate::attempt_gate::AttemptGate::new();
-        let identity = identity_from_path_blocking(&destination)
-            .await
-            .expect("capture published inode");
+        let identity = identity_from_path(&destination).expect("capture published inode");
         let mut pending =
             PendingDestination::new(&destination, Arc::clone(&gate), Some(&source), identity);
         pending.arm();
@@ -1030,5 +1028,37 @@ mod tests {
             b"external bytes",
             "refusing the symlink must not modify its target"
         );
+
+    #[test]
+    #[cfg(unix)]
+    fn destination_copy_uses_the_opened_source_after_path_replacement() {
+        let directory = tempfile::tempdir().expect("create publication directory");
+        let source = directory.path().join("staged-source.part");
+        let target = directory.path().join("external-source.part");
+        let destination = directory.path().join("published.mp4");
+        std::fs::write(&source, b"verified staged bytes").expect("write staged source");
+        std::fs::write(&target, b"external bytes").expect("write external target");
+
+        let source_file =
+            open_regular_file_no_follow(&source).expect("open verified staged source");
+        std::fs::remove_file(&source).expect("remove staged path");
+        std::os::unix::fs::symlink(&target, &source).expect("replace staged path with symlink");
+
+        let gate = crate::attempt_gate::AttemptGate::new();
+        let temporary = prepare_destination_copy(source_file, &destination, &gate)
+            .expect("copy from already-open descriptor")
+            .expect("copy completes while the gate is active");
+
+        assert_eq!(
+            std::fs::read(temporary.path()).expect("read prepared copy"),
+            b"verified staged bytes",
+            "the copy must use the already-opened staged inode"
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("read symlink target"),
+            b"external bytes",
+            "replacing the staged path must not redirect the copy"
+        );
+    }
     }
 }

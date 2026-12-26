@@ -414,3 +414,24 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod staging_directory_depth_tests {
+    use super::*;
+
+    #[test]
+    fn staging_tree_scan_fails_closed_at_excessive_depth() {
+        let staging = tempfile::tempdir().expect("create staging root");
+        let mut nested = staging.path().to_path_buf();
+        for _ in 0..12 {
+            nested.push("nested");
+            fs::create_dir(&nested).expect("create nested staging directory");
+        }
+
+        assert!(
+            directory_has_staged_data(staging.path())
+                .expect("scan nested staging directory"),
+            "a tree deeper than the safe traversal limit must be treated as staged data"
+        );
+    }
+}

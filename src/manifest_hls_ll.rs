@@ -1002,6 +1002,7 @@ impl LlHlsPlanBuilder {
                     self.active_map.as_ref(),
                     &mut self.plan.resources,
                     &mut self.map_filenames,
+                    &mut self.plan.retained_url_bytes,
                 )?;
                 let discontinuity = self.current_discontinuity_epoch > previous_epoch;
                 self.plan.local_segments.push(LocalSegment {
@@ -1028,6 +1029,7 @@ impl LlHlsPlanBuilder {
                 self.active_map.as_ref(),
                 &mut self.plan.resources,
                 &mut self.map_filenames,
+                &mut self.plan.retained_url_bytes,
             )?;
             if segment.parts.is_empty() {
                 let duration =
@@ -1140,6 +1142,7 @@ impl LlHlsPlanBuilder {
             self.active_map.as_ref(),
             &mut self.plan.resources,
             &mut self.map_filenames,
+            &mut self.plan.retained_url_bytes,
         )?;
         let open_date_time = open
             .program_date_time
@@ -1217,6 +1220,7 @@ impl LlHlsPlanBuilder {
             unit_ids,
             first_part_independent,
             discontinuity_epochs,
+            mut retained_url_bytes,
             ..
         } = self.plan;
         let mut local_playlist = MediaPlaylist {
@@ -1250,6 +1254,7 @@ impl LlHlsPlanBuilder {
             &self.base_url,
             &playlist.rendition_reports,
             omitted_report_last_msn,
+            &mut retained_url_bytes,
         )?;
         Ok(HlsPlan {
             resources: resources.into_boxed_slice(),
@@ -1334,6 +1339,9 @@ impl HlsRenditionReport {
         }
     }
 }
+
+/// LL-HLS peer playlists are advisory; cap their retained metadata per snapshot.
+const MAX_RENDITION_REPORTS: usize = 256;
 
 #[derive(Default)]
 struct PlanAcc {
@@ -1500,8 +1508,9 @@ fn parse_rendition_reports(
     base_url: &Url,
     reports: &[broadcast_hls::RenditionReport],
     omitted_last_msn: &[bool],
+    retained_url_bytes: &mut usize,
 ) -> Result<Box<[HlsRenditionReport]>, ManifestError> {
-    if reports.len() != omitted_last_msn.len() {
+    if reports.len() != omitted_last_msn.len() || reports.len() > MAX_RENDITION_REPORTS {
         return Err(ManifestError::UnsupportedPlaylist);
     }
 
@@ -1512,8 +1521,10 @@ fn parse_rendition_reports(
             if has_required_unknown_attributes(&report.extra_attrs) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
+            let playlist_url = resolve_hls_media_resource_url(base_url, &report.uri)?;
+            crate::manifest::account_retained_url_bytes(retained_url_bytes, &playlist_url)?;
             Ok(HlsRenditionReport {
-                playlist_url: resolve_hls_media_resource_url(base_url, &report.uri)?,
+                playlist_url,
                 last_msn: (!*last_msn_omitted).then(|| report.last_msn.value()),
                 last_part: report.last_part.map(|part| u64::from(part.value())),
             })
@@ -1673,6 +1684,7 @@ fn plan_map(
     map: Option<&broadcast_hls::SharedMap>,
     resources: &mut Vec<HlsResource>,
     filenames: &mut HashMap<(String, Option<ManifestByteRange>), String>,
+    retained_url_bytes: &mut usize,
 ) -> Result<Option<LocalMap>, ManifestError> {
     let Some(map) = map else {
         return Ok(None);
@@ -1693,6 +1705,7 @@ fn plan_map(
     let filename = match filenames.get(&cache_key) {
         Some(filename) => filename.clone(),
         None => {
+            crate::manifest::account_retained_url_bytes(retained_url_bytes, &url)?;
             let filename = resource_filename("init", None, &url, range);
             resources.push(HlsResource {
                 url,

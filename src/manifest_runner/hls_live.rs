@@ -2624,6 +2624,49 @@ pub(super) async fn run_live_hls_tracks(
         }
     }
 
+    // Media can reach ENDLIST before an optional subtitle rendition. Drain
+    // that rendition once at capture end instead of letting its tail cues be
+    // skipped by the video/audio-only loop condition.
+    if subtitle.as_ref().is_some_and(|track| !track.ended) {
+        let final_subtitle_poll = {
+            let track = subtitle.as_mut().expect("an unfinished subtitle track exists");
+            let sidecar = subtitle_sidecar
+                .as_mut()
+                .expect("an unfinished subtitle track has a cue sidecar");
+            poll_live_subtitle(
+                &transfer,
+                source_url,
+                track,
+                sidecar,
+                abort,
+                guarded_child_hosts,
+                retained_track_bytes(&[Some(&video), audio.as_ref()]),
+                crate::manifest_intake::ManifestTransportPolicy::HttpsOnly,
+            )
+            .await
+        };
+        match final_subtitle_poll {
+            LiveSubtitlePoll::Keep => {}
+            LiveSubtitlePoll::Disabled(reason) => {
+                disable_live_subtitle(&mut subtitle, &mut subtitle_sidecar, &reason).await;
+            }
+            LiveSubtitlePoll::Stopped(intent) => {
+                return Ok(LiveHlsCapture::new(
+                    stop_capture_outcome(intent),
+                    live_capture_output(&video, audio.as_ref()),
+                ));
+            }
+        }
+    }
+    if let Some(sidecar) = subtitle_sidecar.as_mut()
+        && let Err(error) = sidecar.seal().await
+    {
+        tracing::warn!(
+            error = %error,
+            "could not seal the final live subtitle cue prefix"
+        );
+    }
+
     Ok(LiveHlsCapture::new(
         LiveHlsCaptureOutcome::Ended,
         live_capture_output(&video, audio.as_ref()),

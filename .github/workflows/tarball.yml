@@ -20,9 +20,6 @@ jobs:
   build-tarball:
     permissions:
       contents: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
     strategy:
       fail-fast: false
       matrix:
@@ -129,11 +126,6 @@ jobs:
           ls -lh "$TARBALL"
           test -f "staging/usr/bin/grab"
 
-      - name: Attest release tarball
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: Grab-*.tar.gz
-
       - name: Upload tarball build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -141,11 +133,33 @@ jobs:
           path: Grab-*.tar.gz
           if-no-files-found: error
 
-  publish:
+  attest-tarball:
     needs: build-tarball
     runs-on: ubuntu-latest
-    # Attestation already happened in build-tarball against the built bytes;
-    # this job only needs to attach the artifacts to the release.
+    # Attestation runs only after the unprivileged build has uploaded its
+    # outputs. No checked-out repository code executes with OIDC/write scope.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Download architecture tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Grab-tarball-*
+          path: artifacts
+          merge-multiple: true
+      - name: Attest release tarballs
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: artifacts/Grab-*.tar.gz
+
+  publish:
+    needs: attest-tarball
+    runs-on: ubuntu-latest
+    # Attestation already happened in the isolated job; publishing only
+    # attaches the validated build artifacts to the release.
     permissions:
       contents: write
     steps:

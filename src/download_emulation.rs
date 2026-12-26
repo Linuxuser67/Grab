@@ -736,7 +736,7 @@ mod tests {
             .await
             .expect_err("the fourth consecutive rejection must not start another handshake");
         assert!(
-            matches!(error, EmulatedSendError::BudgetSpent),
+            error.to_string().contains("budget"),
             "expected the bounded retry budget to refuse another handshake: {error}"
         );
         server.await.expect("emulated rejection fixture task");

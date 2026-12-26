@@ -411,6 +411,31 @@ pub(super) async fn live_sidecar_timestamp_map_applied(staging: &Path) -> bool {
         .is_some_and(|progress| progress.timestamp_map_applied)
 }
 
+
+/// Open the live cue sidecar without following a swapped symlink or blocking
+/// on a special file. The opened descriptor is authoritative for file type.
+async fn open_live_subtitle_sidecar(
+    path: &Path,
+    append: bool,
+    create: bool,
+) -> std::io::Result<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).append(append).create(create);
+    #[cfg(unix)]
+    options
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .mode(0o600);
+
+    let file = options.open(path).await?;
+    if !file.metadata().await?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "live subtitle cue sidecar is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 async fn truncate_live_subtitle_sidecar(
     directory: &Path,
     length: u64,
@@ -425,9 +450,7 @@ async fn truncate_live_subtitle_sidecar(
             ))),
         };
     }
-    let file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
+    let file = open_live_subtitle_sidecar(&path, false, false)
         .await
         .map_err(|error| {
             ManifestRunError::Failed(format!(
@@ -661,10 +684,8 @@ impl LiveSubtitleSidecar {
                 )
             })?;
         use tokio::io::AsyncWriteExt as _;
-        let mut file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.directory.join(LIVE_SUBTITLE_SIDECAR_NAME))
+        let sidecar_path = self.directory.join(LIVE_SUBTITLE_SIDECAR_NAME);
+        let mut file = open_live_subtitle_sidecar(&sidecar_path, true, true)
             .await
             .map_err(|error| {
                 ManifestRunError::Failed(format!(

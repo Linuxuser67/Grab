@@ -1372,7 +1372,11 @@ fn aes128_segment_transform(
                 match cache.get(key_uri) {
                     Some(cached) => cached.clone(),
                     None => {
-                        let bytes = std::fs::read(directory.join(key_uri)).map_err(|error| {
+                        let bytes = crate::bounded_file::read_regular_file_bounded(
+                            &directory.join(key_uri),
+                            16,
+                        )
+                        .map_err(|error| {
                             format!("Could not read the staged AES-128 key: {error}")
                         })?;
                         let cached = std::sync::Arc::new(bytes);

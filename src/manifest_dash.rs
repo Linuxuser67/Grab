@@ -5224,7 +5224,7 @@ mod tests {
                 )
                 .await
                 .expect("SIDX fixture total deadline elapsed");
-                let Ok((mut socket, _)) = accepted else {
+                let Ok(Ok((mut socket, _))) = accepted else {
                     break;
                 };
                 let request = read_loopback_request(&mut socket)
@@ -5281,7 +5281,7 @@ mod tests {
                 )
                 .await
                 .expect("nested SIDX fixture total deadline elapsed");
-                let Ok((mut socket, _)) = accepted else {
+                let Ok(Ok((mut socket, _))) = accepted else {
                     break;
                 };
                 let request = read_loopback_request(&mut socket).await;
@@ -6706,7 +6706,7 @@ mod tests {
             .expect("serve root requests for the range-budget fixture");
         assert!(
             matches!(
-                result,
+                &result,
                 Err(SegmentIndexError::Unsupported(message))
                     if message.contains("too many indexed media ranges")
             ),
@@ -6774,7 +6774,7 @@ mod tests {
             .expect("serve requests for the nested-index budget fixture");
         assert!(
             matches!(
-                result,
+                &result,
                 Err(SegmentIndexError::Unsupported(message))
                     if message.contains("too many segment indexes")
             ),
@@ -6872,7 +6872,7 @@ mod tests {
         );
         assert!(
             matches!(
-                result,
+                &result,
                 Err(SegmentIndexError::Unsupported(message))
                     if message.contains("retained memory limit")
             ),

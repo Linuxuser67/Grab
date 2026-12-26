@@ -729,10 +729,6 @@ const MAX_SIDX_REFERENCES: usize = 100_000;
 const MAX_SIDX_DEPTH: u8 = 4;
 /// Cap on nested index resources fetched for one representation.
 const MAX_SIDX_FETCHES: usize = 64;
-/// Maximum SIDX resources fetched across all representations in one MPD.
-const MAX_TOTAL_SIDX_FETCHES: usize = 512;
-/// Maximum flattened media ranges retained across all representations in one MPD.
-const MAX_TOTAL_SIDX_RANGES: usize = 500_000;
 
 /// One SIDX header: its declared box size, the offset of its first
 /// reference, and its raw entries.

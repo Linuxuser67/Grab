@@ -6612,7 +6612,10 @@ regular.ts
             result.is_ok(),
             "a non-finite master TIME-OFFSET must be rejected before broadcast-hls parsing"
         );
-        assert!(matches!(result.expect("parser must not panic"), Err(ManifestError::InvalidDuration)));
+        assert!(matches!(
+            result.expect("parser must not panic"),
+            Err(ManifestError::InvalidDuration)
+        ));
     }
 
     #[test]

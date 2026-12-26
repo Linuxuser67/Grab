@@ -74,6 +74,16 @@ fn proxy_forward_strips_header(name: &str) -> bool {
 
 /// Match exactly one Proxy-Authorization header; duplicated headers are rejected.
 fn proxy_authorization_matches(header: &[u8], expected: &str) -> bool {
+    // Request headers use CRLF framing. Refuse bare CR or LF rather than
+    // letting a second parser interpret hidden header fields differently.
+    if header.iter().enumerate().any(|(index, byte)| match byte {
+        b'\r' => header.get(index + 1) != Some(&b'\n'),
+        b'\n' => index == 0 || header[index - 1] != b'\r',
+        _ => false,
+    }) {
+        return false;
+    }
+
     let text = String::from_utf8_lossy(header);
     let mut provided = None;
     for line in text.split("\r\n").skip(1) {
@@ -895,6 +905,35 @@ mod tests {
             err.kind(),
             std::io::ErrorKind::PermissionDenied,
             "localhost: {err}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod bare_line_ending_tests {
+    use super::proxy_authorization_matches;
+
+    #[test]
+    fn proxy_authorization_rejects_bare_lf_in_forwarded_headers() {
+        let authorization = "Basic dGVzdC10b2tlbg==";
+        let header = format!(
+            "GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid\r\nProxy-Authorization: {authorization}\r\nX-Note: safe\nProxy-Authorization: injected\r\n\r\n"
+        );
+        assert!(
+            !proxy_authorization_matches(header.as_bytes(), authorization),
+            "a bare LF must not conceal an extra header line from the authentication parser"
+        );
+    }
+
+    #[test]
+    fn proxy_authorization_rejects_bare_cr_in_forwarded_headers() {
+        let authorization = "Basic dGVzdC10b2tlbg==";
+        let header = format!(
+            "GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid\r\nProxy-Authorization: {authorization}\r\nX-Note: safe\rInjected: value\r\n\r\n"
+        );
+        assert!(
+            !proxy_authorization_matches(header.as_bytes(), authorization),
+            "a bare CR must not be accepted as part of a forwarded header line"
         );
     }
 }

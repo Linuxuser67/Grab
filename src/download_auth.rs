@@ -1195,10 +1195,14 @@ mod tests {
     }
 
     #[test]
-    fn scrub_secret_leaves_unrelated_text_alone_for_a_short_password() {
-        // Short variants are skipped: "cat" is a substring of ordinary words,
-        // so redacting it everywhere would mangle the message.
-        assert_eq!(scrub_secret("the cat sat", Some("cat")), "the cat sat");
+    fn scrub_secret_redacts_short_passwords_only_at_delimited_boundaries() {
+        // Short passwords must be removed from credential fields without
+        // corrupting unrelated words that happen to contain the same letters.
+        assert_eq!(
+            scrub_secret("password=cat&next=1", Some("cat")),
+            "password=(redacted)&next=1"
+        );
+        assert_eq!(scrub_secret("cat", Some("cat")), "(redacted)");
         assert_eq!(
             scrub_secret("concatenate the value", Some("cat")),
             "concatenate the value"

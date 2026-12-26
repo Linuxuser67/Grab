@@ -717,9 +717,8 @@ mod tests {
                 } else {
                     "403 Forbidden"
                 };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 socket
                     .write_all(response.as_bytes())
                     .await

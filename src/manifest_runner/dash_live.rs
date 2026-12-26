@@ -914,6 +914,7 @@ pub(super) async fn apply_dash_live_snapshot(
     let connections = transfer.concurrency;
     let tx = transfer.tx;
     let downloaded = transfer.downloaded;
+    let has_committed_media = !track.state.segments.is_empty() || other_rendition_bytes > 0;
     if plan.representation.live_key != track.state.representation_key.as_str() {
         return Ok(DashLiveUpdateOutcome::ContinuityLost);
     }
@@ -995,6 +996,13 @@ pub(super) async fn apply_dash_live_snapshot(
             }
             DashResourceKind::Segment => {
                 let Some(number) = resource.segment_number else {
+                    if has_committed_media {
+                        tracing::warn!(
+                            representation = %plan.representation.live_key,
+                            "dynamic DASH refresh lost a segment sequence number; preserving committed media"
+                        );
+                        return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                    }
                     return Err(ManifestRunError::Unsupported(
                         "A dynamic DASH segment has no stable sequence number".to_string(),
                     ));
@@ -1029,6 +1037,13 @@ pub(super) async fn apply_dash_live_snapshot(
                     if previous_remote.is_some_and(|(previous_period, previous_number)| {
                         previous_period == period && number <= previous_number
                     }) {
+                        if has_committed_media {
+                            tracing::warn!(
+                                representation = %plan.representation.live_key,
+                                "dynamic DASH refresh reordered segment numbers; preserving committed media"
+                            );
+                            return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                        }
                         return Err(ManifestRunError::Unsupported(
                             "The dynamic DASH MPD contains unordered segment numbers".to_string(),
                         ));

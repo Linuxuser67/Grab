@@ -1777,7 +1777,6 @@ async fn hash_file_range_refuses_a_symlinked_source() {
     );
 }
 
-
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn manifest_writer_checkpoint_is_created_with_owner_only_permissions() {

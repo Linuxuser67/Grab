@@ -898,7 +898,9 @@ mod browser_referer_tests {
         let second_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind second redirect listener");
-        let second_addr = second_listener.local_addr().expect("second listener address");
+        let second_addr = second_listener
+            .local_addr()
+            .expect("second listener address");
         let first_url = format!("http://{first_addr}/master.m3u8");
         let source_page = format!("http://{first_addr}/watch");
         let location = format!("http://{second_addr}/segment.ts");

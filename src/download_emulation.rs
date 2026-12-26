@@ -675,7 +675,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("bind emulated rejection proxy");
-        let address = listener.local_addr().expect("emulated rejection proxy address");
+        let address = listener
+            .local_addr()
+            .expect("emulated rejection proxy address");
         let proxy_host = "retry-proxy.example.test";
         let proxy_url = format!("http://{proxy_host}:{}", address.port());
         let proxy = test_proxy(&proxy_url, "");
@@ -761,7 +763,10 @@ mod tests {
             "expected the bounded retry budget to refuse another handshake: {error}"
         );
         assert!(
-            !resolution_hits.lock().expect("resolver call tracker").is_empty(),
+            !resolution_hits
+                .lock()
+                .expect("resolver call tracker")
+                .is_empty(),
             "the emulated client must resolve the configured test proxy"
         );
         assert_eq!(

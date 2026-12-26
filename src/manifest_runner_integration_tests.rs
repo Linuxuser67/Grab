@@ -3292,10 +3292,9 @@ async fn dynamic_dash_refresh_without_sequence_preserves_committed_media() {
         "the initial DASH media must be committed before the malformed refresh"
     );
     let committed_segments = track.state.segments.clone();
-    let committed_state =
-        tokio::fs::read(video_dir.join(DASH_LIVE_STATE_NAME))
-            .await
-            .expect("read committed DASH journal");
+    let committed_state = tokio::fs::read(video_dir.join(DASH_LIVE_STATE_NAME))
+        .await
+        .expect("read committed DASH journal");
 
     let mut malformed_refresh = initial.clone();
     let segment = malformed_refresh
@@ -3306,15 +3305,9 @@ async fn dynamic_dash_refresh_without_sequence_preserves_committed_media() {
     segment.segment_number = None;
 
     assert_eq!(
-        apply_dash_live_snapshot(
-            &transfer,
-            &malformed_refresh,
-            &mut track,
-            &mut abort,
-            0,
-        )
-        .await
-        .expect("a sequence-number continuity failure must preserve captured media"),
+        apply_dash_live_snapshot(&transfer, &malformed_refresh, &mut track, &mut abort, 0,)
+            .await
+            .expect("a sequence-number continuity failure must preserve captured media"),
         DashLiveUpdateOutcome::ContinuityLost
     );
     assert_eq!(

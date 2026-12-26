@@ -5910,11 +5910,8 @@ mod destination_part_tests {
         std::fs::create_dir(&regular_dir).expect("create regular-key directory");
         std::fs::create_dir(&symlink_dir).expect("create symlink-key directory");
         let external = tempfile::tempdir().expect("create external key directory");
-        let external_key = external.path().join("key.bin");
+        let external_key = external.path().join("external-key.bin");
         std::fs::write(&external_key, KEY).expect("write valid external AES key");
-        std::fs::write(regular_dir.join("key.bin"), KEY).expect("write regular staged AES key");
-        std::os::unix::fs::symlink(&external_key, symlink_dir.join("key.bin"))
-            .expect("stage key symlink");
 
         let plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
@@ -5928,9 +5925,7 @@ mod destination_part_tests {
 "#,
         )
         .expect("plan one encrypted live segment");
-        let segment_name = "200.ts";
         let ciphertext = encrypt_segment_for_test(&KEY, &IV, b"valid encrypted segment");
-
         let mut regular_accumulator = HlsLiveAccumulator::new();
         let regular_update = regular_accumulator
             .prepare_update(&plan)
@@ -5938,12 +5933,31 @@ mod destination_part_tests {
         regular_accumulator
             .commit_update_with_budget(regular_update, 0, 0)
             .expect("commit regular-key snapshot");
+        let regular_playlist = regular_accumulator
+            .local_playlist()
+            .expect("committed regular-key playlist");
+        let staged_key = crate::manifest::resolved_hls_segment_keys(regular_playlist)
+            .expect("resolve localized AES key")
+            .first()
+            .and_then(Option::as_ref)
+            .and_then(|key| key.uri.as_deref())
+            .expect("localized playlist has an AES key URI")
+            .to_string();
+        std::fs::write(regular_dir.join(&staged_key), KEY).expect("write regular staged AES key");
+        std::os::unix::fs::symlink(&external_key, symlink_dir.join(&staged_key))
+            .expect("stage key symlink");
+        let segment_name = regular_accumulator
+            .local_playlist()
+            .expect("committed regular-key playlist")
+            .segments[0]
+            .uri
+            .clone();
         let mut regular_track = live_track_from_plan(&plan, regular_accumulator);
         regular_track.directory = regular_dir;
         let regular_transform =
             aes128_segment_transform(&regular_track).expect("build regular-key transform");
         assert_eq!(
-            regular_transform(segment_name, ciphertext.clone())
+            regular_transform(&segment_name, ciphertext.clone())
                 .expect("regular staged key decrypts successfully"),
             b"valid encrypted segment",
             "the fixture must prove that the selected segment and AES parameters are valid"
@@ -5960,7 +5974,7 @@ mod destination_part_tests {
         symlink_track.directory = symlink_dir;
         let symlink_transform =
             aes128_segment_transform(&symlink_track).expect("build symlink-key transform");
-        let result = symlink_transform(segment_name, ciphertext);
+        let result = symlink_transform(&segment_name, ciphertext);
         assert!(
             result.is_err(),
             "live HLS decryption must reject a symlinked staged AES-128 key"

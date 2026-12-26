@@ -3238,13 +3238,18 @@ async fn dynamic_dash_refresh_without_sequence_preserves_committed_media() {
         .collect::<Vec<_>>();
     fixture_urls.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     fixture_urls.dedup_by(|left, right| left.as_str() == right.as_str());
+    let mut committed_contents = HashMap::new();
     for resource in &initial.resources {
-        let name = resource.filename.as_str();
-        std::fs::write(
-            fixture_dir.join(name),
-            format!("committed-{name}"),
-        )
-        .expect("write initial DASH fixture resource");
+        let name = resource
+            .url
+            .path()
+            .rsplit('/')
+            .next()
+            .expect("planned DASH resource has a filename");
+        let bytes = format!("committed-{name}").into_bytes();
+        std::fs::write(fixture_dir.join(name), &bytes)
+            .expect("write initial DASH fixture resource");
+        committed_contents.insert(resource.filename.clone(), bytes);
     }
     let files = fixture_files(&fixture_dir, &fixture_urls);
     let (fixture_base, server) = spawn_fixture_server(files, initial.resources.len()).await;
@@ -3328,7 +3333,9 @@ async fn dynamic_dash_refresh_without_sequence_preserves_committed_media() {
             tokio::fs::read(video_dir.join(&segment.filename))
                 .await
                 .expect("read previously committed DASH segment"),
-            format!("committed-{}", segment.filename).as_bytes(),
+            committed_contents
+                .get(&segment.filename)
+                .expect("each committed segment has fixture content"),
             "committed media must remain staged after continuity is lost"
         );
     }

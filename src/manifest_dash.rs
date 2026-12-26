@@ -501,6 +501,10 @@ fn source_timestamp_offset(
 const SEGMENT_INDEX_BUDGET: Duration = Duration::from_secs(30);
 /// Byte cap on one index read and on all nested index reads of a representation.
 const MAX_INDEX_BYTES: usize = 1 << 20;
+/// Maximum SIDX resources expanded across one complete DASH manifest.
+const MAX_TOTAL_SIDX_FETCHES: usize = 512;
+/// Maximum flattened media ranges retained across one complete DASH manifest.
+const MAX_TOTAL_SIDX_RANGES: usize = 500_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DashAddressing {
@@ -553,6 +557,24 @@ impl DashManifestPlan {
         budget: Duration,
     ) -> Result<(), SegmentIndexError> {
         let deadline = tokio::time::Instant::now() + budget;
+        let mut manifest_budget = SidxManifestBudget::default();
+        let mut retained_addressing = self
+            .video_representations
+            .iter()
+            .chain(&self.audio_representations)
+            .chain(&self.subtitle_representations)
+            .try_fold(0usize, |total, representation| {
+                total.checked_add(retained_addressing_bytes(
+                    &representation.source.addressing,
+                ))
+            })
+            .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
+            .ok_or_else(|| {
+                SegmentIndexError::Unsupported(
+                    "The DASH manifest exceeds its retained addressing limit".to_string(),
+                )
+            })?;
+
         for representations in [
             &mut self.video_representations,
             &mut self.audio_representations,
@@ -600,6 +622,7 @@ impl DashManifestPlan {
                     origin_context,
                     deadline,
                 };
+                manifest_budget.reserve_resource()?;
                 let (status, bytes) = fetch_sidx_resource(
                     request,
                     &index_url,
@@ -619,19 +642,32 @@ impl DashManifestPlan {
                 }
                 let mut expansion = SidxExpansionBudget::default();
                 let indexed_ranges = expand_sidx_references(
-                    SidxRequestContext {
-                        client,
-                        emulated,
-                        origin_context,
-                        deadline,
-                    },
+                    request,
                     &index_url,
                     &bytes,
                     index_start,
                     0,
                     &mut expansion,
+                    &mut manifest_budget,
                 )
                 .await?;
+                manifest_budget.reserve_ranges(indexed_ranges.len())?;
+                let added_addressing_bytes = indexed_ranges
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<ManifestByteRange>())
+                    .ok_or_else(|| {
+                        SegmentIndexError::Unsupported(
+                            "The DASH manifest exceeds its retained addressing limit".to_string(),
+                        )
+                    })?;
+                retained_addressing = retained_addressing
+                    .checked_add(added_addressing_bytes)
+                    .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
+                    .ok_or_else(|| {
+                        SegmentIndexError::Unsupported(
+                            "The DASH manifest exceeds its retained addressing limit".to_string(),
+                        )
+                    })?;
                 base.indexed_ranges = indexed_ranges;
             }
         }
@@ -923,6 +959,41 @@ struct SidxExpansionBudget {
     nested_bytes: usize,
 }
 
+/// Aggregate SIDX expansion budget shared by all representations in one MPD.
+#[derive(Default)]
+struct SidxManifestBudget {
+    resources: usize,
+    ranges: usize,
+}
+
+impl SidxManifestBudget {
+    fn reserve_resource(&mut self) -> Result<(), SegmentIndexError> {
+        self.resources = self
+            .resources
+            .checked_add(1)
+            .filter(|resources| *resources <= MAX_TOTAL_SIDX_FETCHES)
+            .ok_or_else(|| {
+                SegmentIndexError::Unsupported(
+                    "The DASH manifest references too many segment indexes".to_string(),
+                )
+            })?;
+        Ok(())
+    }
+
+    fn reserve_ranges(&mut self, count: usize) -> Result<(), SegmentIndexError> {
+        self.ranges = self
+            .ranges
+            .checked_add(count)
+            .filter(|ranges| *ranges <= MAX_TOTAL_SIDX_RANGES)
+            .ok_or_else(|| {
+                SegmentIndexError::Unsupported(
+                    "The DASH manifest expands to too many indexed media ranges".to_string(),
+                )
+            })?;
+        Ok(())
+    }
+}
+
 /// Shared request state for one SIDX tree. Keeping the client, optional
 /// browser retry, and deadline together makes nested traversal use one policy.
 #[derive(Clone, Copy)]
@@ -942,6 +1013,7 @@ async fn expand_sidx_references(
     index_start: u64,
     depth: u8,
     budget: &mut SidxExpansionBudget,
+    manifest_budget: &mut SidxManifestBudget,
 ) -> Result<Vec<ManifestByteRange>, SegmentIndexError> {
     if depth > MAX_SIDX_DEPTH {
         return Err(SegmentIndexError::Unsupported(
@@ -992,6 +1064,7 @@ async fn expand_sidx_references(
                             "The DASH segment index references too many nested indexes".to_string(),
                         )
                     })?;
+                manifest_budget.reserve_resource()?;
                 let nested = fetch_sidx_range(request, url, range, budget).await?;
                 let mut nested_ranges = Box::pin(expand_sidx_references(
                     request,
@@ -1000,6 +1073,7 @@ async fn expand_sidx_references(
                     range.offset,
                     depth + 1,
                     budget,
+                    manifest_budget,
                 ))
                 .await?;
                 if ranges
@@ -3496,7 +3570,12 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
         DashAddressing::Base(base) => base
             .representation_index
             .as_ref()
-            .map_or(0, |index| index.source_url.len()),
+            .map_or(0, |index| index.source_url.len())
+            .saturating_add(
+                base.indexed_ranges
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<ManifestByteRange>()),
+            ),
         DashAddressing::Template(template) => {
             let timeline = template.timeline.as_ref().map_or(0, |entries| {
                 entries

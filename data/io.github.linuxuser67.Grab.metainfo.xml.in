@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.2" date="2026-12-26">
+      <description>
+        <ul>
+          <li>Live HLS recordings keep growing in the download directory: destination parts now rotate at epoch and init boundaries instead of falling back to the staged playlist, a Finish during the initial snapshot fetch still appends the recovered prefix, and a finished recording that lost its staged playlist fails loudly.</li>
+          <li>Progress is count-driven: finite manifest downloads drive the bar and percentage from the completed and planned resource counts, matching the chunk map, with the estimated byte total kept for amounts and ETA; HLS variant estimates prefer the declared AVERAGE-BANDWIDTH.</li>
+          <li>Network hardening: browser-fingerprint retries are one-shot per attempt with typed retry and transport causes, source-origin and DNS-policy guards are tightened, one bounded body reader is shared everywhere, DASH patch and XLink fetches retry, and the source Origin is kept for yt-dlp and gallery-dl probes with architecture-pinned release assets.</li>
+          <li>CI and release gates: cargo-deny is pinned, write-scoped attestations stay out of build jobs, and the release gate checks the Flatpak manifest tag.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.2~beta.5" type="development" date="2026-12-26">
       <description>
         <ul>

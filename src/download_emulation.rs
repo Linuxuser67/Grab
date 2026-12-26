@@ -446,28 +446,24 @@ impl EmulatedClient {
 
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let send_result = tokio::time::timeout(
-            timeout,
-            request.read_timeout(timeout).send(),
-        )
-        .await;
+        let send_result = tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await;
         let response = match send_result {
             Ok(Ok(response)) => response,
             Err(_) => {
-                let _ = self.rejected.fetch_update(
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                    |failures| Some(failures.saturating_add(1)),
-                );
+                let _ =
+                    self.rejected
+                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
+                            Some(failures.saturating_add(1))
+                        });
                 return Err(EmulatedSendError::TimedOut);
             }
             Ok(Err(error)) => {
                 let message = error.to_string();
-                let _ = self.rejected.fetch_update(
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                    |failures| Some(failures.saturating_add(1)),
-                );
+                let _ =
+                    self.rejected
+                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
+                            Some(failures.saturating_add(1))
+                        });
                 return Err(EmulatedSendError::Failed {
                     message,
                     source: Some(Box::new(error)),

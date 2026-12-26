@@ -2189,6 +2189,20 @@ video/480.m3u8
     }
 
     #[test]
+    fn hls_download_plan_estimates_from_average_bandwidth() {
+        let body = br##"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1630685,AVERAGE-BANDWIDTH=792011,RESOLUTION=1280x720,CODECS="avc1.64001F,mp4a.40.2"
+video/720.m3u8
+"##;
+        let source = selected_hls_source(body, 0, None, None);
+        let plan = hls_master_plan(body, &source).expect("selected HLS variant keeps its estimate");
+        assert_eq!(
+            plan.video_bandwidth, 792011,
+            "a size estimate must use the declared average, not the peak bandwidth"
+        );
+    }
+
+    #[test]
     fn hls_selection_hint_survives_queue_serialization() {
         let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, Some(0), Some(0));
         let encoded = serde_json::to_value(&source).expect("serialize selected HLS source");

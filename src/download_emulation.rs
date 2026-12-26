@@ -6,7 +6,7 @@
 //! when it fails.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use reqwest::cookie::CookieStore as _;
@@ -21,6 +21,8 @@ const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV158;
 /// outlive any short budget. Raise it out of reach; per-read timeouts and the
 /// callers' own deadlines still bound stalls and totals.
 const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Maximum consecutive failed browser-emulated handshakes for one attempt.
+const MAX_CONSECUTIVE_EMULATED_FAILURES: u32 = 3;
 
 /// Source-header policy for one browser-emulated retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +145,8 @@ pub(crate) struct EmulatedClient {
     /// Shared through `Arc` so every clone of the attempt's client competes
     /// for the same one-shot budget.
     retry_spent: Arc<AtomicBool>,
+    /// Consecutive anti-bot rejections or transport failures, shared by clones.
+    rejected: Arc<AtomicU32>,
 }
 
 impl EmulatedClient {
@@ -275,6 +279,7 @@ impl EmulatedClient {
             jar,
             proxy_no_proxy,
             retry_spent: Arc::new(AtomicBool::new(false)),
+            rejected: Arc::new(AtomicU32::new(0)),
         })
     }
 
@@ -417,6 +422,12 @@ impl EmulatedClient {
         url: &Url,
         timeout: Duration,
     ) -> Result<primp::Response, EmulatedSendError> {
+        if self.rejected.load(Ordering::Acquire) >= MAX_CONSECUTIVE_EMULATED_FAILURES {
+            return Err(EmulatedSendError::Failed {
+                message: "The browser-emulated retry budget is spent".to_string(),
+                source: None,
+            });
+        }
         // primp consults /etc/hosts before the custom resolver; re-check the
         // guarded answer here so a hosts-file shortcut cannot bypass it. A
         // proxy resolves the destination itself, so only direct requests may
@@ -432,15 +443,46 @@ impl EmulatedClient {
                     source: None,
                 })?;
         }
+
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let response = tokio::time::timeout(timeout, request.read_timeout(timeout).send())
-            .await
-            .map_err(|_| EmulatedSendError::TimedOut)?
-            .map_err(|error| EmulatedSendError::Failed {
-                message: error.to_string(),
-                source: Some(Box::new(error)),
-            })?;
+        let response = match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await {
+            Ok(Ok(response)) => response,
+            Err(_) => {
+                let _ = self.rejected.fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    |failures| Some(failures.saturating_add(1)),
+                );
+                return Err(EmulatedSendError::TimedOut);
+            }
+            Ok(Err(error)) => {
+                let message = error.to_string();
+                let _ = self.rejected.fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    |failures| Some(failures.saturating_add(1)),
+                );
+                return Err(EmulatedSendError::Failed {
+                    message,
+                    source: Some(Box::new(error)),
+                });
+            }
+        };
+
+        if response.status().is_success() {
+            self.rejected.store(0, Ordering::Release);
+        } else if matches!(
+            response.status(),
+            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+        ) {
+            let _ = self.rejected.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |failures| Some(failures.saturating_add(1)),
+            );
+        }
+
         // reqwest's clients update the attempt jar automatically; the retry
         // must not lose a rotated session cookie.
         if let Some(jar) = self.jar.as_ref() {

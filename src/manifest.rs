@@ -6649,6 +6649,21 @@ regular.ts
     }
 
     #[test]
+    fn expanded_master_rejects_non_finite_start_offsets_before_broadcast_hls_parsing() {
+        let body = br#"#EXTM3U
+#EXT-X-DEFINE:NAME="offset",VALUE="1e999"
+#EXT-X-START:TIME-OFFSET={$offset}
+#EXT-X-STREAM-INF:BANDWIDTH=1000
+variant.m3u8
+"#;
+        let result = parse_hls_master_playlist(BASE_URL, body);
+        assert!(
+            matches!(&result, Err(ManifestError::InvalidDuration)),
+            "variable expansion must not bypass the finite master TIME-OFFSET guard: {result:?}"
+        );
+    }
+
+    #[test]
     fn master_playlist_rejects_non_finite_start_offsets_before_parsing() {
         let body = b"#EXTM3U\n#EXT-X-START:TIME-OFFSET=1e999\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvariant.m3u8\n";
         let result = parse_hls_master_playlist(BASE_URL, body);

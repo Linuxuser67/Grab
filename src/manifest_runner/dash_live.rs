@@ -911,7 +911,8 @@ pub(super) async fn apply_dash_live_snapshot(
     other_rendition_bytes: u64,
 ) -> Result<DashLiveUpdateOutcome, ManifestRunError> {
     let has_committed_media = !track.state.segments.is_empty() || other_rendition_bytes > 0;
-    match apply_dash_live_snapshot_inner(transfer, plan, track, abort, other_rendition_bytes).await {
+    match apply_dash_live_snapshot_inner(transfer, plan, track, abort, other_rendition_bytes).await
+    {
         Err(ManifestRunError::Unsupported(_)) if has_committed_media => {
             tracing::warn!(
                 representation = %plan.representation.live_key,

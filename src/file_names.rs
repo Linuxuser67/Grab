@@ -727,7 +727,7 @@ pub(crate) fn rename_noreplace_same_device(
 }
 
 /// Marker and suffix for named temporaries used during no-clobber publication.
-pub(crate) const PUBLISH_TEMPORARY_MARKER: &str = ".publish-";
+pub(crate) const PUBLISH_TEMPORARY_MARKER: &str = ".grab-publish-";
 pub(crate) const PUBLISH_TEMPORARY_SUFFIX: &str = ".partial";
 
 /// Build a bounded hidden prefix from the destination file name.
@@ -1282,7 +1282,7 @@ mod tests {
         let destination = dir.path().join("Episode 01.mkv");
         let temporary = publish_temp_for(&destination).unwrap();
         let name = temporary.path().file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with(".Episode 01.mkv.publish-"));
+        assert!(name.starts_with(".Episode 01.mkv.grab-publish-"));
         assert!(name.ends_with(PUBLISH_TEMPORARY_SUFFIX));
         assert_eq!(temporary.path().parent(), destination.parent());
         assert!(is_publish_temporary_name(

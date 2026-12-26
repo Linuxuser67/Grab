@@ -1672,7 +1672,7 @@ caption.vtt
         std::os::unix::fs::symlink(&target, directory.path().join("live.vtt"))
             .expect("create sidecar symlink");
         let playlist = cue_playlist(
-            "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:10\\n#EXTINF:2,\\n10.vtt\\n",
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n",
         );
 
         let result = sidecar.append_new_segments(&playlist).await;

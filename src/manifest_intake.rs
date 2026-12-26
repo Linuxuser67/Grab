@@ -831,9 +831,7 @@ fn warn_rejected_handoff_jar(path: &std::path::Path, reason: &str) {
     );
 }
 
-async fn open_handoff_jar_file(
-    path: &std::path::Path,
-) -> std::io::Result<tokio::fs::File> {
+async fn open_handoff_jar_file(path: &std::path::Path) -> std::io::Result<tokio::fs::File> {
     tokio::fs::File::open(path).await
 }
 

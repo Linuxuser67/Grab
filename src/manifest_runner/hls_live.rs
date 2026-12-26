@@ -5943,7 +5943,7 @@ mod destination_part_tests {
         let regular_transform =
             aes128_segment_transform(&regular_track).expect("build regular-key transform");
         assert_eq!(
-            regular_transform(&segment_name, ciphertext.clone())
+            regular_transform(segment_name, ciphertext.clone())
                 .expect("regular staged key decrypts successfully"),
             b"valid encrypted segment",
             "the fixture must prove that the selected segment and AES parameters are valid"
@@ -5960,7 +5960,7 @@ mod destination_part_tests {
         symlink_track.directory = symlink_dir;
         let symlink_transform =
             aes128_segment_transform(&symlink_track).expect("build symlink-key transform");
-        let result = symlink_transform(&segment_name, ciphertext);
+        let result = symlink_transform(segment_name, ciphertext);
         assert!(
             result.is_err(),
             "live HLS decryption must reject a symlinked staged AES-128 key"

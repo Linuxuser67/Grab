@@ -422,6 +422,13 @@ async fn open_live_subtitle_sidecar(
     mode: LiveSubtitleSidecarOpenMode,
 ) -> Result<tokio::fs::File, ManifestRunError> {
     let mut options = tokio::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // Refuse a final-component symlink and avoid blocking if the path was
+        // replaced with a FIFO between the earlier metadata check and open.
+        options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
     match mode {
         LiveSubtitleSidecarOpenMode::Append => {
             options.create(true).append(true);
@@ -1692,7 +1699,9 @@ caption.vtt
         let link = directory.path().join("live.vtt");
         std::os::unix::fs::symlink(&target, &link).expect("create sidecar symlink");
 
-        let result = open_live_subtitle_sidecar(&link, LiveSubtitleSidecarOpenMode::Append).await;
+        let result =
+            super::open_live_subtitle_sidecar(&link, super::LiveSubtitleSidecarOpenMode::Append)
+                .await;
         assert!(
             result.is_err(),
             "the final append descriptor open must refuse a symlink"
@@ -1711,7 +1720,9 @@ caption.vtt
         let link = directory.path().join("live.vtt");
         std::os::unix::fs::symlink(&target, &link).expect("create sidecar symlink");
 
-        let result = open_live_subtitle_sidecar(&link, LiveSubtitleSidecarOpenMode::Repair).await;
+        let result =
+            super::open_live_subtitle_sidecar(&link, super::LiveSubtitleSidecarOpenMode::Repair)
+                .await;
         assert!(
             result.is_err(),
             "the final repair descriptor open must refuse a symlink"

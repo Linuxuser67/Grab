@@ -4841,7 +4841,14 @@ mod destination_part_tests {
         };
         let plain = plan(b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n200.ts\n");
         let aes128 = plan(
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n",
+            br#"#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+200.ts
+"#,
         );
         let fmp4 = plan(
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n200.m4s\n",
@@ -5884,6 +5891,79 @@ mod destination_part_tests {
                 .expect("read unrelated index-zero file"),
             b"unowned unrelated file".to_vec(),
             "resuming index one must leave other part indexes untouched"
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn aes128_segment_transform_refuses_a_symlinked_staged_key() {
+        const KEY: [u8; 16] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
+        ];
+        const IV: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01,
+        ];
+        let staging = tempfile::tempdir().expect("create live HLS staging");
+        let regular_dir = staging.path().join("regular");
+        let symlink_dir = staging.path().join("symlink");
+        std::fs::create_dir(&regular_dir).expect("create regular-key directory");
+        std::fs::create_dir(&symlink_dir).expect("create symlink-key directory");
+        let external = tempfile::tempdir().expect("create external key directory");
+        let external_key = external.path().join("key.bin");
+        std::fs::write(&external_key, KEY).expect("write valid external AES key");
+        std::fs::write(regular_dir.join("key.bin"), KEY).expect("write regular staged AES key");
+        std::os::unix::fs::symlink(&external_key, symlink_dir.join("key.bin"))
+            .expect("stage key symlink");
+
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            br#"#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+200.ts
+"#,
+        )
+        .expect("plan one encrypted live segment");
+        let segment_name = "200.ts";
+        let ciphertext = encrypt_segment_for_test(&KEY, &IV, b"valid encrypted segment");
+
+        let mut regular_accumulator = HlsLiveAccumulator::new();
+        let regular_update = regular_accumulator
+            .prepare_update(&plan)
+            .expect("prepare regular-key snapshot");
+        regular_accumulator
+            .commit_update_with_budget(regular_update, 0, 0)
+            .expect("commit regular-key snapshot");
+        let mut regular_track = live_track_from_plan(&plan, regular_accumulator);
+        regular_track.directory = regular_dir;
+        let regular_transform =
+            aes128_segment_transform(&regular_track).expect("build regular-key transform");
+        assert_eq!(
+            regular_transform(segment_name, ciphertext.clone())
+                .expect("regular staged key decrypts successfully"),
+            b"valid encrypted segment",
+            "the fixture must prove that the selected segment and AES parameters are valid"
+        );
+
+        let mut symlink_accumulator = HlsLiveAccumulator::new();
+        let symlink_update = symlink_accumulator
+            .prepare_update(&plan)
+            .expect("prepare symlink-key snapshot");
+        symlink_accumulator
+            .commit_update_with_budget(symlink_update, 0, 0)
+            .expect("commit symlink-key snapshot");
+        let mut symlink_track = live_track_from_plan(&plan, symlink_accumulator);
+        symlink_track.directory = symlink_dir;
+        let symlink_transform =
+            aes128_segment_transform(&symlink_track).expect("build symlink-key transform");
+        let result = symlink_transform(segment_name, ciphertext);
+        assert!(
+            result.is_err(),
+            "live HLS decryption must reject a symlinked staged AES-128 key"
         );
     }
 }

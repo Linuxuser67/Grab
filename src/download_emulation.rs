@@ -301,11 +301,11 @@ impl EmulatedClient {
     }
 
     fn record_emulated_failure(&self) {
-        let _ = self.consecutive_failures.try_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |failures| Some(failures.saturating_add(1)),
-        );
+        let _ =
+            self.consecutive_failures
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
+                    Some(failures.saturating_add(1))
+                });
     }
 
     /// Claim the attempt's single browser-emulated retry.

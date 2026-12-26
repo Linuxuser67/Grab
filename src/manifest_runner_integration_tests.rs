@@ -1700,6 +1700,47 @@ async fn live_subtitle_cues_are_appended_before_finalization() {
 }
 
 #[tokio::test]
+async fn ended_media_runs_one_final_poll_for_an_open_subtitle() {
+    let fixture = offline_live_capture_fixture("live-subtitle-final-poll").await;
+    let mut subtitle_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/subtitles.m3u8",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ncaption.vtt\n",
+    )
+    .expect("plan an open subtitle rendition");
+    subtitle_plan.playlist_url =
+        Url::parse("https://127.0.0.1:1/subtitles.m3u8").expect("closed subtitle URL");
+    let subtitle_dir = stage_live_subtitle_segment(
+        &fixture,
+        &subtitle_plan,
+        b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nlast caption\n",
+    )
+    .await;
+
+    let capture = run_offline_live_capture_with_subtitle(&fixture, &subtitle_plan).await;
+
+    assert_eq!(capture.outcome, LiveHlsCaptureOutcome::Ended);
+    assert!(
+        !subtitle_dir.join("local.m3u8").exists(),
+        "the final poll must disable and seal an optional subtitle track that cannot reload after media end"
+    );
+    let journal = tokio::fs::read_to_string(subtitle_dir.join("live.vtt.progress"))
+        .await
+        .expect("read the final subtitle journal");
+    assert_eq!(
+        sealed_journal_fields(&journal).last().copied(),
+        Some("1"),
+        "the last committed subtitle prefix must be sealed after the final reload failure"
+    );
+    assert!(
+        tokio::fs::read_to_string(subtitle_dir.join("live.vtt"))
+            .await
+            .expect("read the preserved subtitle prefix")
+            .contains("last caption"),
+        "the last committed cues survive the failed final poll"
+    );
+}
+
+#[tokio::test]
 async fn live_subtitle_failure_preserves_the_media_capture() {
     let fixture = offline_live_capture_fixture("live-subtitle-failure").await;
     let subtitle_plan = live_subtitle_plan();

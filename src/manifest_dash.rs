@@ -6637,8 +6637,7 @@ mod tests {
     async fn indexed_ranges_are_rechecked_against_retained_addressing_budget() {
         let index = sidx_box(0, &vec![(1, 1); 65_535]);
         let range_end = index.len() - 1;
-        let added_ranges_bytes =
-            2 * 65_535 * std::mem::size_of::<ManifestByteRange>();
+        let added_ranges_bytes = 2 * 65_535 * std::mem::size_of::<ManifestByteRange>();
         let timeline_entry_count =
             (added_ranges_bytes / 4) / std::mem::size_of::<DashTimelineEntry>();
         let timeline_bytes_per_representation =
@@ -6656,17 +6655,11 @@ mod tests {
             "the retained timeline fits initially, but the SIDX leaf ranges push it over"
         );
 
-        let (base_url, server, requests) = serve_sidx_responses(
-            index,
-            format!("bytes=0-{range_end}"),
-            2,
-        )
-        .await;
+        let (base_url, server, requests) =
+            serve_sidx_responses(index, format!("bytes=0-{range_end}"), 2).await;
         let timeline = "<S d=\"1\"/>".repeat(timeline_entry_count);
         let template_representations: String = (0..template_representation_count)
-            .map(|index| {
-                format!(r#"<Representation id="template-{index}" bandwidth="1000"/>"#)
-            })
+            .map(|index| format!(r#"<Representation id="template-{index}" bandwidth="1000"/>"#))
             .collect();
         let indexed_representations: String = (0..2)
             .map(|index| {

@@ -674,8 +674,13 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
-            .expect("bind emulated rejection fixture");
-        let address = listener.local_addr().expect("emulated rejection address");
+            .expect("bind emulated rejection proxy");
+        let address = listener.local_addr().expect("emulated rejection proxy address");
+        let proxy_host = "retry-proxy.example.test";
+        let proxy_url = format!("http://{proxy_host}:{}", address.port());
+        let proxy = test_proxy(&proxy_url, "");
+        let (resolver, resolution_hits) =
+            EmulatedResolver::with_dns_override(proxy_host, vec![address]);
         let server = tokio::spawn(async move {
             let mut served = 0;
             for index in 0..7 {
@@ -698,10 +703,10 @@ mod tests {
                     let count = socket
                         .read(&mut chunk)
                         .await
-                        .expect("read emulated request");
+                        .expect("read emulated proxy request");
                     assert_ne!(count, 0, "request ended before HTTP headers");
                     request.extend_from_slice(&chunk[..count]);
-                    if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
                         break;
                     }
                 }
@@ -711,18 +716,19 @@ mod tests {
                     "403 Forbidden"
                 };
                 let response = format!(
-                    "HTTP/1.1 {status}\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n"
+                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
                 socket
                     .write_all(response.as_bytes())
                     .await
-                    .expect("write emulated response");
+                    .expect("write emulated proxy response");
             }
             served
         });
 
-        let client = EmulatedClient::new(None, None, None).expect("build emulated client");
-        let target = Url::parse(&format!("http://{address}/segment.ts")).expect("target URL");
+        let client = EmulatedClient::new_with_test_resolver(Some(&proxy), resolver)
+            .expect("build emulated client through test proxy");
+        let target = Url::parse("http://media.example.test/segment.ts").expect("target URL");
         for expected in [
             reqwest::StatusCode::FORBIDDEN,
             reqwest::StatusCode::FORBIDDEN,
@@ -754,10 +760,14 @@ mod tests {
             error.to_string().contains("budget"),
             "expected the bounded retry budget to refuse another handshake: {error}"
         );
+        assert!(
+            !resolution_hits.lock().expect("resolver call tracker").is_empty(),
+            "the emulated client must resolve the configured test proxy"
+        );
         assert_eq!(
-            server.await.expect("emulated rejection fixture task"),
+            server.await.expect("emulated rejection proxy task"),
             6,
-            "the retry budget should stop the seventh handshake before it reaches the server"
+            "the retry budget should stop the seventh handshake before it reaches the proxy"
         );
     }
 

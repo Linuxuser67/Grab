@@ -57,19 +57,17 @@ jobs:
           components: clippy
       - name: Check gettext source coverage
         run: python3 build-aux/check-gettext-potfiles.py
-      # Event-scoped cache: PR runs execute PR-controlled code and must
-      # never write entries the tag-triggered release tarball job restores
-      # under its own tarball-cargo key. Release builds warm their own
-      # cache (slower first build after a lockfile change, by design).
-      - name: Cache Cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Event-scoped rust-cache: PR runs execute PR-controlled code, so the
+      # event name joins the cache key and a pull_request run can never
+      # restore an entry written by a push (main or tag) run; the release
+      # tarball job keeps restoring its own tarball-cargo key and never
+      # touches the v0-rust prefix rust-cache uses. The action keys on the
+      # toolchain and lockfile, so the MSRV job gets a separate entry for
+      # free. Release builds still warm their own caches (slower first
+      # build after a lockfile change, by design).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: .cargo-home/registry
-          key: ci-cargo-${{ github.event_name }}-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ci-cargo-${{ github.event_name }}-${{ runner.os }}-
-      - name: Use shared Cargo registry path
-        run: echo "CARGO_HOME=$GITHUB_WORKSPACE/.cargo-home" >> "$GITHUB_ENV"
+          key: ${{ github.event_name }}
       # The Meson step builds with `cargo build --offline`, so the registry
       # must already hold the locked crates and a current index. A
       # lockfile change invalidates the cache key, and the restored
@@ -143,15 +141,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: 1.100.1
-      - name: Cache Cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Same event-scoped rust-cache as the check job; the pinned MSRV
+      # toolchain already separates this entry from the stable one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: .cargo-home/registry
-          key: msrv-cargo-${{ github.event_name }}-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            msrv-cargo-${{ github.event_name }}-${{ runner.os }}-
-      - name: Use shared Cargo registry path
-        run: echo "CARGO_HOME=$GITHUB_WORKSPACE/.cargo-home" >> "$GITHUB_ENV"
+          key: ${{ github.event_name }}
       - run: cargo check --locked --all-targets
   # Guards the module structure: sentrux enforces the architectural rules
   # in .sentrux/rules.toml (currently: zero import cycles). Pinned to

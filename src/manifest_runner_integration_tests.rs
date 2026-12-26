@@ -3221,6 +3221,189 @@ fn rewrite_dash_period(
 }
 
 #[tokio::test]
+async fn dynamic_dash_initial_snapshot_without_sequence_stays_unsupported() {
+    let root = TempRoot::new("dynamic-dash-initial-sequence");
+    let video_dir = root.path().join("video");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create dynamic DASH staging");
+
+    let initial = dynamic_dash_fixture_plan(120);
+    let representation_key = initial.representation.live_key.clone();
+    let (mut track, _) = load_dash_live_track(
+        &representation_key,
+        &video_dir,
+        Some(&initial),
+        "video-track.mp4",
+    )
+    .await
+    .expect("create empty dynamic DASH capture state");
+    assert!(
+        track.state.segments.is_empty(),
+        "the initial capture must have no committed media"
+    );
+
+    let mut malformed = initial;
+    malformed
+        .resources
+        .iter_mut()
+        .find(|resource| resource.kind == DashResourceKind::Segment)
+        .expect("fixture has a DASH media segment")
+        .segment_number = None;
+
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let transfer = LiveManifestTransfer {
+        client: &client,
+        resource_retry_client: None,
+        origin_context: None,
+        emulated: None,
+        concurrency: 3,
+        tx: &tx,
+        downloaded: &downloaded,
+    };
+
+    assert!(
+        matches!(
+            apply_dash_live_snapshot(&transfer, &malformed, &mut track, &mut abort, 0).await,
+            Err(ManifestRunError::Unsupported(_))
+        ),
+        "an unsupported initial DASH sequence must remain an error without committed media"
+    );
+    assert!(
+        track.state.segments.is_empty(),
+        "the rejected initial snapshot must not create a committed journal"
+    );
+}
+
+#[tokio::test]
+async fn dynamic_dash_refresh_without_sequence_preserves_committed_media() {
+    let root = TempRoot::new("dynamic-dash-refresh-continuity");
+    let fixture_dir = root.path().join("fixture");
+    let video_dir = root.path().join("video");
+    std::fs::create_dir_all(&fixture_dir).expect("create DASH fixture files");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create dynamic DASH staging");
+
+    let mut initial = dynamic_dash_fixture_plan(120);
+    let mut fixture_urls = initial
+        .resources
+        .iter()
+        .map(|resource| resource.url.clone())
+        .collect::<Vec<_>>();
+    fixture_urls.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    fixture_urls.dedup_by(|left, right| left.as_str() == right.as_str());
+    let mut committed_contents = HashMap::new();
+    for resource in &initial.resources {
+        let name = resource
+            .url
+            .path()
+            .rsplit('/')
+            .next()
+            .expect("planned DASH resource has a filename");
+        let bytes = format!("committed-{name}").into_bytes();
+        std::fs::write(fixture_dir.join(name), &bytes)
+            .expect("write initial DASH fixture resource");
+        committed_contents.insert(resource.filename.clone(), bytes);
+    }
+    let files = fixture_files(&fixture_dir, &fixture_urls);
+    let (fixture_base, server) = spawn_fixture_server(files, initial.resources.len()).await;
+    for resource in &mut initial.resources {
+        resource.url = loopback_resource_url(&fixture_base, &resource.url);
+    }
+
+    let representation_key = initial.representation.live_key.clone();
+    let (mut track, _) = load_dash_live_track(
+        &representation_key,
+        &video_dir,
+        Some(&initial),
+        "video-track.mp4",
+    )
+    .await
+    .expect("create dynamic DASH capture state");
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let transfer = LiveManifestTransfer {
+        client: &client,
+        resource_retry_client: None,
+        origin_context: None,
+        emulated: None,
+        concurrency: 3,
+        tx: &tx,
+        downloaded: &downloaded,
+    };
+
+    assert_eq!(
+        apply_dash_live_snapshot(&transfer, &initial, &mut track, &mut abort, 0)
+            .await
+            .expect("commit the initial DASH window"),
+        DashLiveUpdateOutcome::Committed
+    );
+    wait_for_fixture_server(server).await;
+    let committed_segments = track.state.segments.clone();
+    let initial_segment_numbers = initial
+        .resources
+        .iter()
+        .filter_map(|resource| resource.segment_number)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        committed_segments
+            .iter()
+            .map(|segment| segment.number)
+            .collect::<Vec<_>>(),
+        initial_segment_numbers,
+        "the initial DASH media must be journaled before the malformed refresh"
+    );
+    let committed_state = tokio::fs::read(video_dir.join(DASH_LIVE_STATE_NAME))
+        .await
+        .expect("read committed DASH journal");
+
+    let mut malformed_refresh = initial.clone();
+    let segment = malformed_refresh
+        .resources
+        .iter_mut()
+        .find(|resource| resource.kind == DashResourceKind::Segment)
+        .expect("fixture has a DASH media segment");
+    segment.segment_number = None;
+
+    assert_eq!(
+        apply_dash_live_snapshot(&transfer, &malformed_refresh, &mut track, &mut abort, 0,)
+            .await
+            .expect("a sequence-number continuity failure must preserve captured media"),
+        DashLiveUpdateOutcome::ContinuityLost
+    );
+    assert_eq!(
+        track.state.segments, committed_segments,
+        "the in-memory journal must retain its committed segments"
+    );
+    assert_eq!(
+        tokio::fs::read(video_dir.join(DASH_LIVE_STATE_NAME))
+            .await
+            .expect("read journal after failed refresh"),
+        committed_state,
+        "the failed refresh must not replace or delete the committed journal"
+    );
+    for segment in &committed_segments {
+        let actual_bytes = tokio::fs::read(video_dir.join(&segment.filename))
+            .await
+            .expect("read previously committed DASH segment");
+        let expected_bytes = committed_contents
+            .get(&segment.filename)
+            .expect("each committed segment has fixture content");
+        assert_eq!(
+            actual_bytes.as_slice(),
+            expected_bytes.as_slice(),
+            "committed media must remain staged after continuity is lost"
+        );
+    }
+}
+
+#[tokio::test]
 async fn dynamic_dash_snapshot_resumes_overlapping_window_and_repairs_missing_segment() {
     let root = TempRoot::new("dynamic-dash-resume");
     let fixture_dir = root.path().join("fixture");

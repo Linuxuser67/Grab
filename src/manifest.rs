@@ -4514,6 +4514,22 @@ fn hls_attribute_list_has_duplicate_names(attributes: &[u8]) -> bool {
     false
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static HLS_ENDLIST_SCAN_COUNT: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
+}
+
+fn hls_playlist_has_endlist(body: &[u8]) -> bool {
+    #[cfg(test)]
+    HLS_ENDLIST_SCAN_COUNT.with(|count| count.set(count.get() + 1));
+
+    body.split(|byte| *byte == b'\n')
+        .map(|line| line.trim_ascii())
+        .any(|line| line == b"#EXT-X-ENDLIST")
+}
+
 /// Unquote enumerated YES/NO attribute values (`FORCED="NO"` ->
 /// `FORCED=NO`) for the attribute names whose bool parsing is strict in
 /// m3u8-rs. Quoted enumerated values carry no distinct meaning. Restricted
@@ -4546,6 +4562,10 @@ fn validate_rfc8216_playlist_structure(
     let mut encrypted_map_awaiting_segment = false;
     let mut declared_version = None;
     let mut required_version = 1_usize;
+    // The completion marker applies to every encrypted MAP in this playlist;
+    // scan once rather than rescanning the entire body for each MAP tag.
+    let complete_presentation =
+        playlist_kind == HlsPlaylistKind::Media && hls_playlist_has_endlist(body);
 
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.trim_ascii();
@@ -4625,10 +4645,6 @@ fn validate_rfc8216_playlist_structure(
             // other method (and a missing IV) stays fail-closed. Only complete
             // presentations qualify: a live journal records a clear init, so a
             // resume could not re-derive the encryption.
-            let complete_presentation = body
-                .split(|byte| *byte == b'\n')
-                .map(|line| line.trim_ascii())
-                .any(|line| line == b"#EXT-X-ENDLIST");
             // METHOD is a case-sensitive enumerated-string.
             if method != b"AES-128" || !active_key_has_iv || !complete_presentation {
                 return Err(ManifestError::UnsupportedEncryption);
@@ -5923,6 +5939,30 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_map_checks_endlist_once_per_playlist() {
+        HLS_ENDLIST_SCAN_COUNT.with(|count| count.set(0));
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+segment.m4s
+#EXT-X-ENDLIST
+"#;
+
+        assert!(
+            validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media).is_ok(),
+            "fixture is a complete encrypted media playlist"
+        );
+        let scans = HLS_ENDLIST_SCAN_COUNT.with(std::cell::Cell::get);
+        assert_eq!(
+            scans, 1,
+            "ENDLIST should be detected once, not rescanned for every encrypted MAP"
+        );
+    }
+
+    #[test]
     fn oversized_key_uri_is_rejected_before_per_segment_cloning() {
         // One EXT-X-KEY URI is cloned+resolved per segment during
         // expansion (up to 100k segments): a huge URI must be rejected
@@ -6607,15 +6647,11 @@ regular.ts
     #[test]
     fn master_playlist_rejects_non_finite_start_offsets_before_parsing() {
         let body = b"#EXTM3U\n#EXT-X-START:TIME-OFFSET=1e999\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvariant.m3u8\n";
-        let result = std::panic::catch_unwind(|| parse_hls_master_playlist(BASE_URL, body));
+        let result = parse_hls_master_playlist(BASE_URL, body);
         assert!(
-            result.is_ok(),
-            "a non-finite master TIME-OFFSET must be rejected before broadcast-hls parsing"
+            matches!(result, Err(ManifestError::InvalidDuration)),
+            "a non-finite master TIME-OFFSET must be rejected before broadcast-hls parsing: {result:?}"
         );
-        assert!(matches!(
-            result.expect("parser must not panic"),
-            Err(ManifestError::InvalidDuration)
-        ));
     }
 
     #[test]

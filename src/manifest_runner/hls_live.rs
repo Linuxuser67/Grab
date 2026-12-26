@@ -5925,7 +5925,6 @@ mod destination_part_tests {
 "#,
         )
         .expect("plan one encrypted live segment");
-        let segment_name = "200.ts";
         let ciphertext = encrypt_segment_for_test(&KEY, &IV, b"valid encrypted segment");
 
         let mut regular_accumulator = HlsLiveAccumulator::new();
@@ -5935,6 +5934,12 @@ mod destination_part_tests {
         regular_accumulator
             .commit_update_with_budget(regular_update, 0, 0)
             .expect("commit regular-key snapshot");
+        let segment_name = regular_accumulator
+            .local_playlist()
+            .expect("committed regular-key playlist")
+            .segments[0]
+            .uri
+            .clone();
         let mut regular_track = live_track_from_plan(&plan, regular_accumulator);
         regular_track.directory = regular_dir;
         let regular_transform =

@@ -141,6 +141,14 @@ pub(crate) struct EmulatedClient {
     /// The attempt proxy's no-proxy list when a proxy is configured. Matching
     /// URLs bypass it and must keep the local guarded lookup.
     proxy_no_proxy: Option<String>,
+    fn record_emulated_failure(&self) {
+        let _ = self.consecutive_failures.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |failures| Some(failures.saturating_add(1)),
+        );
+    }
+
     /// Whether this attempt already spent its single browser-emulated retry.
     ///
     /// Shared through `Arc` so every clone of the attempt's client competes
@@ -438,31 +446,42 @@ impl EmulatedClient {
                     source: None,
                 })?;
         }
-        // Manifest resources share one emulation client. Reserve a bounded
-        // handshake before sending so a manifest cannot trigger an unbounded
-        // sequence of browser-fingerprint requests after repeated rejection.
-        self.consecutive_failures
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
-                (failures < MAX_CONSECUTIVE_EMULATED_FAILURES).then_some(failures + 1)
-            })
-            .map_err(|_| EmulatedSendError::Failed {
+        // Manifest resources share one emulation client. Stop starting new
+        // handshakes after repeated failures, while allowing already-started
+        // concurrent requests to complete normally.
+        if self.consecutive_failures.load(Ordering::Acquire)
+            >= MAX_CONSECUTIVE_EMULATED_FAILURES
+        {
+            return Err(EmulatedSendError::Failed {
                 message: "The browser-emulated retry budget is spent".to_string(),
                 source: None,
-            })?;
+            });
+        }
 
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let response = tokio::time::timeout(timeout, request.read_timeout(timeout).send())
+        let response = match tokio::time::timeout(timeout, request.read_timeout(timeout).send())
             .await
-            .map_err(|_| EmulatedSendError::TimedOut)?
-            .map_err(|error| EmulatedSendError::Failed {
-                message: error.to_string(),
-                source: Some(Box::new(error)),
-            })?;
-        if !matches!(
+        {
+            Err(_) => {
+                self.record_emulated_failure();
+                return Err(EmulatedSendError::TimedOut);
+            }
+            Ok(Err(error)) => {
+                self.record_emulated_failure();
+                return Err(EmulatedSendError::Failed {
+                    message: error.to_string(),
+                    source: Some(Box::new(error)),
+                });
+            }
+            Ok(Ok(response)) => response,
+        };
+        if matches!(
             response.status(),
             reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
         ) {
+            self.record_emulated_failure();
+        } else {
             // A response that is not blocked by the retryable bot-filter
             // statuses breaks the consecutive failure streak for this attempt.
             self.consecutive_failures.store(0, Ordering::Release);
@@ -755,18 +774,27 @@ mod tests {
 
         let client = EmulatedClient::new_with_test_resolver(Some(&proxy), resolver)
             .expect("build emulated client through test proxy");
+        let cloned_client = client.clone();
         let target = Url::parse("http://media.example.test/segment.ts").expect("target URL");
-        for expected in [
+        for (index, expected) in [
             reqwest::StatusCode::FORBIDDEN,
             reqwest::StatusCode::FORBIDDEN,
             reqwest::StatusCode::OK,
             reqwest::StatusCode::FORBIDDEN,
             reqwest::StatusCode::FORBIDDEN,
             reqwest::StatusCode::FORBIDDEN,
-        ] {
-            let response = client
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request_client = if index % 2 == 0 {
+                &client
+            } else {
+                &cloned_client
+            };
+            let response = request_client
                 .send(
-                    client.request(&target, false),
+                    request_client.request(&target, false),
                     &target,
                     Duration::from_secs(5),
                 )
@@ -775,9 +803,9 @@ mod tests {
             assert_eq!(response.status(), expected);
         }
 
-        let error = client
+        let error = cloned_client
             .send(
-                client.request(&target, false),
+                cloned_client.request(&target, false),
                 &target,
                 Duration::from_secs(5),
             )

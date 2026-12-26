@@ -5943,7 +5943,6 @@ mod destination_part_tests {
             "live HLS decryption must reject a symlinked staged AES-128 key"
         );
     }
-
 }
 
 #[cfg(test)]

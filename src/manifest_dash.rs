@@ -381,6 +381,8 @@ pub(crate) struct DashRepresentationPlan {
     pub(crate) input_timestamp_offset: DashTimestampOffset,
     /// Whether the MPD advertises incomplete, progressively delivered media segments.
     pub(crate) low_latency: bool,
+    /// Number of Period-local sources represented by this expanded plan.
+    pub(crate) period_count: usize,
 }
 
 impl DashRepresentationPlan {
@@ -405,7 +407,7 @@ impl DashRepresentationPlan {
     #[must_use]
     pub(crate) fn has_zero_origin_fragmented_subtitle_timeline(&self) -> bool {
         matches!(&self.presentation, DashPresentation::Static)
-            && self.representation.additional_sources.is_empty()
+            && self.period_count == 1
             && self.representation.source.period_start.is_zero()
             && matches!(
                 &self.representation.source.addressing,
@@ -551,6 +553,7 @@ impl DashManifestPlan {
         budget: Duration,
     ) -> Result<(), SegmentIndexError> {
         let deadline = tokio::time::Instant::now() + budget;
+        let mut expansion_budget = SidxExpansionBudget::default();
         for representations in [
             &mut self.video_representations,
             &mut self.audio_representations,
@@ -615,7 +618,6 @@ impl DashManifestPlan {
                             .to_string(),
                     ));
                 }
-                let mut expansion = SidxExpansionBudget::default();
                 let indexed_ranges = expand_sidx_references(
                     SidxRequestContext {
                         client,
@@ -627,12 +629,29 @@ impl DashManifestPlan {
                     &bytes,
                     index_start,
                     0,
-                    &mut expansion,
+                    &mut expansion_budget,
                 )
                 .await?;
                 base.indexed_ranges = indexed_ranges;
             }
         }
+
+        let _retained_bytes = self
+            .video_representations
+            .iter()
+            .chain(&self.audio_representations)
+            .chain(&self.subtitle_representations)
+            .try_fold(0usize, |total, representation| {
+                total.checked_add(retained_addressing_bytes(
+                    &representation.source.addressing,
+                ))
+            })
+            .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
+            .ok_or_else(|| {
+                SegmentIndexError::Unsupported(
+                    "The DASH indexed addressing exceeds its retained memory limit".to_string(),
+                )
+            })?;
         Ok(())
     }
 }
@@ -910,6 +929,7 @@ async fn read_emulated_sidx_response(
 struct SidxExpansionBudget {
     nested_fetches: usize,
     nested_bytes: usize,
+    expanded_ranges: usize,
 }
 
 /// Shared request state for one SIDX tree. Keeping the client, optional
@@ -969,6 +989,15 @@ async fn expand_sidx_references(
                         "The DASH segment index expands to too many ranges".to_string(),
                     ));
                 }
+                budget.expanded_ranges = budget
+                    .expanded_ranges
+                    .checked_add(1)
+                    .filter(|count| *count <= crate::manifest_types::MAX_MANIFEST_SEGMENTS)
+                    .ok_or_else(|| {
+                        SegmentIndexError::Unsupported(
+                            "The DASH manifest expands to too many indexed media ranges".to_string(),
+                        )
+                    })?;
                 ranges.push(range);
             }
             1 => {
@@ -2775,6 +2804,7 @@ pub(crate) fn plan_dash_representation(
     let mut sources = Vec::with_capacity(1 + representation.additional_sources.len());
     sources.push(representation.source.clone());
     sources.append(&mut representation.additional_sources);
+    let period_count = sources.len();
     // Each Period may declare its own availability policy. One chunked
     // Period makes the whole capture low-latency, so its resources stay in
     // presentation order and one progressive request is active at a time.
@@ -2968,6 +2998,7 @@ pub(crate) fn plan_dash_representation(
         resources: resources.into_boxed_slice(),
         input_timestamp_offset,
         low_latency,
+        period_count,
     })
 }
 
@@ -3483,7 +3514,12 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
         DashAddressing::Base(base) => base
             .representation_index
             .as_ref()
-            .map_or(0, |index| index.source_url.len()),
+            .map_or(0, |index| index.source_url.len())
+            .saturating_add(
+                base.indexed_ranges
+                    .len()
+                    .saturating_mul(std::mem::size_of::<ManifestByteRange>()),
+            ),
         DashAddressing::Template(template) => {
             let timeline = template.timeline.as_ref().map_or(0, |entries| {
                 entries
@@ -5234,6 +5270,69 @@ mod tests {
         (format!("http://{address}/"), server, requests)
     }
 
+    async fn serve_sidx_files(
+        files: HashMap<String, Vec<u8>>,
+        request_count: usize,
+    ) -> (
+        String,
+        tokio::task::JoinHandle<()>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind nested SIDX fixture");
+        let address = listener.local_addr().expect("nested SIDX fixture address");
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server_requests = std::sync::Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            for _ in 0..request_count {
+                let (mut socket, _) = listener.accept().await.expect("accept nested SIDX request");
+                let request = read_loopback_request(&mut socket).await;
+                let request_line = request.lines().next().expect("HTTP request line");
+                let path = request_line
+                    .split_whitespace()
+                    .nth(1)
+                    .expect("HTTP request path")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/");
+                let file = files.get(path).expect("nested SIDX resource path");
+                let range_header = request
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("range").then_some(value.trim())
+                    })
+                    .expect("nested SIDX request has a Range header");
+                let range = range_header
+                    .strip_prefix("bytes=")
+                    .expect("byte range unit")
+                    .split_once('-')
+                    .expect("byte range bounds");
+                let start = range.0.parse::<usize>().expect("range start");
+                let end = range.1.parse::<usize>().expect("range end");
+                let bytes = file.get(start..=end).expect("requested SIDX bytes");
+                server_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let headers = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nConnection: close\r\n\r\n",
+                    bytes.len(),
+                    file.len()
+                );
+                socket
+                    .write_all(headers.as_bytes())
+                    .await
+                    .expect("write nested SIDX response headers");
+                socket
+                    .write_all(bytes)
+                    .await
+                    .expect("write nested SIDX response bytes");
+            }
+        });
+        (format!("http://{address}/"), server, requests)
+    }
+
     #[derive(Clone)]
     struct SharedLogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -5950,6 +6049,36 @@ mod tests {
     }
 
     #[test]
+    fn wvtt_sample_timing_rejects_multiple_static_periods() {
+        let body = TEMPLATE_MPD.replace(
+            "</Period>",
+            r#"
+    <AdaptationSet contentType="text" mimeType="application/mp4" lang="en">
+      <SegmentTemplate timescale="1" duration="5" initialization="sub-init.mp4" media="sub-$Number$.m4s"/>
+      <Representation id="sub-en" bandwidth="1000" codecs="wvtt"/>
+    </AdaptationSet>
+</Period>"#,
+        );
+        let mut manifest =
+            parse_dash_manifest(BASE_URL, &body).expect("MPD with fragmented MP4 subtitles parses");
+        let representation = manifest
+            .subtitle_representations
+            .first_mut()
+            .expect("fixture contains one subtitle representation");
+        let key = representation.key.clone();
+        representation
+            .additional_sources
+            .push(representation.source.clone());
+
+        let plan = plan_dash_representation(&manifest, &key)
+            .expect("a representation with two static Period sources remains plannable");
+        assert!(
+            !plan.has_zero_origin_fragmented_subtitle_timeline(),
+            "multi-Period subtitle timestamps must not use the single-Period shortcut"
+        );
+    }
+
+    #[test]
     fn wvtt_sample_timing_rejects_nonzero_period_start_and_presentation_offset() {
         let body = TEMPLATE_MPD.replace(
             "</Period>",
@@ -6539,20 +6668,20 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn segment_index_ranges_are_bounded_across_the_manifest() {
         let reference_count = 65_535;
-        let index = sidx_box(0, &vec![(1, 1); reference_count]);
+        let index = sidx_box(0, &vec![(0, 1); reference_count]);
         assert!(
             index.len() <= MAX_INDEX_BYTES,
             "each per-representation index must fit the individual byte cap"
         );
         let range_end = index.len() - 1;
-        let expected_ranges = 8 * reference_count;
+        let expected_ranges = 2 * reference_count;
         assert!(
-            expected_ranges > 500_000,
+            expected_ranges > crate::manifest_types::MAX_MANIFEST_SEGMENTS,
             "fixture must exceed the manifest-wide expanded-range cap"
         );
         let (base_url, server, requests) =
-            serve_sidx_responses(index, format!("bytes=0-{range_end}"), 8).await;
-        let representations: String = (0..8)
+            serve_sidx_responses(index, format!("bytes=0-{range_end}"), 2).await;
+        let representations: String = (0..2)
             .map(|index| {
                 format!(
                     r#"<Representation id="v{index}" bandwidth="1000"><BaseURL>video-{index}.mp4</BaseURL><SegmentBase indexRange="0-{range_end}"/></Representation>"#
@@ -6563,7 +6692,7 @@ mod tests {
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4">{representations}</AdaptationSet></Period></MPD>"#
         );
         let mut manifest =
-            parse_dash_manifest(BASE_URL, &body).expect("eight indexed representations parse");
+            parse_dash_manifest(BASE_URL, &body).expect("two indexed representations parse");
         for (index, representation) in manifest.video_representations.iter_mut().enumerate() {
             representation.source.base_url = Url::parse(&format!("{base_url}video-{index}.mp4"))
                 .expect("loopback representation URL");
@@ -6578,28 +6707,48 @@ mod tests {
             .await;
         server
             .await
-            .expect("serve all eight representation indexes");
+            .expect("serve both representation root indexes");
         assert_eq!(
             requests.load(std::sync::atomic::Ordering::Relaxed),
-            8,
-            "every representation should fetch exactly one root index"
+            2,
+            "each representation should fetch one root index"
         );
         assert!(
             result.is_err(),
-            "the flattened leaf ranges must be bounded across all representations"
+            "the combined leaf ranges must respect the manifest-wide segment cap"
         );
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn segment_index_fetches_are_bounded_across_the_manifest() {
-        let index = sidx_box(0, &[(1, 1)]);
-        let range_end = index.len() - 1;
+    async fn nested_sidx_fetch_budget_is_shared_across_representations() {
+        let nested_count = 33;
+        let child_index = sidx_box(0, &[(0, 1)]);
+        assert!(
+            child_index.len() > SIDX_PREFIX_BYTES,
+            "child indexes must require a prefix and a remainder request"
+        );
+        let child_reference_size =
+            u32::try_from(child_index.len() + 1).expect("child reference size");
+        let root_index = sidx_box(0, &vec![(1, child_reference_size); nested_count]);
+        let root_range_end = root_index.len() - 1;
+        let mut files = HashMap::new();
+        for index in 0..2 {
+            let mut file = root_index.clone();
+            for _ in 0..nested_count {
+                file.extend_from_slice(&child_index);
+                file.push(0);
+            }
+            files.insert(format!("/video-{index}.mp4"), file);
+        }
+        // Two roots plus two ranged reads for each of the 64 permitted nested
+        // indexes. The next nested index must be rejected before another fetch.
+        let expected_requests = 2 + (MAX_SIDX_FETCHES * 2);
         let (base_url, server, requests) =
-            serve_sidx_responses(index, format!("bytes=0-{range_end}"), 513).await;
-        let representations: String = (0..513)
+            serve_sidx_files(files, expected_requests).await;
+        let representations: String = (0..2)
             .map(|index| {
                 format!(
-                    r#"<Representation id="v{index}" bandwidth="1000"><BaseURL>video-{index}.mp4</BaseURL><SegmentBase indexRange="0-{range_end}"/></Representation>"#
+                    r#"<Representation id="v{index}" bandwidth="1000"><BaseURL>video-{index}.mp4</BaseURL><SegmentBase indexRange="0-{root_range_end}"/></Representation>"#
                 )
             })
             .collect();
@@ -6607,37 +6756,38 @@ mod tests {
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4">{representations}</AdaptationSet></Period></MPD>"#
         );
         let mut manifest =
-            parse_dash_manifest(BASE_URL, &body).expect("513 indexed representations parse");
+            parse_dash_manifest(BASE_URL, &body).expect("two nested-index representations parse");
         for (index, representation) in manifest.video_representations.iter_mut().enumerate() {
             representation.source.base_url = Url::parse(&format!("{base_url}video-{index}.mp4"))
-                .expect("loopback representation URL");
+                .expect("loopback nested SIDX URL");
         }
         let client = reqwest::Client::builder()
             .no_proxy()
             .build()
-            .expect("build loopback SIDX client");
+            .expect("build loopback nested SIDX client");
 
         let result = manifest
             .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(20))
             .await;
-        server.abort();
-        let _ = server.await;
+        server.await.expect("serve the manifest-wide nested-index budget");
         assert!(
             matches!(result, Err(SegmentIndexError::Unsupported(_))),
-            "the aggregate fetch limit must reject the 513th root index"
+            "the aggregate nested fetch budget must reject the 65th child index"
         );
         assert_eq!(
             requests.load(std::sync::atomic::Ordering::Relaxed),
-            512,
-            "the manifest must stop before requesting its 513th root index"
+            expected_requests,
+            "the manifest must stop before fetching a 65th nested index"
         );
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn indexed_ranges_are_rechecked_against_retained_addressing_budget() {
-        let index = sidx_box(0, &vec![(1, 1); 65_535]);
+        let reference_count = 30_000;
+        let index = sidx_box(0, &vec![(0, 1); reference_count]);
         let range_end = index.len() - 1;
-        let added_ranges_bytes = 2 * 65_535 * std::mem::size_of::<ManifestByteRange>();
+        let added_ranges_bytes =
+            2 * reference_count * std::mem::size_of::<ManifestByteRange>();
         let timeline_entry_count =
             (added_ranges_bytes / 4) / std::mem::size_of::<DashTimelineEntry>();
         let timeline_bytes_per_representation =

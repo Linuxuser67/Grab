@@ -4514,11 +4514,6 @@ fn hls_attribute_list_has_duplicate_names(attributes: &[u8]) -> bool {
     false
 }
 
-/// Unquote enumerated YES/NO attribute values (`FORCED="NO"` ->
-/// `FORCED=NO`) for the attribute names whose bool parsing is strict in
-/// m3u8-rs. Quoted enumerated values carry no distinct meaning. Restricted
-/// to `#EXT-X-MEDIA:` lines at attribute boundaries (after the tag colon
-/// or a comma) so URI lines and unrelated attributes are never rewritten.
 #[cfg(test)]
 std::thread_local! {
     static HLS_ENDLIST_SCAN_COUNT: std::cell::Cell<usize> = const {
@@ -4535,6 +4530,11 @@ fn hls_playlist_has_endlist(body: &[u8]) -> bool {
         .any(|line| line == b"#EXT-X-ENDLIST")
 }
 
+/// Unquote enumerated YES/NO attribute values (`FORCED="NO"` ->
+/// `FORCED=NO`) for the attribute names whose bool parsing is strict in
+/// m3u8-rs. Quoted enumerated values carry no distinct meaning. Restricted
+/// to `#EXT-X-MEDIA:` lines at attribute boundaries (after the tag colon
+/// or a comma) so URI lines and unrelated attributes are never rewritten.
 /// Validate RFC 8216 playlist-kind separation, singleton tags and tag ordering
 /// before broadcast-hls folds the raw tag stream into typed structures.
 fn validate_rfc8216_playlist_structure(

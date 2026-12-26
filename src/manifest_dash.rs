@@ -6995,7 +6995,7 @@ mod tests {
             matches!(
                 &result,
                 Err(SegmentIndexError::Unsupported(message))
-                    if message.contains("retained memory limit")
+                    if message.contains("retained addressing limit")
             ),
             "expected the post-expansion retained-memory limit, got {result:?}"
         );

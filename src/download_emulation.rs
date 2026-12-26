@@ -758,6 +758,32 @@ mod tests {
             assert_eq!(response.status(), expected);
         }
 
+        let error = cloned_client
+            .send(
+                cloned_client.request(&target, false),
+                &target,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("the fourth consecutive rejection must not start another handshake");
+        assert!(
+            error.to_string().contains("budget"),
+            "expected the bounded retry budget to refuse another handshake: {error}"
+        );
+        assert!(
+            !resolution_hits
+                .lock()
+                .expect("resolver call tracker")
+                .is_empty(),
+            "the emulated client must resolve the configured test proxy"
+        );
+        assert_eq!(
+            server.await.expect("emulated rejection proxy task"),
+            6,
+            "the retry budget should stop the seventh handshake before it reaches the proxy"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn streamed_emulated_body_outlives_the_header_timeout() {
         use futures_util::StreamExt as _;

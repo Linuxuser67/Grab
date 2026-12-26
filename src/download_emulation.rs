@@ -446,8 +446,12 @@ impl EmulatedClient {
 
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let response =
-            match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await {
+        let send_result = tokio::time::timeout(
+            timeout,
+            request.read_timeout(timeout).send(),
+        )
+        .await;
+        let response = match send_result {
             Ok(Ok(response)) => response,
             Err(_) => {
                 let _ = self.rejected.fetch_update(

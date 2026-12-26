@@ -31,9 +31,14 @@ pub(crate) async fn write_staged_file_atomic(
     remove_regular_file_if_present(&temporary).await?;
 
     let result = async {
-        let mut file = tokio::fs::OpenOptions::new()
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let mut options = tokio::fs::OpenOptions::new();
+        options
             .write(true)
             .create_new(true)
+            .mode(0o600);
+        let mut file = options
             .open(&temporary)
             .await
             .map_err(|error| format!("Could not create staged file {target_name}: {error}"))?;

@@ -6240,7 +6240,14 @@ mod live_subtitle_tests {
 
         let plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
-            b"#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:200\\n#EXT-X-KEY:METHOD=AES-128,URI=\\"key.bin\\",IV=0x00000000000000000000000000000001\\n#EXTINF:4,\\n200.ts\\n",
+            br#"#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:200
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4,
+200.ts
+"#,
         )
         .expect("plan one encrypted live segment");
         let mut accumulator = HlsLiveAccumulator::new();
@@ -6261,5 +6268,4 @@ mod live_subtitle_tests {
             "live HLS decryption must reject a symlinked staged AES-128 key"
         );
     }
-
 }

@@ -678,24 +678,29 @@ mod tests {
         let address = listener.local_addr().expect("emulated rejection address");
         let server = tokio::spawn(async move {
             for index in 0..6 {
-                let (mut socket, _) = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    listener.accept(),
-                )
-                .await
-                .expect("emulated request arrives")
-                .expect("accept emulated request");
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .expect("emulated request arrives")
+                        .expect("accept emulated request");
                 let mut request = Vec::new();
                 loop {
                     let mut chunk = [0_u8; 1024];
-                    let count = socket.read(&mut chunk).await.expect("read emulated request");
+                    let count = socket
+                        .read(&mut chunk)
+                        .await
+                        .expect("read emulated request");
                     assert_ne!(count, 0, "request ended before HTTP headers");
                     request.extend_from_slice(&chunk[..count]);
                     if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
                         break;
                     }
                 }
-                let status = if index == 2 { "200 OK" } else { "403 Forbidden" };
+                let status = if index == 2 {
+                    "200 OK"
+                } else {
+                    "403 Forbidden"
+                };
                 let response = format!(
                     "HTTP/1.1 {status}\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n"
                 );

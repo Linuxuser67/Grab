@@ -1334,6 +1334,10 @@ async fn lookup_with_client_policy(
     let manifest_hint = effective_manifest_hint(&requested_url, manifest_hint);
     let manifest_kind_hint = manifest_kind_for_transport(&requested_url, transport_policy);
     let original_request_url = requested_url.clone();
+    let lookup_deadline = match fetch_mode {
+        ManifestFetchMode::Preview => Some(Instant::now() + MANIFEST_LOOKUP_BUDGET),
+        ManifestFetchMode::Download => None,
+    };
     let (final_url, body, server_now) = match fetch_mode {
         ManifestFetchMode::Preview => {
             fetch_bounded_preview_manifest_with_policy(
@@ -1389,6 +1393,7 @@ async fn lookup_with_client_policy(
                         origin_context,
                         transport_policy,
                         &plan,
+                        lookup_deadline,
                     )
                     .await;
                     NativeManifest::HlsMedia(Box::new(plan))
@@ -1563,13 +1568,15 @@ async fn probe_first_hls_segment(
     origin_context: Option<&ManifestOriginContext>,
     transport_policy: ManifestTransportPolicy,
     plan: &crate::manifest::HlsPlan,
+    lookup_deadline: Option<Instant>,
 ) -> Option<crate::manifest::MediaProbeInfo> {
     const PROBE_BUDGET: Duration = Duration::from_secs(10);
 
     // Resolve the tool once, before any fetch: without it the probe cannot
     // run, so there is no point spending a retry's bytes.
     let ffprobe = crate::video_tools::ffmpeg_binary()?.with_file_name("ffprobe");
-    let deadline = Instant::now().checked_add(PROBE_BUDGET)?;
+    let probe_deadline = Instant::now().checked_add(PROBE_BUDGET)?;
+    let deadline = lookup_deadline.map_or(probe_deadline, |lookup| lookup.min(probe_deadline));
     let segment = plan.local_playlist().segments.first()?;
     let segment_keys = crate::manifest::resolved_hls_segment_keys(plan.local_playlist()).ok()?;
     let duration = segment.duration.get();

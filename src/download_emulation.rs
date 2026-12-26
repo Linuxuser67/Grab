@@ -516,9 +516,10 @@ impl EmulatedClient {
                 }
                 Ok(Err(error)) => {
                     reservation.complete(true);
+                    let safe_error = error.without_url();
                     return Err(EmulatedSendError::Failed {
-                        message: error.to_string(),
-                        source: Some(Box::new(error)),
+                        message: safe_error.to_string(),
+                        source: Some(Box::new(safe_error)),
                     });
                 }
                 Ok(Ok(response)) => response,

@@ -39,7 +39,7 @@ pub(crate) enum EngineMsg {
         total: Option<u64>,
         /// Completed/planned resources for a finite manifest presentation.
         /// Accompanied by a total, it marks that total as an estimate (exact
-        /// totals never carry a pair); counts still feed the block map.
+        /// totals never carry a pair); counts own the bar and block map.
         resources: Option<(u64, u64)>,
         /// Torrent upload counters (HTTP sends zeros).
         uploaded: u64,

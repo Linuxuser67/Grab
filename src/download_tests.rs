@@ -8456,6 +8456,96 @@ fn manifest_live_progress_without_counts_stays_indeterminate() {
 }
 
 #[test]
+fn manifest_counts_own_the_bar_over_the_estimated_total() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-counts-with-estimate");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_223_900 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Progress {
+        downloaded: 50,
+        total: Some(100),
+        resources: Some((0, 0)),
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send estimated progress");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while (item.progress() - 0.5).abs() > 1e-9 && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        (item.progress() - 0.5).abs() < 1e-9,
+        "the estimate moves the bar before any resource count arrives, got {}",
+        item.progress()
+    );
+
+    tx.send(EngineMsg::Progress {
+        downloaded: 60,
+        total: None,
+        resources: Some((2, 10)),
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send counted progress");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.manifest_counts() != Some((2, 10)) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        (item.progress() - 0.2).abs() < 1e-9,
+        "counts must own the bar so it agrees with the block map, got {}",
+        item.progress()
+    );
+    assert!(
+        item.detail().contains("20%") && item.detail().contains("~100 bytes"),
+        "the percentage must match the counts while the estimate stays marked, got: {}",
+        item.detail()
+    );
+    let blocks = manager.piece_bitmap(id);
+    assert_eq!(blocks.len(), 10);
+    assert_eq!(blocks.iter().filter(|done| **done).count(), 2);
+
+    // A bytes-only tick keeps both the bar and map on the count fraction.
+    tx.send(EngineMsg::Progress {
+        downloaded: 70,
+        total: None,
+        resources: None,
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send bytes-only progress");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("70 bytes") && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        (item.progress() - 0.2).abs() < 1e-9,
+        "bytes-only ticks must not move the bar off the counts, got {}",
+        item.progress()
+    );
+    assert_eq!(manager.piece_bitmap(id), blocks);
+    drop(tx);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
 fn manifest_estimated_total_is_retained_and_clamped() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("manifest-estimated-total");

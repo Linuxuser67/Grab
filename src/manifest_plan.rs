@@ -21,7 +21,8 @@ use crate::media_types::{
 #[derive(Debug)]
 pub(crate) struct HlsMasterDownloadPlan {
     pub(crate) video_url: Url,
-    /// `BANDWIDTH` of the selected variant, kept for size estimation.
+    /// Declared average (else peak) bandwidth of the selected variant, kept
+    /// for size estimation.
     pub(crate) video_bandwidth: u64,
     pub(crate) audio_url: Option<Url>,
     pub(crate) subtitle_url: Option<Url>,
@@ -897,7 +898,7 @@ pub(crate) fn download_plan(
             Ok(ManifestDownloadPlan::HlsMaster(Box::new(
                 HlsMasterDownloadPlan {
                     video_url: variant.url.clone(),
-                    video_bandwidth: variant.bandwidth,
+                    video_bandwidth: variant.average_bandwidth.unwrap_or(variant.bandwidth),
                     audio_url: selected_audio.and_then(|rendition| rendition.url.clone()),
                     subtitle_url: selected_subtitle.map(|rendition| rendition.url.clone()),
                     subtitle_language: selected_subtitle
@@ -2185,6 +2186,20 @@ video/480.m3u8
         assert_eq!(
             plan.video_url.as_str(),
             "https://cdn.example.test/video/1080.m3u8"
+        );
+    }
+
+    #[test]
+    fn hls_download_plan_estimates_from_average_bandwidth() {
+        let body = br##"#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1630685,AVERAGE-BANDWIDTH=792011,RESOLUTION=1280x720,CODECS="avc1.64001F,mp4a.40.2"
+video/720.m3u8
+"##;
+        let source = selected_hls_source(body, 0, None, None);
+        let plan = hls_master_plan(body, &source).expect("selected HLS variant keeps its estimate");
+        assert_eq!(
+            plan.video_bandwidth, 792011,
+            "a size estimate must use the declared average, not the peak bandwidth"
         );
     }
 

@@ -1656,4 +1656,53 @@ caption.vtt
             1
         );
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn appending_live_subtitles_refuses_a_symlinked_sidecar() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        let outside = tempfile::tempdir().expect("create external directory");
+        let target = outside.path().join("user-data.vtt");
+        tokio::fs::write(&target, b"user-owned bytes")
+            .await
+            .expect("write external target");
+        stage_cue_segment(directory.path(), "10.vtt", "caption").await;
+        let mut sidecar = LiveSubtitleSidecar::restore(directory.path())
+            .await
+            .expect("restore an empty sidecar");
+        std::os::unix::fs::symlink(&target, directory.path().join("live.vtt"))
+            .expect("create sidecar symlink");
+        let playlist = cue_playlist(
+            "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:10\\n#EXTINF:2,\\n10.vtt\\n",
+        );
+
+        let result = sidecar.append_new_segments(&playlist).await;
+        assert!(result.is_err(), "a symlinked sidecar must not be appended");
+        assert_eq!(
+            tokio::fs::read(&target).await.expect("read external target"),
+            b"user-owned bytes",
+            "live subtitle capture must not append to a file outside its staging directory"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn truncating_live_subtitles_refuses_a_symlinked_sidecar() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        let outside = tempfile::tempdir().expect("create external directory");
+        let target = outside.path().join("user-data.vtt");
+        tokio::fs::write(&target, b"user-owned bytes")
+            .await
+            .expect("write external target");
+        std::os::unix::fs::symlink(&target, directory.path().join("live.vtt"))
+            .expect("create sidecar symlink");
+
+        let result = super::truncate_live_subtitle_sidecar(directory.path(), 1).await;
+        assert!(result.is_err(), "a symlinked sidecar must not be truncated");
+        assert_eq!(
+            tokio::fs::read(&target).await.expect("read external target"),
+            b"user-owned bytes",
+            "live subtitle recovery must not truncate a file outside its staging directory"
+        );
+    }
+
 }

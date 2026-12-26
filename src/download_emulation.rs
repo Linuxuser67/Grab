@@ -2002,8 +2002,7 @@ mod transport_error_redaction_tests {
             "http://{address}/segment.ts?token=synthetic-secret"
         ))
         .expect("signed fixture URL");
-        let client = EmulatedClient::new(None, None, None)
-            .expect("build browser-emulated client");
+        let client = EmulatedClient::new(None, None, None).expect("build browser-emulated client");
         let error = client
             .send(
                 client.request_with_origin(&url, SourceHeaders::default()),

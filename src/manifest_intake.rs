@@ -72,7 +72,7 @@ struct ManifestPreviewCacheKey {
     handoff_cookie_hash: Option<[u8; 32]>,
     handoff_user_agent_hash: Option<[u8; 32]>,
     referer_hash: Option<[u8; 32]>,
-    proxy: Option<String>,
+    proxy_hash: Option<[u8; 32]>,
 }
 
 /// Cookie source a manifest preview used. A cached preview may only be reused
@@ -152,7 +152,7 @@ fn manifest_preview_cache_key_with_hint(
         handoff_cookie_hash,
         handoff_user_agent_hash,
         referer_hash,
-        proxy: proxy.map(|resolved| resolved.cli_url.clone()),
+        proxy_hash: proxy.map(|resolved| Sha256::digest(resolved.cli_url.as_bytes()).into()),
     })
 }
 
@@ -6645,7 +6645,7 @@ segment.ts
             handoff_cookie_hash: None,
             handoff_user_agent_hash: None,
             referer_hash: None,
-            proxy: None,
+            proxy_hash: None,
         };
         manifest_preview_cache_insert(key.clone(), &lookup);
         let cached = manifest_preview_cache_get(&key).expect("cache hit");
@@ -6700,7 +6700,7 @@ segment.ts
             handoff_cookie_hash: None,
             handoff_user_agent_hash: None,
             referer_hash: None,
-            proxy: None,
+            proxy_hash: None,
         };
         MANIFEST_PREVIEW_CACHE.lock().expect("cache lock").insert(
             key.clone(),
@@ -7513,6 +7513,50 @@ mod hls_preview_probe_deadline_tests {
         assert!(
             elapsed < Duration::from_millis(10_500),
             "manifest fetch and media probe must share the 10-second preview budget; elapsed {elapsed:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod manifest_preview_proxy_secret_tests {
+    use super::*;
+
+    #[test]
+    fn preview_cache_key_hashes_proxy_credentials_without_losing_identity() {
+        let first_proxy = crate::net_types::ResolvedProxy {
+            proxies: Vec::new(),
+            cli_url: "http://preview-user:synthetic-proxy-secret@proxy.example.test:8080"
+                .to_string(),
+            no_proxy_env: String::new(),
+        };
+        let second_proxy = crate::net_types::ResolvedProxy {
+            proxies: Vec::new(),
+            cli_url: "http://preview-user:other-proxy-secret@proxy.example.test:8080".to_string(),
+            no_proxy_env: String::new(),
+        };
+        let first = manifest_preview_cache_key(
+            "https://preview-cache.example.test/master.m3u8",
+            Some(&first_proxy),
+            None,
+            None,
+        )
+        .expect("build first proxy cache key");
+        let second = manifest_preview_cache_key(
+            "https://preview-cache.example.test/master.m3u8",
+            Some(&second_proxy),
+            None,
+            None,
+        )
+        .expect("build second proxy cache key");
+
+        let debug = format!("{first:?}");
+        assert!(
+            !debug.contains("synthetic-proxy-secret"),
+            "preview cache key debug output must not retain proxy credentials: {debug}"
+        );
+        assert_ne!(
+            first, second,
+            "distinct proxy credentials must keep preview cache entries isolated"
         );
     }
 }

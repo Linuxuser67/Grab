@@ -813,6 +813,7 @@ async fn hls_inspection_rejects_dns_answers_that_rebind_to_loopback() {
 
 #[tokio::test]
 async fn accepts_loopback_host_without_origin() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     // Unauthenticated: waits for the user's confirmation.
@@ -1806,6 +1807,7 @@ async fn cookieless_handoff_blocks_same_host_fallback_until_new_jar() {
 
 #[tokio::test]
 async fn pending_confirmation_cap_rejects_a_dialog_flood() {
+    let _guard = exclusive().await;
     let mut srv = start_with_cap(4, test_pairing(), Duration::from_secs(5), 1).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let task = tokio::spawn({
@@ -2680,6 +2682,7 @@ async fn authenticated_handoff_replay_requires_confirmation() {
 
 #[tokio::test]
 async fn authenticated_nonce_stays_reserved_after_queue_full_requires_confirmation_on_replay() {
+    let _guard = exclusive().await;
     let mut srv = start(1).await;
     let host = format!("127.0.0.1:{}", srv.port);
 
@@ -2950,6 +2953,7 @@ async fn confirm_failed_returns_conflict_and_drops_cookies() {
 
 #[tokio::test]
 async fn unauthenticated_handoff_waits_for_confirmation() {
+    let _guard = exclusive().await;
     // No token, no ?confirm=1: must still wait for the user's answer.
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
@@ -2975,6 +2979,7 @@ async fn unauthenticated_handoff_waits_for_confirmation() {
 
 #[tokio::test]
 async fn unauthenticated_handoff_decline_returns_conflict() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let task = tokio::spawn(async move {

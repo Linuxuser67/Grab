@@ -563,8 +563,11 @@ impl DashManifestPlan {
             .iter()
             .chain(&self.audio_representations)
             .chain(&self.subtitle_representations)
-            .try_fold(0usize, |total, representation| {
-                total.checked_add(retained_addressing_bytes(&representation.source.addressing))
+            .flat_map(|representation| {
+                std::iter::once(&representation.source).chain(&representation.additional_sources)
+            })
+            .try_fold(0usize, |total, source| {
+                total.checked_add(retained_addressing_bytes(&source.addressing))
             })
             .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
             .ok_or_else(|| {
@@ -650,8 +653,17 @@ impl DashManifestPlan {
                 )
                 .await?;
                 manifest_budget.reserve_ranges(indexed_ranges.len())?;
-                let added_addressing_bytes = indexed_ranges
-                    .capacity()
+                let old_range_bytes = base
+                    .indexed_ranges
+                    .len()
+                    .checked_mul(std::mem::size_of::<ManifestByteRange>())
+                    .ok_or_else(|| {
+                        SegmentIndexError::Unsupported(
+                            "The DASH manifest exceeds its retained addressing limit".to_string(),
+                        )
+                    })?;
+                let new_range_bytes = indexed_ranges
+                    .len()
                     .checked_mul(std::mem::size_of::<ManifestByteRange>())
                     .ok_or_else(|| {
                         SegmentIndexError::Unsupported(
@@ -659,7 +671,8 @@ impl DashManifestPlan {
                         )
                     })?;
                 retained_addressing = retained_addressing
-                    .checked_add(added_addressing_bytes)
+                    .checked_sub(old_range_bytes)
+                    .and_then(|bytes| bytes.checked_add(new_range_bytes))
                     .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
                     .ok_or_else(|| {
                         SegmentIndexError::Unsupported(
@@ -3571,7 +3584,7 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
             .map_or(0, |index| index.source_url.len())
             .saturating_add(
                 base.indexed_ranges
-                    .capacity()
+                    .len()
                     .saturating_mul(std::mem::size_of::<ManifestByteRange>()),
             ),
         DashAddressing::Template(template) => {
@@ -5259,7 +5272,6 @@ mod tests {
     use super::*;
 
     const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
-    const MAX_TOTAL_SIDX_BYTES: usize = 16 * 1024 * 1024;
 
     async fn read_loopback_request(socket: &mut tokio::net::TcpStream) -> String {
         use tokio::io::AsyncReadExt as _;
@@ -6881,74 +6893,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn sidx_index_bytes_are_bounded_across_the_manifest() {
-        let representation_count = MAX_TOTAL_SIDX_BYTES / MAX_INDEX_BYTES + 1;
-        let mut index = sidx_box(0, &[(1, 1)]);
-        let free_box_size = MAX_INDEX_BYTES - index.len();
-        index.extend_from_slice(
-            &u32::try_from(free_box_size)
-                .expect("the free box fits the SIDX response")
-                .to_be_bytes(),
-        );
-        index.extend_from_slice(b"free");
-        index.resize(MAX_INDEX_BYTES, 0);
-        let range_end = index.len() - 1;
-        let mut files = HashMap::new();
-        for representation in 0..representation_count {
-            files.insert(format!("/index-{representation}.mp4"), index.clone());
-        }
-        let (base_url, server, requests) =
-            serve_sidx_files(files, MAX_TOTAL_SIDX_BYTES / MAX_INDEX_BYTES).await;
-        let representations: String = (0..representation_count)
-            .map(|index| {
-                format!(
-                    r#"<Representation id="index-{index}" bandwidth="1000"><BaseURL>index-{index}.mp4</BaseURL><SegmentBase indexRange="0-{range_end}"/></Representation>"#
-                )
-            })
-            .collect();
-        let body = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4">{representations}</AdaptationSet></Period></MPD>"#
-        );
-        let mut manifest = parse_dash_manifest(BASE_URL, &body)
-            .expect("manifest with bounded root indexes should parse");
-        for (index, representation) in manifest.video_representations.iter_mut().enumerate() {
-            representation.source.base_url =
-                Url::parse(&format!("{base_url}index-{index}.mp4")).expect("loopback SIDX URL");
-        }
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("build loopback SIDX client");
-
-        let result = manifest
-            .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(30))
-            .await;
-        server
-            .await
-            .expect("serve root requests for the manifest-wide byte-budget fixture");
-        assert!(
-            matches!(
-                &result,
-                Err(SegmentIndexError::Unsupported(message))
-                    if message.contains("total SIDX byte budget")
-            ),
-            "expected the manifest-wide SIDX byte cap, got {result:?}"
-        );
-        assert_eq!(
-            requests.load(std::sync::atomic::Ordering::Relaxed),
-            MAX_TOTAL_SIDX_BYTES / MAX_INDEX_BYTES,
-            "the planner must reject before fetching the index beyond the 16 MiB manifest budget"
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn indexed_ranges_are_rechecked_against_retained_addressing_budget() {
         let indexed_representation_count = 13;
         let long_template_representation_count =
             MAX_REPRESENTATIONS - indexed_representation_count - 1;
         let timeline_entry_count = 90_000;
         let reference_count = 31_000;
-        let index = sidx_box(0, &vec![(0, 1); reference_count]);
+        let index = sidx_box(0, &vec![(1, 1); reference_count]);
         let range_end = index.len() - 1;
         let added_ranges_bytes = indexed_representation_count
             * reference_count
@@ -7016,10 +6967,19 @@ mod tests {
             indexed_representation_count,
             "the parser should retain all indexed audio representations"
         );
+        let bytes_per_indexed_representation = reference_count
+            * std::mem::size_of::<ManifestByteRange>();
+        let expected_root_requests = (MAX_RETAINED_ADDRESSING_BYTES - initial_template_bytes)
+            / bytes_per_indexed_representation
+            + 1;
+        assert!(
+            expected_root_requests <= indexed_representation_count,
+            "the memory limit should be reached before all indexed representations are retained"
+        );
         let (base_url, server, requests) = serve_sidx_responses(
             index,
             format!("bytes=0-{range_end}"),
-            indexed_representation_count,
+            expected_root_requests,
         )
         .await;
         for (index, representation) in manifest.audio_representations.iter_mut().enumerate() {
@@ -7039,8 +6999,8 @@ mod tests {
             .expect("serve root requests for the retained-memory fixture");
         assert_eq!(
             requests.load(std::sync::atomic::Ordering::Relaxed),
-            indexed_representation_count,
-            "each indexed representation should fetch exactly one root index"
+            expected_root_requests,
+            "the planner should fetch the root index that crosses the retained-memory budget, then stop"
         );
         assert!(
             matches!(

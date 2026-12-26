@@ -459,21 +459,20 @@ impl EmulatedClient {
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
         let response =
-            match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await
-            {
-            Err(_) => {
-                self.record_emulated_failure();
-                return Err(EmulatedSendError::TimedOut);
-            }
-            Ok(Err(error)) => {
-                self.record_emulated_failure();
-                return Err(EmulatedSendError::Failed {
-                    message: error.to_string(),
-                    source: Some(Box::new(error)),
-                });
-            }
-            Ok(Ok(response)) => response,
-        };
+            match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await {
+                Err(_) => {
+                    self.record_emulated_failure();
+                    return Err(EmulatedSendError::TimedOut);
+                }
+                Ok(Err(error)) => {
+                    self.record_emulated_failure();
+                    return Err(EmulatedSendError::Failed {
+                        message: error.to_string(),
+                        source: Some(Box::new(error)),
+                    });
+                }
+                Ok(Ok(response)) => response,
+            };
         if matches!(
             response.status(),
             reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS

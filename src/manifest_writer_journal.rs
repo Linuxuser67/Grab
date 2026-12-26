@@ -290,9 +290,11 @@ pub(super) async fn write_resource_journal(
         .ok_or_else(|| "The manifest resource journal filename is invalid".to_string())?;
     let temporary = directory.join(format!("{journal_name}.tmp"));
     remove_regular_file_if_present(&temporary).await?;
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
         .open(&temporary)
         .await
         .map_err(|error| format!("Could not create {}: {error}", temporary.display()))?;

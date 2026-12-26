@@ -7492,16 +7492,17 @@ mod hls_preview_probe_deadline_tests {
             .build()
             .expect("build local HLS client");
         let started = Instant::now();
-        let lookup = lookup_with_http_fixture_client(
-            &client,
-            &format!("http://{address}/media.m3u8"),
-        )
-        .await
-        .expect("preview lookup should fall back cleanly after its deadline");
+        let lookup =
+            lookup_with_http_fixture_client(&client, &format!("http://{address}/media.m3u8"))
+                .await
+                .expect("preview lookup should fall back cleanly after its deadline");
         let elapsed = started.elapsed();
         server.abort();
 
-        assert!(lookup.is_some(), "the media playlist remains a valid lookup");
+        assert!(
+            lookup.is_some(),
+            "the media playlist remains a valid lookup"
+        );
         assert!(
             elapsed < Duration::from_millis(10_500),
             "manifest fetch and media probe must share the 10-second preview budget; elapsed {elapsed:?}"

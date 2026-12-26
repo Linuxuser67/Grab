@@ -3747,8 +3747,7 @@ segment.ts
             extra_url_bytes >= segment_url_bytes,
             "the extra resource must be at least as large as each segment URL"
         );
-        let segment_count =
-            (MAX_HLS_RETAINED_URL_BYTES - extra_url_bytes) / segment_url_bytes + 1;
+        let segment_count = (MAX_HLS_RETAINED_URL_BYTES - extra_url_bytes) / segment_url_bytes + 1;
         assert!(segment_count < crate::manifest_types::MAX_MANIFEST_SEGMENTS);
         let retained_segment_bytes = segment_count * segment_url_bytes;
         assert!(retained_segment_bytes <= MAX_HLS_RETAINED_URL_BYTES);
@@ -3807,9 +3806,7 @@ segment.ts
     fn ll_hls_rejects_too_many_rendition_reports() {
         let reports: String = (0..257)
             .map(|index| {
-                format!(
-                    "#EXT-X-RENDITION-REPORT:URI=\"audio/track-{index}.m3u8\",LAST-MSN=10\n"
-                )
+                format!("#EXT-X-RENDITION-REPORT:URI=\"audio/track-{index}.m3u8\",LAST-MSN=10\n")
             })
             .collect();
         let body = format!(

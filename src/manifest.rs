@@ -3931,6 +3931,7 @@ pub(crate) fn parse_hls_master_playlist(
     let (expanded_body, inherited_variables) =
         hls_variables::expand_master_playlist_with_variables(manifest_url, body)?;
     let expanded = expanded_body.as_deref().unwrap_or(body);
+    validate_hls_start_offset(expanded)?;
     validate_rfc8216_playlist_structure(expanded, HlsPlaylistKind::Master)?;
     // Some CDNs quote enumerated YES/NO values (FORCED="NO"); m3u8-rs'
     // strict bool parser rejects the whole EXT-X-MEDIA line then, and

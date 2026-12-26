@@ -11842,4 +11842,5 @@ segment.ts
             !message.contains("secret") && !message.contains("token="),
             "parser diagnostics must not echo signed playlist lines: {message}"
         );
-    }}
+    }
+}

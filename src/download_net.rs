@@ -2048,6 +2048,15 @@ impl GuardedClient {
         source_page: Option<&str>,
         fallback: Option<&GuardedClient>,
     ) -> Result<reqwest::Response, GuardedRequestError> {
+        if self.default_source_headers && fallback.is_none() {
+            // reqwest re-applies default headers on every execute. Without the
+            // header-free fallback, a cross-origin redirect can leak the
+            // original source Referer even after the request header is removed.
+            return Err(GuardedRequestError::Policy(
+                "the source-header client cannot be used without its header-free fallback"
+                    .to_string(),
+            ));
+        }
         execute_following_redirects(
             &self.client,
             fallback.map(|client| &client.client),

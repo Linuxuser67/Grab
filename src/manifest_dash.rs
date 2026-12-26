@@ -5905,6 +5905,36 @@ mod tests {
     }
 
     #[test]
+    fn wvtt_sample_timing_rejects_multiple_static_periods() {
+        let body = TEMPLATE_MPD.replace(
+            "</Period>",
+            r#"
+    <AdaptationSet contentType="text" mimeType="application/mp4" lang="en">
+      <SegmentTemplate timescale="1" duration="5" initialization="sub-init.mp4" media="sub-$Number$.m4s"/>
+      <Representation id="sub-en" bandwidth="1000" codecs="wvtt"/>
+    </AdaptationSet>
+</Period>"#,
+        );
+        let mut manifest =
+            parse_dash_manifest(BASE_URL, &body).expect("MPD with fragmented MP4 subtitles parses");
+        let representation = manifest
+            .subtitle_representations
+            .first_mut()
+            .expect("fixture contains one subtitle representation");
+        let key = representation.key.clone();
+        representation
+            .additional_sources
+            .push(representation.source.clone());
+
+        let plan = plan_dash_representation(&manifest, &key)
+            .expect("a representation with two static Period sources remains plannable");
+        assert!(
+            !plan.has_zero_origin_fragmented_subtitle_timeline(),
+            "multi-Period subtitle timestamps must not use the single-Period shortcut"
+        );
+    }
+
+    #[test]
     fn wvtt_sample_timing_rejects_nonzero_period_start_and_presentation_offset() {
         let body = TEMPLATE_MPD.replace(
             "</Period>",

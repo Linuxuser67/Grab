@@ -7398,7 +7398,7 @@ mod hls_preview_probe_deadline_tests {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
-            if std::env::var("GRAB_REQUIRE_FFMPEG_MANIFEST").as_deref() == Ok("1") {
+            if std::env::var("GRAB_REQUIRE_FFMPEG_MANIFEST").is_ok_and(|value| value == "1") {
                 panic!("CI requires FFmpeg for HLS preview probe tests");
             }
             eprintln!("skipping HLS preview deadline test without an FFmpeg toolchain");
@@ -7444,7 +7444,7 @@ mod hls_preview_probe_deadline_tests {
             .expect("bind delayed HLS preview fixture");
         let address = listener.local_addr().expect("fixture address");
         let playlist =
-            "#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:2.000,\\nsegment.ts\\n#EXT-X-ENDLIST\\n";
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\nsegment.ts\n#EXT-X-ENDLIST\n";
         let server_segment = segment.clone();
         let server = tokio::spawn(async move {
             for request_index in 0..2 {
@@ -7455,7 +7455,7 @@ mod hls_preview_probe_deadline_tests {
                     let read = socket.read(&mut chunk).await.expect("read HLS request");
                     assert_ne!(read, 0, "request ended before HTTP headers");
                     request.extend_from_slice(&chunk[..read]);
-                    if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
                         break;
                     }
                 }
@@ -7464,7 +7464,7 @@ mod hls_preview_probe_deadline_tests {
                     // Spend part of the preview budget fetching the playlist.
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     let response = format!(
-                        "HTTP/1.1 200 OK\\r\\nContent-Type: application/vnd.apple.mpegurl\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         playlist.len(),
                         playlist
                     );
@@ -7478,7 +7478,7 @@ mod hls_preview_probe_deadline_tests {
                     tokio::time::sleep(Duration::from_millis(7_800)).await;
                     let end = server_segment.len() - 1;
                     let header = format!(
-                        "HTTP/1.1 206 Partial Content\\r\\nContent-Type: video/mp2t\\r\\nContent-Range: bytes 0-{end}/{total}\\r\\nContent-Length: {total}\\r\\nConnection: close\\r\\n\\r\\n",
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp2t\r\nContent-Range: bytes 0-{end}/{total}\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n",
                         total = server_segment.len()
                     );
                     let _ = socket.write_all(header.as_bytes()).await;

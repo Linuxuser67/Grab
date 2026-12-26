@@ -6649,7 +6649,7 @@ regular.ts
         let body = b"#EXTM3U\n#EXT-X-START:TIME-OFFSET=1e999\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvariant.m3u8\n";
         let result = parse_hls_master_playlist(BASE_URL, body);
         assert!(
-            matches!(result, Err(ManifestError::InvalidDuration)),
+            matches!(&result, Err(ManifestError::InvalidDuration)),
             "a non-finite master TIME-OFFSET must be rejected before broadcast-hls parsing: {result:?}"
         );
     }

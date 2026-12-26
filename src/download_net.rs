@@ -888,6 +888,123 @@ mod browser_referer_tests {
     }
 
     #[tokio::test]
+    async fn source_header_redirect_without_fallback_is_refused_before_request() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        let first_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind first redirect listener");
+        let first_addr = first_listener.local_addr().expect("first listener address");
+        let second_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind second redirect listener");
+        let second_addr = second_listener
+            .local_addr()
+            .expect("second listener address");
+        let first_url = format!("http://{first_addr}/master.m3u8");
+        let source_page = format!("http://{first_addr}/watch");
+        let location = format!("http://{second_addr}/segment.ts");
+        let redirect_response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let final_response = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+        let first = tokio::spawn(async move {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                first_listener.accept(),
+            )
+            .await
+            {
+                Ok(Ok((mut socket, _))) => {
+                    socket
+                        .write_all(redirect_response.as_bytes())
+                        .await
+                        .expect("write redirect response");
+                    true
+                }
+                _ => false,
+            }
+        });
+        let second = tokio::spawn(async move {
+            let Ok(Ok((socket, _))) = tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                second_listener.accept(),
+            )
+            .await
+            else {
+                return false;
+            };
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                let count = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    socket.read_line(&mut line),
+                )
+                .await
+                .expect("redirected request read timed out")
+                .expect("read redirected request");
+                assert_ne!(count, 0, "redirected request ended before headers");
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(final_response)
+                .await
+                .expect("write final response");
+            request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("referer:"))
+        });
+
+        let referer_context = RefererContext {
+            source: &source_page,
+            target: &first_url,
+        };
+        let (primary, fallback) = guarded_manifest_clients_with_shared_dns_policy(
+            None,
+            None,
+            None,
+            Some(referer_context),
+            &first_url,
+            &public_dns_policy(),
+        )
+        .expect("build guarded manifest clients");
+        assert!(
+            fallback.is_some(),
+            "a source-header client has a paired header-free fallback available"
+        );
+        let request = primary
+            .get(&first_url)
+            .build()
+            .expect("build initial manifest request");
+
+        let result = primary
+            .execute_with_source_origin_and_fallback(request, Some(&source_page), None)
+            .await;
+        let first_request_seen = first.await.expect("first listener task");
+        let redirected_request_had_referer = second.await.expect("second listener task");
+
+        assert!(
+            matches!(result, Err(super::GuardedRequestError::Policy(_))),
+            "a source-header primary must refuse redirects when its fallback is omitted"
+        );
+        assert!(
+            !first_request_seen,
+            "the request must be refused before the source-header client sends anything"
+        );
+        assert!(
+            !redirected_request_had_referer,
+            "the request must not reach a redirected origin with the stale default Referer"
+        );
+    }
+
+    #[tokio::test]
     async fn guarded_manifest_redirect_uses_header_free_client_and_recomputes_origin() {
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
@@ -1931,6 +2048,15 @@ impl GuardedClient {
         source_page: Option<&str>,
         fallback: Option<&GuardedClient>,
     ) -> Result<reqwest::Response, GuardedRequestError> {
+        if self.default_source_headers && fallback.is_none() {
+            // reqwest re-applies default headers on every execute. Without the
+            // header-free fallback, a cross-origin redirect can leak the
+            // original source Referer even after the request header is removed.
+            return Err(GuardedRequestError::Policy(
+                "the source-header client cannot be used without its header-free fallback"
+                    .to_string(),
+            ));
+        }
         execute_following_redirects(
             &self.client,
             fallback.map(|client| &client.client),

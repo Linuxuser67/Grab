@@ -907,7 +907,7 @@ mod bare_line_ending_tests {
     fn proxy_authorization_rejects_bare_lf_in_forwarded_headers() {
         let authorization = "Basic dGVzdC10b2tlbg==";
         let header = format!(
-            "GET http://example.invalid/ HTTP/1.1\\r\\nHost: example.invalid\\r\\nProxy-Authorization: {authorization}\\r\\nX-Note: safe\\nProxy-Authorization: injected\\r\\n\\r\\n"
+            "GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid\r\nProxy-Authorization: {authorization}\r\nX-Note: safe\nProxy-Authorization: injected\r\n\r\n"
         );
         assert!(
             !proxy_authorization_matches(header.as_bytes(), &authorization),
@@ -919,7 +919,7 @@ mod bare_line_ending_tests {
     fn proxy_authorization_rejects_bare_cr_in_forwarded_headers() {
         let authorization = "Basic dGVzdC10b2tlbg==";
         let header = format!(
-            "GET http://example.invalid/ HTTP/1.1\\r\\nHost: example.invalid\\r\\nProxy-Authorization: {authorization}\\r\\nX-Note: safe\\rInjected: value\\r\\n\\r\\n"
+            "GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid\r\nProxy-Authorization: {authorization}\r\nX-Note: safe\rInjected: value\r\n\r\n"
         );
         assert!(
             !proxy_authorization_matches(header.as_bytes(), &authorization),

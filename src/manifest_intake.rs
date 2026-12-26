@@ -832,7 +832,13 @@ fn warn_rejected_handoff_jar(path: &std::path::Path, reason: &str) {
 }
 
 async fn open_handoff_jar_file(path: &std::path::Path) -> std::io::Result<tokio::fs::File> {
-    tokio::fs::File::open(path).await
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options.open(path).await
 }
 
 /// Read a staged Netscape cookie jar. An absent, empty or oversized export is
@@ -863,8 +869,25 @@ async fn read_handoff_jar(path: &std::path::Path) -> Option<std::sync::Arc<reqwe
             return None;
         }
     };
+    // Validate the opened descriptor rather than trusting the earlier pathname
+    // metadata, which may describe a different inode after a same-user swap.
+    let metadata = match file.metadata().await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => {
+            warn_rejected_handoff_jar(path, "unsafe");
+            return None;
+        }
+        Err(_) => {
+            warn_rejected_handoff_jar(path, "unreadable");
+            return None;
+        }
+    };
+    if metadata.len() > maximum {
+        warn_rejected_handoff_jar(path, "too large");
+        return None;
+    }
     let mut contents = Vec::with_capacity(usize::try_from(metadata.len()).ok()?);
-    // Read one extra byte so a file that grows after the metadata check is
+    // Read one extra byte so a file that grows after descriptor metadata is
     // still rejected by the length check below.
     let mut reader = file.take(maximum.saturating_add(1));
     if reader.read_to_end(&mut contents).await.is_err() {

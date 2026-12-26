@@ -3730,6 +3730,97 @@ segment.ts
         ));
     }
 
+    fn playlist_near_retained_url_limit_with_extra_resource(
+        base_url: &str,
+        extra_uri: &str,
+        extra_tag: &str,
+    ) -> String {
+        let base = Url::parse(base_url).expect("budget fixture base URL");
+        let extra_url =
+            resolve_hls_media_resource_url(&base, extra_uri).expect("budget fixture extra URL");
+        let first_segment_uri = "segment-00000.m4s";
+        let segment_url = resolve_hls_media_resource_url(&base, first_segment_uri)
+            .expect("budget fixture segment URL");
+        let segment_url_bytes = segment_url.as_str().len();
+        let extra_url_bytes = extra_url.as_str().len();
+        assert!(
+            extra_url_bytes >= segment_url_bytes,
+            "the extra resource must be at least as large as each segment URL"
+        );
+        let segment_count =
+            (MAX_HLS_RETAINED_URL_BYTES - extra_url_bytes) / segment_url_bytes + 1;
+        assert!(segment_count < crate::manifest_types::MAX_MANIFEST_SEGMENTS);
+        let retained_segment_bytes = segment_count * segment_url_bytes;
+        assert!(retained_segment_bytes <= MAX_HLS_RETAINED_URL_BYTES);
+        assert!(
+            retained_segment_bytes + extra_url_bytes > MAX_HLS_RETAINED_URL_BYTES,
+            "the additional resource crosses the aggregate URL budget"
+        );
+
+        let mut body = String::from(
+            "#EXTM3U\n             #EXT-X-TARGETDURATION:2\n             #EXT-X-MEDIA-SEQUENCE:1\n             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n",
+        );
+        if extra_tag.starts_with("#EXT-X-MAP:") {
+            body.push_str(extra_tag);
+            body.push('\n');
+        }
+        for index in 0..segment_count {
+            body.push_str("#EXTINF:1.0,\n");
+            body.push_str(&format!("segment-{index:05}.m4s\n"));
+        }
+        if extra_tag.starts_with("#EXT-X-RENDITION-REPORT:") {
+            body.push_str(extra_tag);
+            body.push('\n');
+        }
+        body
+    }
+
+    #[test]
+    fn ll_hls_rendition_report_urls_count_towards_retained_url_budget() {
+        let base_url = format!("{BASE}?sig={}", "s".repeat(3_800));
+        let body = playlist_near_retained_url_limit_with_extra_resource(
+            &base_url,
+            "audio/rendition-report-000000000000000000.m3u8",
+            "#EXT-X-RENDITION-REPORT:URI=\"audio/rendition-report-000000000000000000.m3u8\",LAST-MSN=10",
+        );
+        assert!(
+            plan_hls_media_playlist(&base_url, body.as_bytes()).is_err(),
+            "a rendition report URL that exceeds the retained URL budget must be rejected"
+        );
+    }
+
+    #[test]
+    fn ll_hls_init_map_urls_count_towards_retained_url_budget() {
+        let base_url = format!("{BASE}?sig={}", "s".repeat(3_800));
+        let body = playlist_near_retained_url_limit_with_extra_resource(
+            &base_url,
+            "init-map-000000000000000000000000.mp4",
+            "#EXT-X-MAP:URI=\"init-map-000000000000000000000000.mp4\"",
+        );
+        assert!(
+            plan_hls_media_playlist(&base_url, body.as_bytes()).is_err(),
+            "a new initialization map URL must be charged to the retained URL budget"
+        );
+    }
+
+    #[test]
+    fn ll_hls_rejects_too_many_rendition_reports() {
+        let reports: String = (0..257)
+            .map(|index| {
+                format!(
+                    "#EXT-X-RENDITION-REPORT:URI=\"audio/track-{index}.m3u8\",LAST-MSN=10\n"
+                )
+            })
+            .collect();
+        let body = format!(
+            "#EXTM3U\n             #EXT-X-TARGETDURATION:2\n             #EXT-X-MEDIA-SEQUENCE:1\n             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n             #EXTINF:1.0,\nsegment.m4s\n             {reports}"
+        );
+        assert!(
+            plan_hls_media_playlist(BASE, body.as_bytes()).is_err(),
+            "more than 256 rendition reports must be rejected before retention"
+        );
+    }
+
     #[test]
     fn parses_rendition_reports_and_calculates_the_next_peer_reload() {
         let with_part = br#"#EXTM3U

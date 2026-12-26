@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.2~beta.5" type="development" date="2026-12-26">
+      <description>
+        <ul>
+          <li>Live HLS recordings now keep growing in the download directory even when stopped right after starting: a Finish during the initial snapshot fetch appends the recovered staged prefix to the visible destination part.</li>
+          <li>Finite manifest downloads drive the progress bar and percentage from the completed and planned resource counts, matching the chunk map; HLS variant size estimates prefer the declared AVERAGE-BANDWIDTH.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.2~beta.4" type="development" date="2026-12-25">
       <description>
         <ul>

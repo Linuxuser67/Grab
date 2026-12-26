@@ -986,4 +986,31 @@ mod tests {
             b"existing source"
         );
     }
+
+
+    #[test]
+    #[cfg(unix)]
+    fn destination_copy_refuses_a_symlinked_staged_source() {
+        let directory = tempfile::tempdir().expect("create publication directory");
+        let target = directory.path().join("external-source.part");
+        let source = directory.path().join("staged-source.part");
+        let destination = directory.path().join("published.mp4");
+        std::fs::write(&target, b"external bytes").expect("write target");
+        std::os::unix::fs::symlink(&target, &source).expect("create staged source symlink");
+
+        let gate = crate::attempt_gate::AttemptGate::new();
+        let result = prepare_destination_copy(&source, &destination, &gate);
+
+        assert!(
+            result.is_err(),
+            "the EXDEV copy must not follow a staged source symlink"
+        );
+        assert!(!destination.exists(), "the final destination remains absent");
+        assert_eq!(
+            std::fs::read(&target).expect("read target"),
+            b"external bytes",
+            "refusing the symlink must not modify its target"
+        );
+    }
+
 }

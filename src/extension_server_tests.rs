@@ -834,6 +834,7 @@ async fn accepts_loopback_host_without_origin() {
 
 #[tokio::test]
 async fn accepts_localhost_name_and_extension_origins() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("localhost:{}", srv.port);
     for origin in [

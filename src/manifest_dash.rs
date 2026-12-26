@@ -6746,8 +6746,8 @@ mod tests {
             }
             files.insert(format!("/video-{index}.mp4"), file);
         }
-        let permitted_nested_fetches = MAX_TOTAL_SIDX_FETCHES - representation_count;
-        let expected_requests = representation_count + permitted_nested_fetches * 2;
+        // Eight roots plus 504 child SIDX resources exhaust the manifest cap.
+        let expected_requests = MAX_TOTAL_SIDX_FETCHES;
         let (base_url, server, requests) = serve_sidx_files(files, expected_requests).await;
         let representations: String = (0..representation_count)
             .map(|index| {

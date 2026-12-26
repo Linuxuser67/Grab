@@ -2627,6 +2627,7 @@ async fn invalid_replay_metadata_falls_back_to_confirmation() {
 
 #[tokio::test]
 async fn authenticated_handoff_replay_requires_confirmation() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let mut nonce_bytes = [0u8; 16];

@@ -425,15 +425,28 @@ async fn truncate_live_subtitle_sidecar(
             ))),
         };
     }
-    let file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .await
-        .map_err(|error| {
-            ManifestRunError::Failed(format!(
-                "Could not repair the live subtitle cue sidecar: {error}"
-            ))
-        })?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(&path).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not repair the live subtitle cue sidecar: {error}"
+        ))
+    })?;
+    let metadata = file.metadata().await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not inspect the live subtitle cue sidecar: {error}"
+        ))
+    })?;
+    if !metadata.is_file() {
+        return Err(ManifestRunError::Failed(
+            "The live subtitle cue sidecar is not a regular file".to_string(),
+        ));
+    }
     file.set_len(length).await.map_err(|error| {
         ManifestRunError::Failed(format!(
             "Could not repair the live subtitle cue sidecar: {error}"
@@ -661,9 +674,14 @@ impl LiveSubtitleSidecar {
                 )
             })?;
         use tokio::io::AsyncWriteExt as _;
-        let mut file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
+        let mut options = tokio::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut file = options
             .open(self.directory.join(LIVE_SUBTITLE_SIDECAR_NAME))
             .await
             .map_err(|error| {
@@ -671,6 +689,16 @@ impl LiveSubtitleSidecar {
                     "Could not open the live subtitle cue sidecar: {error}"
                 ))
             })?;
+        let metadata = file.metadata().await.map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not inspect the live subtitle cue sidecar: {error}"
+            ))
+        })?;
+        if !metadata.is_file() {
+            return Err(ManifestRunError::Failed(
+                "The live subtitle cue sidecar is not a regular file".to_string(),
+            ));
+        }
         file.write_all(header.as_bytes()).await.map_err(|error| {
             ManifestRunError::Failed(format!(
                 "Could not append to the live subtitle cue sidecar: {error}"

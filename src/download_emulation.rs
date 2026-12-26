@@ -146,6 +146,8 @@ impl EmulatedSendReservation {
     }
 
     fn finish(&mut self, failed: bool) {
+        // A poisoned budget makes future reservations fail closed; Drop must
+        // not panic while cleaning up a cancelled request.
         if let Ok(mut budget) = self.budget.lock() {
             budget.in_flight = budget.in_flight.saturating_sub(1);
             if failed {
@@ -508,22 +510,21 @@ impl EmulatedClient {
 
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let response = match tokio::time::timeout(timeout, request.read_timeout(timeout).send())
-            .await
-        {
-            Err(_) => {
-                reservation.complete(true);
-                return Err(EmulatedSendError::TimedOut);
-            }
-            Ok(Err(error)) => {
-                reservation.complete(true);
-                return Err(EmulatedSendError::Failed {
-                    message: error.to_string(),
-                    source: Some(Box::new(error)),
-                });
-            }
-            Ok(Ok(response)) => response,
-        };
+        let response =
+            match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await {
+                Err(_) => {
+                    reservation.complete(true);
+                    return Err(EmulatedSendError::TimedOut);
+                }
+                Ok(Err(error)) => {
+                    reservation.complete(true);
+                    return Err(EmulatedSendError::Failed {
+                        message: error.to_string(),
+                        source: Some(Box::new(error)),
+                    });
+                }
+                Ok(Ok(response)) => response,
+            };
         reservation.complete(matches!(
             response.status(),
             reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS

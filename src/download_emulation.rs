@@ -300,14 +300,6 @@ impl EmulatedClient {
         )
     }
 
-    fn record_emulated_failure(&self) {
-        let _ =
-            self.consecutive_failures
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
-                    Some(failures.saturating_add(1))
-                });
-    }
-
     /// Claim the attempt's single browser-emulated retry.
     ///
     /// Returns `false` when the retry was already spent, so one attempt cannot
@@ -446,26 +438,26 @@ impl EmulatedClient {
                     source: None,
                 })?;
         }
-        // Manifest resources share one emulation client. Stop starting new
-        // handshakes after repeated failures, while allowing already-started
-        // concurrent requests to complete normally.
-        if self.consecutive_failures.load(Ordering::Acquire) >= MAX_CONSECUTIVE_EMULATED_FAILURES {
-            return Err(EmulatedSendError::Failed {
+        // Reserve a shared failure slot before sending. This also bounds
+        // concurrent requests while earlier emulated handshakes are unresolved.
+        // A non-blocked response resets the consecutive-failure budget below.
+        self.consecutive_failures
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
+                (failures < MAX_CONSECUTIVE_EMULATED_FAILURES).then_some(failures + 1)
+            })
+            .map_err(|_| EmulatedSendError::Failed {
                 message: "The browser-emulated retry budget is spent".to_string(),
                 source: None,
-            });
-        }
+            })?;
 
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
         let response =
             match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await {
                 Err(_) => {
-                    self.record_emulated_failure();
                     return Err(EmulatedSendError::TimedOut);
                 }
                 Ok(Err(error)) => {
-                    self.record_emulated_failure();
                     return Err(EmulatedSendError::Failed {
                         message: error.to_string(),
                         source: Some(Box::new(error)),
@@ -477,7 +469,8 @@ impl EmulatedClient {
             response.status(),
             reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
         ) {
-            self.record_emulated_failure();
+            // Keep the reservation: 403/429 are the statuses that consume the
+            // consecutive browser-emulation retry budget.
         } else {
             // A response that is not blocked by the retryable bot-filter
             // statuses breaks the consecutive failure streak for this attempt.

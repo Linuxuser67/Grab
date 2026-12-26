@@ -5209,7 +5209,9 @@ mod tests {
         let server = tokio::spawn(async move {
             for _ in 0..request_count {
                 let (mut socket, _) = listener.accept().await.expect("accept SIDX request");
-                let request = read_loopback_request(&mut socket).await.to_ascii_lowercase();
+                let request = read_loopback_request(&mut socket)
+                    .await
+                    .to_ascii_lowercase();
                 assert!(
                     request.contains(&format!("range: {expected_range}")),
                     "SIDX request must preserve its declared range: {request}"
@@ -6548,12 +6550,8 @@ mod tests {
             expected_ranges > 500_000,
             "fixture must exceed the manifest-wide expanded-range cap"
         );
-        let (base_url, server, requests) = serve_sidx_responses(
-            index,
-            format!("bytes=0-{range_end}"),
-            8,
-        )
-        .await;
+        let (base_url, server, requests) =
+            serve_sidx_responses(index, format!("bytes=0-{range_end}"), 8).await;
         let representations: String = (0..8)
             .map(|index| {
                 format!(
@@ -6576,14 +6574,11 @@ mod tests {
             .expect("build loopback SIDX client");
 
         let result = manifest
-            .expand_segment_indexes_within_context(
-                &client,
-                None,
-                None,
-                Duration::from_secs(20),
-            )
+            .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(20))
             .await;
-        server.await.expect("serve all eight representation indexes");
+        server
+            .await
+            .expect("serve all eight representation indexes");
         assert_eq!(
             requests.load(std::sync::atomic::Ordering::Relaxed),
             8,
@@ -6599,12 +6594,8 @@ mod tests {
     async fn segment_index_fetches_are_bounded_across_the_manifest() {
         let index = sidx_box(0, &[(1, 1)]);
         let range_end = index.len() - 1;
-        let (base_url, server, requests) = serve_sidx_responses(
-            index,
-            format!("bytes=0-{range_end}"),
-            513,
-        )
-        .await;
+        let (base_url, server, requests) =
+            serve_sidx_responses(index, format!("bytes=0-{range_end}"), 513).await;
         let representations: String = (0..513)
             .map(|index| {
                 format!(
@@ -6627,12 +6618,7 @@ mod tests {
             .expect("build loopback SIDX client");
 
         let result = manifest
-            .expand_segment_indexes_within_context(
-                &client,
-                None,
-                None,
-                Duration::from_secs(20),
-            )
+            .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(20))
             .await;
         server.abort();
         let _ = server.await;

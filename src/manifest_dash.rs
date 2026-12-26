@@ -499,7 +499,7 @@ fn source_timestamp_offset(
 
 /// Overall budget for expanding every indexed `SegmentBase` of one manifest.
 const SEGMENT_INDEX_BUDGET: Duration = Duration::from_secs(30);
-/// Byte cap on one index read and on all nested index reads of a representation.
+/// Cap on one root-index response and on aggregate nested-index bytes for one manifest.
 const MAX_INDEX_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -936,7 +936,7 @@ async fn read_emulated_sidx_response(
         })
 }
 
-/// Byte and request budget shared by every nested index of one representation.
+/// Manifest-wide index fetch/range totals and the aggregate bytes read for nested indexes.
 #[derive(Default)]
 struct SidxExpansionBudget {
     total_fetches: usize,
@@ -5310,8 +5310,12 @@ mod tests {
         let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let server_requests = std::sync::Arc::clone(&requests);
         let server = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
             for _ in 0..request_count {
-                let (mut socket, _) = listener.accept().await.expect("accept nested SIDX request");
+                let (mut socket, _) = tokio::time::timeout_at(deadline, listener.accept())
+                    .await
+                    .expect("nested SIDX fixture request deadline elapsed")
+                    .expect("accept nested SIDX request");
                 let request = read_loopback_request(&mut socket).await;
                 let request_line = request.lines().next().expect("HTTP request line");
                 let path = request_line
@@ -5352,6 +5356,12 @@ mod tests {
                     .await
                     .expect("write nested SIDX response bytes");
             }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), listener.accept())
+                    .await
+                    .is_err(),
+                "the planner issued an extra SIDX range request beyond its manifest budget"
+            );
         });
         (format!("http://{address}/"), server, requests)
     }

@@ -452,9 +452,8 @@ pub fn gallery_config_args(path: Option<&std::path::Path>) -> Vec<String> {
     }
 }
 
-/// Shortest secret variant worth redacting. A shorter string occurs inside
-/// ordinary words, so a blind replace would corrupt unrelated text without
-/// meaningfully protecting a weak password.
+/// Shortest secret variant safe to replace as an arbitrary substring.
+/// Shorter variants are redacted only when they have non-alphanumeric boundaries.
 const MIN_SCRUB_LEN: usize = 8;
 
 /// Replace any occurrence of the known password in surfaced backend text,
@@ -486,10 +485,33 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     ];
     variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
     variants.dedup();
-    variants.retain(|variant| variant.len() >= MIN_SCRUB_LEN);
     variants.iter().fold(text.to_string(), |text, variant| {
-        text.replace(variant.as_str(), "(redacted)")
+        if variant.len() >= MIN_SCRUB_LEN {
+            text.replace(variant.as_str(), "(redacted)")
+        } else {
+            replace_delimited(&text, variant)
+        }
     })
+}
+
+fn replace_delimited(text: &str, secret: &str) -> String {
+    let is_word = |character: char| character.is_alphanumeric();
+    let mut output = String::with_capacity(text.len());
+    let mut last_end = 0;
+
+    for (start, matched) in text.match_indices(secret) {
+        let end = start + matched.len();
+        let has_word_before = text[..start].chars().next_back().is_some_and(is_word);
+        let has_word_after = text[end..].chars().next().is_some_and(is_word);
+        if !has_word_before && !has_word_after {
+            output.push_str(&text[last_end..start]);
+            output.push_str("(redacted)");
+            last_end = end;
+        }
+    }
+
+    output.push_str(&text[last_end..]);
+    output
 }
 
 /// Like [`scrub_secret`], but for a full credential pair: also scrubs
@@ -1195,10 +1217,14 @@ mod tests {
     }
 
     #[test]
-    fn scrub_secret_leaves_unrelated_text_alone_for_a_short_password() {
-        // Short variants are skipped: "cat" is a substring of ordinary words,
-        // so redacting it everywhere would mangle the message.
-        assert_eq!(scrub_secret("the cat sat", Some("cat")), "the cat sat");
+    fn scrub_secret_redacts_short_passwords_only_at_delimited_boundaries() {
+        // Short passwords must be removed from credential fields without
+        // corrupting unrelated words that happen to contain the same letters.
+        assert_eq!(
+            scrub_secret("password=cat&next=1", Some("cat")),
+            "password=(redacted)&next=1"
+        );
+        assert_eq!(scrub_secret("cat", Some("cat")), "(redacted)");
         assert_eq!(
             scrub_secret("concatenate the value", Some("cat")),
             "concatenate the value"

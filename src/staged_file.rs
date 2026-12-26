@@ -31,8 +31,6 @@ pub(crate) async fn write_staged_file_atomic(
     remove_regular_file_if_present(&temporary).await?;
 
     let result = async {
-        use std::os::unix::fs::OpenOptionsExt as _;
-
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
         let mut file = options

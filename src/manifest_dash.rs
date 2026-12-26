@@ -564,9 +564,7 @@ impl DashManifestPlan {
             .chain(&self.audio_representations)
             .chain(&self.subtitle_representations)
             .try_fold(0usize, |total, representation| {
-                total.checked_add(retained_addressing_bytes(
-                    &representation.source.addressing,
-                ))
+                total.checked_add(retained_addressing_bytes(&representation.source.addressing))
             })
             .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
             .ok_or_else(|| {
@@ -6900,8 +6898,8 @@ mod tests {
         let mut manifest = parse_dash_manifest(BASE_URL, &body)
             .expect("manifest with bounded root indexes should parse");
         for (index, representation) in manifest.video_representations.iter_mut().enumerate() {
-            representation.source.base_url = Url::parse(&format!("{base_url}index-{index}.mp4"))
-                .expect("loopback SIDX URL");
+            representation.source.base_url =
+                Url::parse(&format!("{base_url}index-{index}.mp4")).expect("loopback SIDX URL");
         }
         let client = reqwest::Client::builder()
             .no_proxy()

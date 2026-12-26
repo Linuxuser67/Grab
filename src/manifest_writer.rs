@@ -2001,3 +2001,30 @@ pub(crate) async fn write_ordered_track(
 #[cfg(test)]
 #[path = "manifest_writer_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod digest_journal_permissions_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[tokio::test]
+    async fn digest_journal_is_created_with_owner_only_permissions() {
+        let directory = tempfile::tempdir().expect("create journal directory");
+        let journal_path = directory.path().join("track.resources");
+        let resource = CommittedResource {
+            length: 1,
+            sha256: "00".repeat(32),
+        };
+
+        journal::write_resource_journal(&journal_path, directory.path(), &[resource])
+            .await
+            .expect("write resource digest journal");
+
+        let metadata = std::fs::metadata(&journal_path).expect("inspect digest journal");
+        assert_eq!(
+            metadata.permissions().mode() & 0o777,
+            0o600,
+            "manifest digest journals must be private from their first published inode"
+        );
+    }
+}

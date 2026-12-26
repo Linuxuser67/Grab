@@ -6701,7 +6701,9 @@ mod tests {
         let result = manifest
             .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(30))
             .await;
-        server.await.expect("serve root requests for the range-budget fixture");
+        server
+            .await
+            .expect("serve root requests for the range-budget fixture");
         assert!(
             matches!(
                 result,
@@ -6728,10 +6730,8 @@ mod tests {
         );
         let child_reference_size =
             u32::try_from(child_index.len() + 1).expect("child reference size");
-        let root_index = sidx_box_with_references(
-            0,
-            &vec![(1, child_reference_size, 1); nested_count],
-        );
+        let root_index =
+            sidx_box_with_references(0, &vec![(1, child_reference_size, 1); nested_count]);
         let root_range_end = root_index.len() - 1;
         let mut files = HashMap::new();
         for index in 0..representation_count {
@@ -6769,7 +6769,9 @@ mod tests {
         let result = manifest
             .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(120))
             .await;
-        server.await.expect("serve requests for the nested-index budget fixture");
+        server
+            .await
+            .expect("serve requests for the nested-index budget fixture");
         assert!(
             matches!(
                 result,
@@ -6800,8 +6802,7 @@ mod tests {
         // This is the retained representation model before SIDX expansion:
         // inherited strings and timeline entries are cloned into each representation.
         let initial_template_bytes = long_template_representation_count
-            * (2 * MAX_TEMPLATE_STRING_BYTES
-                + std::mem::size_of::<DashTimelineEntry>())
+            * (2 * MAX_TEMPLATE_STRING_BYTES + std::mem::size_of::<DashTimelineEntry>())
             + timeline_entry_count * std::mem::size_of::<DashTimelineEntry>();
         assert!(initial_template_bytes <= MAX_RETAINED_ADDRESSING_BYTES);
         assert!(
@@ -6819,9 +6820,7 @@ mod tests {
             + &"i".repeat(MAX_TEMPLATE_STRING_BYTES - "$RepresentationID$".len());
         let timeline = "<S d=\"1\"/>".repeat(timeline_entry_count);
         let template_representations: String = (0..long_template_representation_count)
-            .map(|index| {
-                format!(r#"<Representation id="template-{index}" bandwidth="1000"/>"#)
-            })
+            .map(|index| format!(r#"<Representation id="template-{index}" bandwidth="1000"/>"#))
             .collect();
         let indexed_representations: String = (0..indexed_representation_count)
             .map(|index| {

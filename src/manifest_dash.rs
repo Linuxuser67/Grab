@@ -595,6 +595,15 @@ impl DashManifestPlan {
                 // Expand the SIDX as if its bytes sat at `index_start` in the
                 // representation byte space; a whole external index starts at 0.
                 let index_start = index_range.map_or(0, |range| range.offset);
+                expansion_budget.total_fetches = expansion_budget
+                    .total_fetches
+                    .checked_add(1)
+                    .filter(|fetches| *fetches <= MAX_TOTAL_SIDX_FETCHES)
+                    .ok_or_else(|| {
+                        SegmentIndexError::Unsupported(
+                            "The DASH manifest references too many segment indexes".to_string(),
+                        )
+                    })?;
                 let request = SidxRequestContext {
                     client,
                     emulated,
@@ -618,6 +627,7 @@ impl DashManifestPlan {
                             .to_string(),
                     ));
                 }
+                let mut representation_nested_fetches = 0usize;
                 let indexed_ranges = expand_sidx_references(
                     SidxRequestContext {
                         client,
@@ -630,13 +640,14 @@ impl DashManifestPlan {
                     index_start,
                     0,
                     &mut expansion_budget,
+                    &mut representation_nested_fetches,
                 )
                 .await?;
                 base.indexed_ranges = indexed_ranges;
             }
         }
 
-        let _retained_bytes = self
+        self
             .video_representations
             .iter()
             .chain(&self.audio_representations)
@@ -699,6 +710,10 @@ const MAX_SIDX_REFERENCES: usize = 100_000;
 const MAX_SIDX_DEPTH: u8 = 4;
 /// Cap on nested index resources fetched for one representation.
 const MAX_SIDX_FETCHES: usize = 64;
+/// Cap on root and nested index resources fetched for one whole manifest.
+const MAX_TOTAL_SIDX_FETCHES: usize = 512;
+/// Cap on materialized media ranges across all indexed representations in one manifest.
+const MAX_TOTAL_SIDX_RANGES: usize = 500_000;
 
 /// One SIDX header: its declared box size, the offset of its first
 /// reference, and its raw entries.
@@ -927,9 +942,9 @@ async fn read_emulated_sidx_response(
 /// Byte and request budget shared by every nested index of one representation.
 #[derive(Default)]
 struct SidxExpansionBudget {
-    nested_fetches: usize,
+    total_fetches: usize,
     nested_bytes: usize,
-    expanded_ranges: usize,
+    total_ranges: usize,
 }
 
 /// Shared request state for one SIDX tree. Keeping the client, optional
@@ -951,6 +966,7 @@ async fn expand_sidx_references(
     index_start: u64,
     depth: u8,
     budget: &mut SidxExpansionBudget,
+    representation_nested_fetches: &mut usize,
 ) -> Result<Vec<ManifestByteRange>, SegmentIndexError> {
     if depth > MAX_SIDX_DEPTH {
         return Err(SegmentIndexError::Unsupported(
@@ -989,10 +1005,10 @@ async fn expand_sidx_references(
                         "The DASH segment index expands to too many ranges".to_string(),
                     ));
                 }
-                budget.expanded_ranges = budget
-                    .expanded_ranges
+                budget.total_ranges = budget
+                    .total_ranges
                     .checked_add(1)
-                    .filter(|count| *count <= crate::manifest_types::MAX_MANIFEST_SEGMENTS)
+                    .filter(|count| *count <= MAX_TOTAL_SIDX_RANGES)
                     .ok_or_else(|| {
                         SegmentIndexError::Unsupported(
                             "The DASH manifest expands to too many indexed media ranges".to_string(),
@@ -1001,13 +1017,21 @@ async fn expand_sidx_references(
                 ranges.push(range);
             }
             1 => {
-                budget.nested_fetches = budget
-                    .nested_fetches
+                *representation_nested_fetches = (*representation_nested_fetches)
                     .checked_add(1)
                     .filter(|fetches| *fetches <= MAX_SIDX_FETCHES)
                     .ok_or_else(|| {
                         SegmentIndexError::Unsupported(
                             "The DASH segment index references too many nested indexes".to_string(),
+                        )
+                    })?;
+                budget.total_fetches = budget
+                    .total_fetches
+                    .checked_add(1)
+                    .filter(|fetches| *fetches <= MAX_TOTAL_SIDX_FETCHES)
+                    .ok_or_else(|| {
+                        SegmentIndexError::Unsupported(
+                            "The DASH manifest references too many segment indexes".to_string(),
                         )
                     })?;
                 let nested = fetch_sidx_range(request, url, range, budget).await?;
@@ -1018,6 +1042,7 @@ async fn expand_sidx_references(
                     range.offset,
                     depth + 1,
                     budget,
+                    representation_nested_fetches,
                 ))
                 .await?;
                 if ranges
@@ -6674,14 +6699,14 @@ mod tests {
             "each per-representation index must fit the individual byte cap"
         );
         let range_end = index.len() - 1;
-        let expected_ranges = 2 * reference_count;
+        let expected_ranges = 8 * reference_count;
         assert!(
-            expected_ranges > crate::manifest_types::MAX_MANIFEST_SEGMENTS,
+            expected_ranges > MAX_TOTAL_SIDX_RANGES,
             "fixture must exceed the manifest-wide expanded-range cap"
         );
         let (base_url, server, requests) =
-            serve_sidx_responses(index, format!("bytes=0-{range_end}"), 2).await;
-        let representations: String = (0..2)
+            serve_sidx_responses(index, format!("bytes=0-{range_end}"), 8).await;
+        let representations: String = (0..8)
             .map(|index| {
                 format!(
                     r#"<Representation id="v{index}" bandwidth="1000"><BaseURL>video-{index}.mp4</BaseURL><SegmentBase indexRange="0-{range_end}"/></Representation>"#
@@ -6692,7 +6717,7 @@ mod tests {
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4">{representations}</AdaptationSet></Period></MPD>"#
         );
         let mut manifest =
-            parse_dash_manifest(BASE_URL, &body).expect("two indexed representations parse");
+            parse_dash_manifest(BASE_URL, &body).expect("eight indexed representations parse");
         for (index, representation) in manifest.video_representations.iter_mut().enumerate() {
             representation.source.base_url = Url::parse(&format!("{base_url}video-{index}.mp4"))
                 .expect("loopback representation URL");
@@ -6705,23 +6730,22 @@ mod tests {
         let result = manifest
             .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(20))
             .await;
-        server
-            .await
-            .expect("serve both representation root indexes");
+        server.await.expect("serve eight representation root indexes");
         assert_eq!(
             requests.load(std::sync::atomic::Ordering::Relaxed),
-            2,
-            "each representation should fetch one root index"
+            8,
+            "each representation should fetch one root index before range accounting exceeds the cap"
         );
         assert!(
             result.is_err(),
-            "the combined leaf ranges must respect the manifest-wide segment cap"
+            "the combined leaf ranges must respect the manifest-wide range cap"
         );
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn nested_sidx_fetch_budget_is_shared_across_representations() {
-        let nested_count = 33;
+        let representation_count = 8;
+        let nested_count = MAX_SIDX_FETCHES;
         let child_index = sidx_box(0, &[(0, 1)]);
         assert!(
             child_index.len() > SIDX_PREFIX_BYTES,
@@ -6732,7 +6756,7 @@ mod tests {
         let root_index = sidx_box(0, &vec![(1, child_reference_size); nested_count]);
         let root_range_end = root_index.len() - 1;
         let mut files = HashMap::new();
-        for index in 0..2 {
+        for index in 0..representation_count {
             let mut file = root_index.clone();
             for _ in 0..nested_count {
                 file.extend_from_slice(&child_index);
@@ -6740,12 +6764,11 @@ mod tests {
             }
             files.insert(format!("/video-{index}.mp4"), file);
         }
-        // Two roots plus two ranged reads for each of the 64 permitted nested
-        // indexes. The next nested index must be rejected before another fetch.
-        let expected_requests = 2 + (MAX_SIDX_FETCHES * 2);
+        let permitted_nested_fetches = MAX_TOTAL_SIDX_FETCHES - representation_count;
+        let expected_requests = representation_count + permitted_nested_fetches * 2;
         let (base_url, server, requests) =
             serve_sidx_files(files, expected_requests).await;
-        let representations: String = (0..2)
+        let representations: String = (0..representation_count)
             .map(|index| {
                 format!(
                     r#"<Representation id="v{index}" bandwidth="1000"><BaseURL>video-{index}.mp4</BaseURL><SegmentBase indexRange="0-{root_range_end}"/></Representation>"#
@@ -6756,7 +6779,7 @@ mod tests {
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4">{representations}</AdaptationSet></Period></MPD>"#
         );
         let mut manifest =
-            parse_dash_manifest(BASE_URL, &body).expect("two nested-index representations parse");
+            parse_dash_manifest(BASE_URL, &body).expect("eight nested-index representations parse");
         for (index, representation) in manifest.video_representations.iter_mut().enumerate() {
             representation.source.base_url = Url::parse(&format!("{base_url}video-{index}.mp4"))
                 .expect("loopback nested SIDX URL");
@@ -6772,12 +6795,12 @@ mod tests {
         server.await.expect("serve the manifest-wide nested-index budget");
         assert!(
             matches!(result, Err(SegmentIndexError::Unsupported(_))),
-            "the aggregate nested fetch budget must reject the 65th child index"
+            "the aggregate fetch budget must reject the index beyond the 512-resource cap"
         );
         assert_eq!(
             requests.load(std::sync::atomic::Ordering::Relaxed),
             expected_requests,
-            "the manifest must stop before fetching a 65th nested index"
+            "the manifest must stop before fetching a 513th index resource"
         );
     }
 

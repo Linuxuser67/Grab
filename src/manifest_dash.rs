@@ -1899,8 +1899,22 @@ pub(crate) fn system_time_from_timestamp(timestamp: jiff::Timestamp) -> Option<S
 
 /// Whether a `ContentProtection` element appears anywhere in the manifest.
 fn has_content_protection_tag(body: &[u8]) -> bool {
-    body.windows(b"<ContentProtection".len())
-        .any(|window| window == b"<ContentProtection")
+    let mut reader = quick_xml::Reader::from_reader(body);
+    let mut buffer = Vec::new();
+
+    loop {
+        match reader.read_event_into(&mut buffer) {
+            Ok(
+                quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element),
+            ) if element.local_name().as_ref() == "ContentProtection" => {
+                return true;
+            }
+            Ok(quick_xml::events::Event::Eof) => return false,
+            Err(_) => return true,
+            _ => {}
+        }
+        buffer.clear();
+    }
 }
 
 /// SCTE-35 event scheme prefix, e.g. `urn:scte:scte35:2013:bin`.
@@ -10377,6 +10391,15 @@ mod tests {
             let plan = parse_dash_manifest(BASE_URL, &body).expect("event metadata parses");
             assert!(plan.chapters.is_empty(), "{scheme} is not SCTE-35");
         }
+    }
+
+    #[test]
+    fn content_protection_detection_handles_prefixed_elements() {
+        let body = br#"<mpd:MPD xmlns:mpd="urn:mpeg:dash:schema:mpd:2011"><mpd:Period><mpd:ContentProtection/></mpd:Period></mpd:MPD>"#;
+        assert!(
+            has_content_protection_tag(body),
+            "namespace-prefixed ContentProtection elements must be detected"
+        );
     }
 
     #[test]

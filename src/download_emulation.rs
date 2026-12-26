@@ -452,7 +452,7 @@ impl EmulatedClient {
             Err(_) => {
                 let _ =
                     self.rejected
-                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
                             Some(failures.saturating_add(1))
                         });
                 return Err(EmulatedSendError::TimedOut);
@@ -461,7 +461,7 @@ impl EmulatedClient {
                 let message = error.to_string();
                 let _ =
                     self.rejected
-                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
                             Some(failures.saturating_add(1))
                         });
                 return Err(EmulatedSendError::Failed {
@@ -479,7 +479,7 @@ impl EmulatedClient {
         ) {
             let _ = self
                 .rejected
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
                     Some(failures.saturating_add(1))
                 });
         }

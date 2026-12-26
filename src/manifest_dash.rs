@@ -688,6 +688,9 @@ const MAX_TOTAL_SIDX_FETCHES: usize = 512;
 /// Test fixture cap used by the staged manifest-wide budget regressions.
 #[cfg(test)]
 const MAX_TOTAL_SIDX_RANGES: usize = 500_000;
+/// Aggregate index-response byte cap exercised by the test-first regression.
+#[cfg(test)]
+const MAX_TOTAL_SIDX_BYTES: usize = 16 * 1024 * 1024;
 
 /// One SIDX header: its declared box size, the offset of its first
 /// reference, and its raw entries.
@@ -6784,6 +6787,66 @@ mod tests {
             requests.load(std::sync::atomic::Ordering::Relaxed),
             expected_requests,
             "the planner must stop after 512 resources: eight roots plus 504 nested indexes"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sidx_index_bytes_are_bounded_across_the_manifest() {
+        let representation_count = MAX_TOTAL_SIDX_BYTES / MAX_INDEX_BYTES + 1;
+        let mut index = sidx_box(0, &[(1, 1)]);
+        let free_box_size = MAX_INDEX_BYTES - index.len();
+        index.extend_from_slice(
+            &u32::try_from(free_box_size)
+                .expect("the free box fits the SIDX response")
+                .to_be_bytes(),
+        );
+        index.extend_from_slice(b"free");
+        index.resize(MAX_INDEX_BYTES, 0);
+        let range_end = index.len() - 1;
+        let mut files = HashMap::new();
+        for representation in 0..representation_count {
+            files.insert(format!("/index-{representation}.mp4"), index.clone());
+        }
+        let (base_url, server, requests) = serve_sidx_files(files).await;
+        let representations: String = (0..representation_count)
+            .map(|index| {
+                format!(
+                    r#"<Representation id="index-{index}" bandwidth="1000"><BaseURL>index-{index}.mp4</BaseURL><SegmentBase indexRange="0-{range_end}"/></Representation>"#
+                )
+            })
+            .collect();
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4">{representations}</AdaptationSet></Period></MPD>"#
+        );
+        let mut manifest = parse_dash_manifest(BASE_URL, &body)
+            .expect("manifest with bounded root indexes should parse");
+        for (index, representation) in manifest.video_representations.iter_mut().enumerate() {
+            representation.source.base_url = Url::parse(&format!("{base_url}index-{index}.mp4"))
+                .expect("loopback SIDX URL");
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build loopback SIDX client");
+
+        let result = manifest
+            .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(30))
+            .await;
+        server
+            .await
+            .expect("serve root requests for the manifest-wide byte-budget fixture");
+        assert!(
+            matches!(
+                &result,
+                Err(SegmentIndexError::Unsupported(message))
+                    if message.contains("total SIDX byte budget")
+            ),
+            "expected the manifest-wide SIDX byte cap, got {result:?}"
+        );
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::Relaxed),
+            MAX_TOTAL_SIDX_BYTES / MAX_INDEX_BYTES,
+            "the planner must reject before fetching the index beyond the 16 MiB manifest budget"
         );
     }
 

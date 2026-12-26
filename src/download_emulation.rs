@@ -6,11 +6,14 @@
 //! when it fails.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use reqwest::cookie::CookieStore as _;
 use url::Url;
+
+/// Maximum consecutive rejected or failed browser-emulated handshakes per attempt.
+const MAX_CONSECUTIVE_EMULATED_FAILURES: u32 = 3;
 
 /// Browser profile sent by the retry. Profiles are TLS/H2 presets; the media
 /// itself is unchanged. Fixed rather than random so a failure is reproducible.
@@ -143,6 +146,8 @@ pub(crate) struct EmulatedClient {
     /// Shared through `Arc` so every clone of the attempt's client competes
     /// for the same one-shot budget.
     retry_spent: Arc<AtomicBool>,
+    /// Consecutive failed/rejected emulated sends across all resources in this attempt.
+    consecutive_failures: Arc<AtomicU32>,
 }
 
 impl EmulatedClient {
@@ -275,6 +280,7 @@ impl EmulatedClient {
             jar,
             proxy_no_proxy,
             retry_spent: Arc::new(AtomicBool::new(false)),
+            consecutive_failures: Arc::new(AtomicU32::new(0)),
         })
     }
 
@@ -432,6 +438,18 @@ impl EmulatedClient {
                     source: None,
                 })?;
         }
+        // Manifest resources share one emulation client. Reserve a bounded
+        // handshake before sending so a manifest cannot trigger an unbounded
+        // sequence of browser-fingerprint requests after repeated rejection.
+        self.consecutive_failures
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
+                (failures < MAX_CONSECUTIVE_EMULATED_FAILURES).then_some(failures + 1)
+            })
+            .map_err(|_| EmulatedSendError::Failed {
+                message: "The browser-emulated retry budget is spent".to_string(),
+                source: None,
+            })?;
+
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
         let response = tokio::time::timeout(timeout, request.read_timeout(timeout).send())
@@ -441,6 +459,14 @@ impl EmulatedClient {
                 message: error.to_string(),
                 source: Some(Box::new(error)),
             })?;
+        if !matches!(
+            response.status(),
+            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+        ) {
+            // A response that is not blocked by the retryable bot-filter
+            // statuses breaks the consecutive failure streak for this attempt.
+            self.consecutive_failures.store(0, Ordering::Release);
+        }
         // reqwest's clients update the attempt jar automatically; the retry
         // must not lose a rotated session cookie.
         if let Some(jar) = self.jar.as_ref() {

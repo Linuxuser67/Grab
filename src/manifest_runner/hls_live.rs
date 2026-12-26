@@ -4845,7 +4845,7 @@ mod destination_part_tests {
         };
         let plain = plan(b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n200.ts\n");
         let aes128 = plan(
-            b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-KEY:METHOD=AES-128,URI=\\\"key.bin\\\"\\n#EXTINF:4,\\n200.ts\\n",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\n200.ts\n",
         );
         let fmp4 = plan(
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n200.m4s\n",

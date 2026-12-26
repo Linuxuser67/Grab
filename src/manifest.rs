@@ -6605,6 +6605,17 @@ regular.ts
     }
 
     #[test]
+    fn master_playlist_rejects_non_finite_start_offsets_before_parsing() {
+        let body = b"#EXTM3U\n#EXT-X-START:TIME-OFFSET=1e999\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvariant.m3u8\n";
+        let result = std::panic::catch_unwind(|| parse_hls_master_playlist(BASE_URL, body));
+        assert!(
+            result.is_ok(),
+            "a non-finite master TIME-OFFSET must be rejected before broadcast-hls parsing"
+        );
+        assert!(matches!(result.expect("parser must not panic"), Err(ManifestError::InvalidDuration)));
+    }
+
+    #[test]
     fn invalid_start_offsets_and_unknown_required_attributes_fall_back() {
         let overflowing_offset = "9".repeat(400);
         let invalid_offset = format!(

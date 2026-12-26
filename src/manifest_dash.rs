@@ -5266,8 +5266,12 @@ mod tests {
         let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let server_requests = std::sync::Arc::clone(&requests);
         let server = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
             for _ in 0..request_count {
-                let (mut socket, _) = listener.accept().await.expect("accept SIDX request");
+                let (mut socket, _) = tokio::time::timeout_at(deadline, listener.accept())
+                    .await
+                    .expect("SIDX fixture request deadline elapsed")
+                    .expect("accept SIDX request");
                 let request = read_loopback_request(&mut socket)
                     .await
                     .to_ascii_lowercase();
@@ -5289,6 +5293,12 @@ mod tests {
                     .await
                     .expect("write SIDX response body");
             }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), listener.accept())
+                    .await
+                    .is_err(),
+                "the planner issued an extra root SIDX request beyond its manifest budget"
+            );
         });
         (format!("http://{address}/"), server, requests)
     }
@@ -5310,7 +5320,7 @@ mod tests {
         let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let server_requests = std::sync::Arc::clone(&requests);
         let server = tokio::spawn(async move {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
             for _ in 0..request_count {
                 let (mut socket, _) = tokio::time::timeout_at(deadline, listener.accept())
                     .await
@@ -6747,8 +6757,12 @@ mod tests {
             "each representation should fetch one root index before range accounting exceeds the cap"
         );
         assert!(
-            result.is_err(),
-            "the combined leaf ranges must respect the manifest-wide range cap"
+            matches!(
+                result,
+                Err(SegmentIndexError::Unsupported(message))
+                    if message.contains("too many indexed media ranges")
+            ),
+            "the combined leaf ranges must hit the manifest-wide range cap"
         );
     }
 
@@ -6805,7 +6819,11 @@ mod tests {
             .await
             .expect("serve the manifest-wide nested-index budget");
         assert!(
-            matches!(result, Err(SegmentIndexError::Unsupported(_))),
+            matches!(
+                result,
+                Err(SegmentIndexError::Unsupported(message))
+                    if message.contains("too many segment indexes")
+            ),
             "the aggregate fetch budget must reject the index beyond the 512-resource cap"
         );
         assert_eq!(
@@ -6879,7 +6897,11 @@ mod tests {
             "both indexed audio representations should fetch once"
         );
         assert!(
-            result.is_err(),
+            matches!(
+                result,
+                Err(SegmentIndexError::Unsupported(message))
+                    if message.contains("retained memory limit")
+            ),
             "retained indexed ranges must be included in the manifest-wide addressing budget"
         );
     }

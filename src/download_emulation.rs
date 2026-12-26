@@ -5,8 +5,8 @@
 //! accepted by Grab's guarded client, and the caller keeps the original error
 //! when it fails.
 
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::cookie::CookieStore as _;
@@ -343,13 +343,14 @@ impl EmulatedClient {
     }
 
     fn reserve_emulated_send(&self) -> Result<EmulatedSendReservation, EmulatedSendError> {
-        let mut budget = self.retry_budget.lock().map_err(|_| EmulatedSendError::Failed {
-            message: "The browser-emulated retry budget is unavailable".to_string(),
-            source: None,
-        })?;
-        if budget.failures.saturating_add(budget.in_flight)
-            >= MAX_CONSECUTIVE_EMULATED_FAILURES
-        {
+        let mut budget = self
+            .retry_budget
+            .lock()
+            .map_err(|_| EmulatedSendError::Failed {
+                message: "The browser-emulated retry budget is unavailable".to_string(),
+                source: None,
+            })?;
+        if budget.failures.saturating_add(budget.in_flight) >= MAX_CONSECUTIVE_EMULATED_FAILURES {
             return Err(EmulatedSendError::Failed {
                 message: "The browser-emulated retry budget is spent".to_string(),
                 source: None,
@@ -504,22 +505,21 @@ impl EmulatedClient {
 
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let response = match tokio::time::timeout(timeout, request.read_timeout(timeout).send())
-            .await
-        {
-            Err(_) => {
-                reservation.complete(true);
-                return Err(EmulatedSendError::TimedOut);
-            }
-            Ok(Err(error)) => {
-                reservation.complete(true);
-                return Err(EmulatedSendError::Failed {
-                    message: error.to_string(),
-                    source: Some(Box::new(error)),
-                });
-            }
-            Ok(Ok(response)) => response,
-        };
+        let response =
+            match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await {
+                Err(_) => {
+                    reservation.complete(true);
+                    return Err(EmulatedSendError::TimedOut);
+                }
+                Ok(Err(error)) => {
+                    reservation.complete(true);
+                    return Err(EmulatedSendError::Failed {
+                        message: error.to_string(),
+                        source: Some(Box::new(error)),
+                    });
+                }
+                Ok(Ok(response)) => response,
+            };
         reservation.complete(matches!(
             response.status(),
             reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -754,9 +754,15 @@ mod tests {
     #[test]
     fn retry_budget_accounts_for_in_flight_requests_and_completion_order() {
         let client = EmulatedClient::new(None, None, None).expect("build emulated client");
-        let first = client.reserve_emulated_send().expect("reserve first request");
-        let second = client.reserve_emulated_send().expect("reserve second request");
-        let third = client.reserve_emulated_send().expect("reserve third request");
+        let first = client
+            .reserve_emulated_send()
+            .expect("reserve first request");
+        let second = client
+            .reserve_emulated_send()
+            .expect("reserve second request");
+        let third = client
+            .reserve_emulated_send()
+            .expect("reserve third request");
         assert!(
             client.reserve_emulated_send().is_err(),
             "in-flight reservations must share the same three-request limit"

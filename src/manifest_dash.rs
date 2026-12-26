@@ -9904,6 +9904,15 @@ mod tests {
     }
 
     #[test]
+    fn content_protection_detection_handles_prefixed_elements() {
+        let body = br#"<mpd:MPD xmlns:mpd="urn:mpeg:dash:schema:mpd:2011"><mpd:Period><mpd:ContentProtection/></mpd:Period></mpd:MPD>"#;
+        assert!(
+            has_content_protection_tag(body),
+            "namespace-prefixed ContentProtection elements must be detected"
+        );
+    }
+
+    #[test]
     fn event_stream_chapters_are_bounded() {
         let events = |count: usize| {
             (0..count)

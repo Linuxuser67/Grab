@@ -3687,7 +3687,7 @@ fn handoff_fallback_requires_same_scheme_and_port() {
 #[tokio::test]
 async fn unpaired_add_is_rate_limited_before_confirmation_slot() {
     let _guard = exclusive().await;
-    let srv = start_with(4, test_pairing(), Duration::from_millis(50)).await;
+    let mut srv = start_with(4, test_pairing(), Duration::from_millis(50)).await;
     crate::extension_server::exhaust_add_rate_limiter();
     let host = format!("127.0.0.1:{}", srv.port);
 

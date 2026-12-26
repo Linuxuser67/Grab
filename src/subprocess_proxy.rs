@@ -74,6 +74,16 @@ fn proxy_forward_strips_header(name: &str) -> bool {
 
 /// Match exactly one Proxy-Authorization header; duplicated headers are rejected.
 fn proxy_authorization_matches(header: &[u8], expected: &str) -> bool {
+    // Request headers use CRLF framing. Refuse bare CR or LF rather than
+    // letting a second parser interpret hidden header fields differently.
+    if header.iter().enumerate().any(|(index, byte)| match byte {
+        b'\\r' => header.get(index + 1) != Some(&b'\\n'),
+        b'\\n' => index == 0 || header[index - 1] != b'\\r',
+        _ => false,
+    }) {
+        return false;
+    }
+
     let text = String::from_utf8_lossy(header);
     let mut provided = None;
     for line in text.split("\r\n").skip(1) {

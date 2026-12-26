@@ -2629,7 +2629,9 @@ pub(super) async fn run_live_hls_tracks(
     // skipped by the video/audio-only loop condition.
     if subtitle.as_ref().is_some_and(|track| !track.ended) {
         let final_subtitle_poll = {
-            let track = subtitle.as_mut().expect("an unfinished subtitle track exists");
+            let track = subtitle
+                .as_mut()
+                .expect("an unfinished subtitle track exists");
             let sidecar = subtitle_sidecar
                 .as_mut()
                 .expect("an unfinished subtitle track has a cue sidecar");

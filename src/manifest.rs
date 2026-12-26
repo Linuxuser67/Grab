@@ -3883,6 +3883,7 @@ pub(crate) fn parse_hls_master_playlist(
     {
         return Err(ManifestError::UnsupportedPlaylist);
     }
+    validate_hls_start_offset(body)?;
     // Classify the original response before applying master-only variable
     // expansion. A media playlist can also carry EXT-X-DEFINE; it must reach
     // the media planner so its own NAME/VALUE/QUERYPARAM/IMPORT policy applies.
@@ -6642,6 +6643,16 @@ regular.ts
         assert_eq!(plan.local_playlist.segments.len(), 2);
         assert_eq!(plan.local_playlist.segments[0].duration.get(), 0.0);
         assert_eq!(plan.local_playlist.segments[1].duration.get(), 4.0);
+    }
+
+    #[test]
+    fn master_playlist_rejects_non_finite_start_offsets_before_parsing() {
+        let body = b"#EXTM3U\n#EXT-X-START:TIME-OFFSET=1e999\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvariant.m3u8\n";
+        let result = parse_hls_master_playlist(BASE_URL, body);
+        assert!(
+            matches!(&result, Err(ManifestError::InvalidDuration)),
+            "a non-finite master TIME-OFFSET must be rejected before broadcast-hls parsing: {result:?}"
+        );
     }
 
     #[test]

@@ -863,9 +863,7 @@ mod tests {
         let destination = directory.path().join("final.mp4");
         std::fs::write(&destination, b"original publication").expect("write original");
         let gate = crate::attempt_gate::AttemptGate::new();
-        let identity = identity_from_path_blocking(&destination)
-            .await
-            .expect("capture original inode");
+        let identity = identity_from_path(&destination).expect("capture original inode");
         let mut pending = PendingDestination::new(&destination, Arc::clone(&gate), None, identity);
         pending.arm();
 
@@ -894,9 +892,7 @@ mod tests {
         let destination = directory.path().join("final.mp4");
         std::fs::write(&destination, b"original publication").expect("write original");
         let gate = crate::attempt_gate::AttemptGate::new();
-        let identity = identity_from_path_blocking(&destination)
-            .await
-            .expect("capture original inode");
+        let identity = identity_from_path(&destination).expect("capture original inode");
         let mut pending =
             PendingDestination::new(&destination, Arc::clone(&gate), Some(&source), identity);
         pending.arm();
@@ -951,9 +947,7 @@ mod tests {
         let destination = directory.path().join("final.mp4");
         std::fs::write(&destination, b"published orphan").expect("write destination");
         let gate = crate::attempt_gate::AttemptGate::new();
-        let identity = identity_from_path_blocking(&destination)
-            .await
-            .expect("capture published inode");
+        let identity = identity_from_path(&destination).expect("capture published inode");
         let mut pending = PendingDestination::new(&destination, Arc::clone(&gate), None, identity);
         pending.arm();
 
@@ -978,9 +972,7 @@ mod tests {
         std::fs::write(&source, b"existing source").expect("write source");
         std::fs::write(&destination, b"published orphan").expect("write destination");
         let gate = crate::attempt_gate::AttemptGate::new();
-        let identity = identity_from_path_blocking(&destination)
-            .await
-            .expect("capture published inode");
+        let identity = identity_from_path(&destination).expect("capture published inode");
         let mut pending =
             PendingDestination::new(&destination, Arc::clone(&gate), Some(&source), identity);
         pending.arm();

@@ -56,6 +56,9 @@ where
     let mut body = Vec::new();
     let mut body_len = 0_u64;
     loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(BoundedBodyError::DeadlineExceeded);
+        }
         let next = tokio::time::timeout_at(deadline, stream.next())
             .await
             .map_err(|_| BoundedBodyError::DeadlineExceeded)?;

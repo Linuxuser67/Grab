@@ -6246,7 +6246,13 @@ video.m3u8
 
     #[test]
     fn unknown_required_attributes_ignore_the_entire_tag() {
-        let body = b"#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\",REQ-FUTURE-MAP=YES\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
+        let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example/key?token=secret
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"#;
         let plan = plan_hls_media_playlist(BASE_URL, body)
             .expect("unknown REQ-* attributes make their containing tag ignorable");
         assert!(

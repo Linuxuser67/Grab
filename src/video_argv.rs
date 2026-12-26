@@ -1866,7 +1866,7 @@ mod dash_merge_metadata_control_tests {
             Path::new("video.mp4.part"),
             Path::new("audio.m4a.part"),
             Path::new("merged.mp4"),
-            "https://example.com/watch\\r\\nInjected: value\\u{001b}\\t",
+            "https://example.com/watch\r\nInjected: value\u{001b}\t",
         );
         let metadata = args
             .windows(2)

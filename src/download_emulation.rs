@@ -516,9 +516,10 @@ impl EmulatedClient {
                 }
                 Ok(Err(error)) => {
                     reservation.complete(true);
+                    let safe_error = error.without_url();
                     return Err(EmulatedSendError::Failed {
-                        message: error.to_string(),
-                        source: Some(Box::new(error)),
+                        message: safe_error.to_string(),
+                        source: Some(Box::new(safe_error)),
                     });
                 }
                 Ok(Ok(response)) => response,
@@ -1982,6 +1983,43 @@ mod retry_plan_tests {
             )
             .is_none(),
             "no retry may start after its original deadline"
+        );
+    }
+}
+
+#[cfg(test)]
+mod transport_error_redaction_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn emulated_transport_error_does_not_disclose_signed_url() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("reserve local connection-refused port");
+        let address = listener.local_addr().expect("read local port");
+        drop(listener);
+
+        let url = Url::parse(&format!(
+            "http://{address}/segment.ts?token=synthetic-secret"
+        ))
+        .expect("signed fixture URL");
+        let client = EmulatedClient::new(None, None, None).expect("build browser-emulated client");
+        let error = client
+            .send(
+                client.request_with_origin(&url, SourceHeaders::default()),
+                &url,
+                Duration::from_secs(2),
+            )
+            .await
+            .expect_err("the reserved local port has no listener");
+
+        let EmulatedSendError::Failed { message, source } = error else {
+            panic!("connection refusal should preserve its transport cause");
+        };
+        assert!(source.is_some(), "the transport source remains available");
+        assert!(
+            !message.contains("synthetic-secret"),
+            "user-facing transport diagnostics must not disclose signed URL queries: {message}"
         );
     }
 }

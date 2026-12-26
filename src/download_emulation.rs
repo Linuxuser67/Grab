@@ -301,7 +301,7 @@ impl EmulatedClient {
     }
 
     fn record_emulated_failure(&self) {
-        let _ = self.consecutive_failures.fetch_update(
+        let _ = self.consecutive_failures.try_update(
             Ordering::AcqRel,
             Ordering::Acquire,
             |failures| Some(failures.saturating_add(1)),

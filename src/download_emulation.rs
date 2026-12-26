@@ -1,12 +1,12 @@
 //! Browser-fingerprint retry for requests a bot filter rejected.
 //!
-//! Only the retry uses primp; every ordinary request stays on reqwest. The
-//! retry is deliberately one-shot and non-redirecting: the URL was already
-//! accepted by Grab's guarded client, and the caller keeps the original error
-//! when it fails.
+//! Only browser-emulated retries use primp; ordinary requests stay on reqwest.
+//! Emulated sends are non-redirecting because Grab's guarded client already
+//! accepted the URL. A shared per-attempt budget bounds rejected or failed
+//! handshakes across all cloned clients.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::cookie::CookieStore as _;
@@ -21,6 +21,9 @@ const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV158;
 /// outlive any short budget. Raise it out of reach; per-read timeouts and the
 /// callers' own deadlines still bound stalls and totals.
 const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Maximum consecutive rejected or failed browser-emulated handshakes per attempt.
+const MAX_CONSECUTIVE_EMULATED_FAILURES: u32 = 3;
 
 /// Source-header policy for one browser-emulated retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +126,50 @@ pub(crate) enum EmulatedSendError {
     },
 }
 
+/// Shared retry state across all cloned clients in one manifest attempt.
+/// Reservations are made before connecting so concurrent callers cannot
+/// exceed the same handshake-failure allowance.
+#[derive(Default)]
+struct EmulatedRetryBudget {
+    failures: u32,
+    in_flight: u32,
+}
+
+struct EmulatedSendReservation {
+    budget: Arc<Mutex<EmulatedRetryBudget>>,
+    finished: bool,
+}
+
+impl EmulatedSendReservation {
+    fn complete(mut self, failed: bool) {
+        self.finish(failed);
+    }
+
+    fn finish(&mut self, failed: bool) {
+        // A poisoned budget makes future reservations fail closed; Drop must
+        // not panic while cleaning up a cancelled request.
+        if let Ok(mut budget) = self.budget.lock() {
+            budget.in_flight = budget.in_flight.saturating_sub(1);
+            if failed {
+                budget.failures = budget.failures.saturating_add(1);
+            } else {
+                budget.failures = 0;
+            }
+        }
+        self.finished = true;
+    }
+}
+
+impl Drop for EmulatedSendReservation {
+    fn drop(&mut self) {
+        // Cancellation while waiting for response headers also consumes a
+        // failed-handshake slot.
+        if !self.finished {
+            self.finish(true);
+        }
+    }
+}
+
 /// One attempt's browser-emulated client.
 #[derive(Clone)]
 pub(crate) struct EmulatedClient {
@@ -143,6 +190,9 @@ pub(crate) struct EmulatedClient {
     /// Shared through `Arc` so every clone of the attempt's client competes
     /// for the same one-shot budget.
     retry_spent: Arc<AtomicBool>,
+    /// Consecutive failed/rejected emulated sends and in-flight reservations.
+    /// Shared across every clone used by manifest resources.
+    retry_budget: Arc<Mutex<EmulatedRetryBudget>>,
 }
 
 impl EmulatedClient {
@@ -275,6 +325,7 @@ impl EmulatedClient {
             jar,
             proxy_no_proxy,
             retry_spent: Arc::new(AtomicBool::new(false)),
+            retry_budget: Arc::new(Mutex::new(EmulatedRetryBudget::default())),
         })
     }
 
@@ -292,6 +343,27 @@ impl EmulatedClient {
             EmulatedRequestKind::Subresource,
             resolver,
         )
+    }
+
+    fn reserve_emulated_send(&self) -> Result<EmulatedSendReservation, EmulatedSendError> {
+        let mut budget = self
+            .retry_budget
+            .lock()
+            .map_err(|_| EmulatedSendError::Failed {
+                message: "The browser-emulated retry budget is unavailable".to_string(),
+                source: None,
+            })?;
+        if budget.failures.saturating_add(budget.in_flight) >= MAX_CONSECUTIVE_EMULATED_FAILURES {
+            return Err(EmulatedSendError::Failed {
+                message: "The browser-emulated retry budget is spent".to_string(),
+                source: None,
+            });
+        }
+        budget.in_flight += 1;
+        Ok(EmulatedSendReservation {
+            budget: Arc::clone(&self.retry_budget),
+            finished: false,
+        })
     }
 
     /// Claim the attempt's single browser-emulated retry.
@@ -432,15 +504,29 @@ impl EmulatedClient {
                     source: None,
                 })?;
         }
+        let reservation = self.reserve_emulated_send()?;
+
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let response = tokio::time::timeout(timeout, request.read_timeout(timeout).send())
-            .await
-            .map_err(|_| EmulatedSendError::TimedOut)?
-            .map_err(|error| EmulatedSendError::Failed {
-                message: error.to_string(),
-                source: Some(Box::new(error)),
-            })?;
+        let response =
+            match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await {
+                Err(_) => {
+                    reservation.complete(true);
+                    return Err(EmulatedSendError::TimedOut);
+                }
+                Ok(Err(error)) => {
+                    reservation.complete(true);
+                    return Err(EmulatedSendError::Failed {
+                        message: error.to_string(),
+                        source: Some(Box::new(error)),
+                    });
+                }
+                Ok(Ok(response)) => response,
+            };
+        reservation.complete(matches!(
+            response.status(),
+            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
+        ));
         // reqwest's clients update the attempt jar automatically; the retry
         // must not lose a rotated session cookie.
         if let Some(jar) = self.jar.as_ref() {
@@ -667,6 +753,215 @@ impl primp::dns::Resolve for EmulatedResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn consecutive_rejected_emulation_retries_are_bounded_and_success_resets_them() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind emulated rejection proxy");
+        let address = listener
+            .local_addr()
+            .expect("emulated rejection proxy address");
+        let proxy_host = "retry-proxy.example.test";
+        let proxy_url = format!("http://{proxy_host}:{}", address.port());
+        let proxy = test_proxy(&proxy_url, "");
+        let (resolver, resolution_hits) =
+            EmulatedResolver::with_dns_override(proxy_host, vec![address]);
+        let server = tokio::spawn(async move {
+            let mut served = 0;
+            for index in 0..7 {
+                let accepted = tokio::time::timeout(
+                    if index == 6 {
+                        Duration::from_secs(1)
+                    } else {
+                        Duration::from_secs(5)
+                    },
+                    listener.accept(),
+                )
+                .await;
+                let Ok(Ok((mut socket, _))) = accepted else {
+                    break;
+                };
+                served += 1;
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let count = socket
+                        .read(&mut chunk)
+                        .await
+                        .expect("read emulated proxy request");
+                    assert_ne!(count, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..count]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let status = if index == 2 {
+                    "200 OK"
+                } else {
+                    "403 Forbidden"
+                };
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write emulated proxy response");
+            }
+            served
+        });
+
+        let client = EmulatedClient::new_with_test_resolver(Some(&proxy), resolver)
+            .expect("build emulated client through test proxy");
+        let cloned_client = client.clone();
+        let target = Url::parse("http://media.example.test/segment.ts").expect("target URL");
+        for (index, expected) in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::OK,
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::FORBIDDEN,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request_client = if index % 2 == 0 {
+                &client
+            } else {
+                &cloned_client
+            };
+            let response = request_client
+                .send(
+                    request_client.request(&target, false),
+                    &target,
+                    Duration::from_secs(5),
+                )
+                .await
+                .expect("retry budget should allow the next response");
+            assert_eq!(response.status(), expected);
+        }
+
+        let error = cloned_client
+            .send(
+                cloned_client.request(&target, false),
+                &target,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("the fourth consecutive rejection must not start another handshake");
+        assert!(
+            error.to_string().contains("budget"),
+            "expected the bounded retry budget to refuse another handshake: {error}"
+        );
+        assert!(
+            !resolution_hits
+                .lock()
+                .expect("resolver call tracker")
+                .is_empty(),
+            "the emulated client must resolve the configured test proxy"
+        );
+        assert_eq!(
+            server.await.expect("emulated rejection proxy task"),
+            6,
+            "the retry budget should stop the seventh handshake before it reaches the proxy"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn concurrent_emulated_sends_share_the_failure_budget() {
+        use futures_util::future::join_all;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind concurrent emulation proxy");
+        let address = listener
+            .local_addr()
+            .expect("concurrent emulation proxy address");
+        let proxy_host = "concurrent-retry-proxy.example.test";
+        let proxy_url = format!("http://{proxy_host}:{}", address.port());
+        let proxy = test_proxy(&proxy_url, "");
+        let (resolver, _) = EmulatedResolver::with_dns_override(proxy_host, vec![address]);
+
+        let server = tokio::spawn(async move {
+            let mut sockets = Vec::new();
+            for _ in 0..3 {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .expect("three in-budget requests must connect")
+                        .expect("accept emulated proxy request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let count = socket
+                        .read(&mut chunk)
+                        .await
+                        .expect("read concurrent emulated request");
+                    assert_ne!(count, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..count]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                sockets.push(socket);
+            }
+
+            for mut socket in sockets {
+                socket
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .expect("reject concurrent emulated request");
+            }
+
+            let extra_request = tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                .await
+                .is_ok_and(|accepted| accepted.is_ok());
+            if extra_request { 4 } else { 3 }
+        });
+
+        let client = EmulatedClient::new_with_test_resolver(Some(&proxy), resolver)
+            .expect("build concurrent emulated client through test proxy");
+        let target = Url::parse("http://media.example.test/segment.ts").expect("target URL");
+        let results = join_all((0..4).map(|_| {
+            let client = client.clone();
+            let target = target.clone();
+            async move {
+                let request = client.request(&target, false);
+                client.send(request, &target, Duration::from_secs(5)).await
+            }
+        }))
+        .await;
+
+        assert_eq!(
+            results.iter().filter(|result| result.is_ok()).count(),
+            3,
+            "at most three concurrent rejected handshakes may be in flight"
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| {
+                    result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|error| error.to_string().contains("budget"))
+                })
+                .count(),
+            1,
+            "the excess concurrent request must be refused by the shared budget"
+        );
+        assert_eq!(
+            server.await.expect("concurrent emulation proxy task"),
+            3,
+            "only the three reserved requests may reach the proxy"
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn streamed_emulated_body_outlives_the_header_timeout() {

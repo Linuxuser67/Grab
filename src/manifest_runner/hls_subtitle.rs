@@ -431,7 +431,9 @@ async fn open_live_subtitle_sidecar(
         }
     }
     let file = options.open(path).await.map_err(|error| {
-        ManifestRunError::Failed(format!("Could not open the live subtitle cue sidecar: {error}"))
+        ManifestRunError::Failed(format!(
+            "Could not open the live subtitle cue sidecar: {error}"
+        ))
     })?;
     let metadata = file.metadata().await.map_err(|error| {
         ManifestRunError::Failed(format!(
@@ -1690,8 +1692,7 @@ caption.vtt
         let link = directory.path().join("live.vtt");
         std::os::unix::fs::symlink(&target, &link).expect("create sidecar symlink");
 
-        let result =
-            open_live_subtitle_sidecar(&link, LiveSubtitleSidecarOpenMode::Append).await;
+        let result = open_live_subtitle_sidecar(&link, LiveSubtitleSidecarOpenMode::Append).await;
         assert!(
             result.is_err(),
             "the final append descriptor open must refuse a symlink"
@@ -1710,8 +1711,7 @@ caption.vtt
         let link = directory.path().join("live.vtt");
         std::os::unix::fs::symlink(&target, &link).expect("create sidecar symlink");
 
-        let result =
-            open_live_subtitle_sidecar(&link, LiveSubtitleSidecarOpenMode::Repair).await;
+        let result = open_live_subtitle_sidecar(&link, LiveSubtitleSidecarOpenMode::Repair).await;
         assert!(
             result.is_err(),
             "the final repair descriptor open must refuse a symlink"

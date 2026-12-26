@@ -1143,14 +1143,18 @@ impl DownloadManager {
         } else {
             match st.last_total {
                 Some((t, estimated)) if t > 0 => {
-                    // Counts still feed the block map while the byte estimate
-                    // owns the detail text.
-                    if let Some((completed, planned)) =
-                        resources.filter(|(_, planned)| *planned > 0)
-                    {
-                        item.merge_manifest_counts(completed, planned);
-                    }
-                    let frac = (downloaded as f64 / t as f64).clamp(0.0, 1.0);
+                    // Resource counts own the bar and block map together; the
+                    // byte estimate only moves the bar before counts arrive.
+                    let counts = resources
+                        .filter(|(_, planned)| *planned > 0)
+                        .map(|(completed, planned)| item.merge_manifest_counts(completed, planned))
+                        .or_else(|| item.manifest_counts().filter(|(_, planned)| *planned > 0));
+                    let frac = match counts {
+                        Some((completed, planned)) => {
+                            (completed as f64 / planned as f64).clamp(0.0, 1.0)
+                        }
+                        None => (downloaded as f64 / t as f64).clamp(0.0, 1.0),
+                    };
                     item.set_progress(frac);
                     if !st.phase_owned {
                         let eta = if bps > 0.0 {

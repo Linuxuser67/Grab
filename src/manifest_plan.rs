@@ -21,7 +21,8 @@ use crate::media_types::{
 #[derive(Debug)]
 pub(crate) struct HlsMasterDownloadPlan {
     pub(crate) video_url: Url,
-    /// `BANDWIDTH` of the selected variant, kept for size estimation.
+    /// Declared average (else peak) bandwidth of the selected variant, kept
+    /// for size estimation.
     pub(crate) video_bandwidth: u64,
     pub(crate) audio_url: Option<Url>,
     pub(crate) subtitle_url: Option<Url>,
@@ -897,7 +898,7 @@ pub(crate) fn download_plan(
             Ok(ManifestDownloadPlan::HlsMaster(Box::new(
                 HlsMasterDownloadPlan {
                     video_url: variant.url.clone(),
-                    video_bandwidth: variant.bandwidth,
+                    video_bandwidth: variant.average_bandwidth.unwrap_or(variant.bandwidth),
                     audio_url: selected_audio.and_then(|rendition| rendition.url.clone()),
                     subtitle_url: selected_subtitle.map(|rendition| rendition.url.clone()),
                     subtitle_language: selected_subtitle

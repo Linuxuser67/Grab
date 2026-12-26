@@ -434,8 +434,9 @@ pub(crate) struct HlsPlan {
     /// Highest `EXT-X-BITRATE` (kbps) the source declared, kept because the
     /// localized journal drops per-segment bitrate.
     pub(crate) declared_bitrate_kbps: Option<u64>,
-    /// `BANDWIDTH` of the selected master variant, when this plan came from a
-    /// multivariant playlist. Used only to estimate a finite download's size.
+    /// Declared average (else peak) bandwidth of the selected master variant,
+    /// when this plan came from a multivariant playlist. Used only to estimate
+    /// a finite download's size.
     pub(crate) variant_bandwidth_bps: Option<u64>,
 }
 

@@ -140,7 +140,10 @@ mod tests {
 
     #[tokio::test]
     async fn empty_chunks_cannot_keep_a_stream_alive_past_its_deadline() {
-        let chunks = stream::repeat(Ok::<_, &'static str>(Vec::<u8>::new()));
+        let chunks = stream::unfold((), |_| async {
+            tokio::task::yield_now().await;
+            Some((Ok::<_, &'static str>(Vec::<u8>::new()), ()))
+        });
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(10);
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(1),

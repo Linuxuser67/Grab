@@ -72,17 +72,28 @@ fn identity_from_file(file: &std::fs::File) -> std::io::Result<DestinationIdenti
     }
 }
 
-fn identity_from_path(path: &Path) -> std::io::Result<DestinationIdentity> {
+fn open_regular_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        // O_NONBLOCK: a swapped-in FIFO must fail the is_file check in
-        // identity_from_file instead of blocking the rollback worker.
+        // O_NONBLOCK: a swapped-in FIFO must fail the regular-file check instead
+        // of blocking the publication worker.
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     }
     let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "staged source is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn identity_from_path(path: &Path) -> std::io::Result<DestinationIdentity> {
+    let file = open_regular_file_no_follow(path)?;
     identity_from_file(&file)
 }
 
@@ -96,14 +107,13 @@ fn verify_destination_identity(path: &Path, expected: DestinationIdentity) -> st
     Ok(())
 }
 
-/// Capture a path identity without occupying an async runtime worker.
+/// Open the staged source without occupying an async runtime worker.
 ///
-/// Path inspection can block on network and FUSE filesystems, so callers in
-/// async publication paths must use this wrapper rather than
-/// `identity_from_path` directly.
-async fn identity_from_path_blocking(path: &Path) -> std::io::Result<DestinationIdentity> {
+/// A retained descriptor both proves the source is a regular file and avoids
+/// reopening a path that may be replaced before an EXDEV fallback copy.
+async fn open_regular_file_no_follow_blocking(path: &Path) -> std::io::Result<std::fs::File> {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || identity_from_path(&path))
+    tokio::task::spawn_blocking(move || open_regular_file_no_follow(&path))
         .await
         .map_err(std::io::Error::other)?
 }
@@ -310,11 +320,10 @@ fn copy_staged_bytes(
 /// The returned temporary is not visible under the final name. Persist it with
 /// no-clobber semantics only after the copy and file sync have succeeded.
 fn prepare_destination_copy(
-    source: &Path,
+    mut source_file: std::fs::File,
     destination: &Path,
     gate: &crate::attempt_gate::AttemptGate,
 ) -> std::io::Result<Option<tempfile::NamedTempFile>> {
-    let mut source_file = std::fs::File::open(source)?;
     let permissions = source_file.metadata()?.permissions();
     let mut temporary = crate::file_names::publish_temp_for(destination)?;
     if !copy_staged_bytes(&mut source_file, temporary.as_file_mut(), gate)? {
@@ -504,7 +513,8 @@ pub(crate) async fn publish(
         return Ok(ManifestPublishOutcome::Aborted);
     }
 
-    let source_identity = identity_from_path_blocking(source).await?;
+    let source_file = open_regular_file_no_follow_blocking(source).await?;
+    let source_identity = identity_from_file(&source_file)?;
     match crate::file_names::rename_noreplace_same_device(source, destination) {
         Ok(()) => {
             let pending = PendingDestination::new(
@@ -520,11 +530,10 @@ pub(crate) async fn publish(
     }
 
     let mut cancellation = DiscardOnDrop::new(Arc::clone(gate));
-    let source_for_copy = source.to_path_buf();
     let destination_for_copy = destination.to_path_buf();
     let copy_gate = Arc::clone(gate);
     let temporary = tokio::task::spawn_blocking(move || {
-        prepare_destination_copy(&source_for_copy, &destination_for_copy, &copy_gate)
+        prepare_destination_copy(source_file, &destination_for_copy, &copy_gate)
     })
     .await
     .map_err(std::io::Error::other)??;
@@ -562,6 +571,14 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("identity check must not block on a FIFO");
         assert!(result.is_err(), "a FIFO is not a publishable regular file");
+    }
+
+    fn prepare_destination_copy_from_path(
+        source: &Path,
+        destination: &Path,
+        gate: &crate::attempt_gate::AttemptGate,
+    ) -> std::io::Result<Option<tempfile::NamedTempFile>> {
+        prepare_destination_copy(open_regular_file_no_follow(source)?, destination, gate)
     }
 
     struct DiscardAfterFirstWrite<'a> {
@@ -713,7 +730,7 @@ mod tests {
         std::fs::write(&source, &contents).unwrap();
         let gate = crate::attempt_gate::AttemptGate::new();
 
-        let temporary = prepare_destination_copy(&source, &destination, &gate)
+        let temporary = prepare_destination_copy_from_path(&source, &destination, &gate)
             .unwrap()
             .expect("copy should prepare while the gate is active");
 
@@ -761,7 +778,7 @@ mod tests {
         std::fs::write(&source, b"source").unwrap();
         std::fs::write(&destination, b"user file").unwrap();
         let gate = crate::attempt_gate::AttemptGate::new();
-        let temporary = prepare_destination_copy(&source, &destination, &gate)
+        let temporary = prepare_destination_copy_from_path(&source, &destination, &gate)
             .unwrap()
             .expect("temporary copy should complete");
 
@@ -796,7 +813,7 @@ mod tests {
         let gate = crate::attempt_gate::AttemptGate::new();
         assert!(gate.discard());
 
-        let temporary = prepare_destination_copy(&source, &destination, &gate)
+        let temporary = prepare_destination_copy_from_path(&source, &destination, &gate)
             .expect("discard is a normal cancellation");
 
         assert!(temporary.is_none());
@@ -998,7 +1015,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &source).expect("create staged source symlink");
 
         let gate = crate::attempt_gate::AttemptGate::new();
-        let result = prepare_destination_copy(&source, &destination, &gate);
+        let result = prepare_destination_copy_from_path(&source, &destination, &gate);
 
         assert!(
             result.is_err(),

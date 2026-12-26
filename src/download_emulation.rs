@@ -1,9 +1,9 @@
 //! Browser-fingerprint retry for requests a bot filter rejected.
 //!
-//! Only the retry uses primp; every ordinary request stays on reqwest. The
-//! retry is deliberately one-shot and non-redirecting: the URL was already
-//! accepted by Grab's guarded client, and the caller keeps the original error
-//! when it fails.
+//! Only browser-emulated retries use primp; ordinary requests stay on reqwest.
+//! Emulated sends are non-redirecting because Grab's guarded client already
+//! accepted the URL. A shared per-attempt budget bounds rejected or failed
+//! handshakes across all cloned clients.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -353,9 +353,7 @@ impl EmulatedClient {
                 message: "The browser-emulated retry budget is unavailable".to_string(),
                 source: None,
             })?;
-        if budget.failures.saturating_add(budget.in_flight)
-            >= MAX_CONSECUTIVE_EMULATED_FAILURES
-        {
+        if budget.failures.saturating_add(budget.in_flight) >= MAX_CONSECUTIVE_EMULATED_FAILURES {
             return Err(EmulatedSendError::Failed {
                 message: "The browser-emulated retry budget is spent".to_string(),
                 source: None,
@@ -914,14 +912,16 @@ mod tests {
 
             for mut socket in sockets {
                 socket
-                    .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
                     .await
                     .expect("reject concurrent emulated request");
             }
 
             let extra_request = tokio::time::timeout(Duration::from_secs(1), listener.accept())
                 .await
-                .is_ok_and(Result::is_ok);
+                .is_ok_and(|accepted| accepted.is_ok());
             if extra_request { 4 } else { 3 }
         });
 

@@ -1776,3 +1776,47 @@ async fn hash_file_range_refuses_a_symlinked_source() {
         "the regular source hashes to its sha256"
     );
 }
+
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn manifest_writer_checkpoint_is_created_with_owner_only_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    struct UmaskGuard(libc::mode_t);
+    impl Drop for UmaskGuard {
+        fn drop(&mut self) {
+            // SAFETY: this test restores the process umask it captured before
+            // changing it, and the repository runs Rust tests serially.
+            unsafe {
+                libc::umask(self.0);
+            }
+        }
+    }
+
+    // Force the old create_new path to expose its default 0666 mode. This
+    // makes the regression independent of the runner's ambient umask.
+    let previous_umask = unsafe { libc::umask(0) };
+    let _umask_guard = UmaskGuard(previous_umask);
+
+    let directory = tempfile::tempdir().expect("create checkpoint directory");
+    let checkpoint_path = directory.path().join("track.checkpoint.json");
+    let checkpoint = WriterCheckpoint {
+        version: 1,
+        plan_fingerprint: "synthetic-plan".to_string(),
+        next_resource_index: 0,
+        committed_offset: 0,
+        append_only: false,
+    };
+
+    persist_checkpoint(&checkpoint_path, directory.path(), &checkpoint)
+        .await
+        .expect("persist manifest writer checkpoint");
+
+    let metadata = std::fs::metadata(&checkpoint_path).expect("inspect checkpoint mode");
+    assert_eq!(
+        metadata.permissions().mode() & 0o777,
+        0o600,
+        "manifest writer checkpoints must be private from their first inode"
+    );
+}

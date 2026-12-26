@@ -5939,8 +5939,7 @@ mod destination_part_tests {
             .and_then(|key| key.uri.as_deref())
             .expect("localized playlist has an AES key URI")
             .to_string();
-        std::fs::write(regular_dir.join(&staged_key), KEY)
-            .expect("write regular staged AES key");
+        std::fs::write(regular_dir.join(&staged_key), KEY).expect("write regular staged AES key");
         std::os::unix::fs::symlink(&external_key, symlink_dir.join(&staged_key))
             .expect("stage key symlink");
         let segment_name = regular_accumulator

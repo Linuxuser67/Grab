@@ -465,13 +465,11 @@ impl EmulatedClient {
                 }
                 Ok(Ok(response)) => response,
             };
-        if matches!(
+        let blocked = matches!(
             response.status(),
             reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-        ) {
-            // Keep the reservation: 403/429 are the statuses that consume the
-            // consecutive browser-emulation retry budget.
-        } else {
+        );
+        if !blocked {
             // A response that is not blocked by the retryable bot-filter
             // statuses breaks the consecutive failure streak for this attempt.
             self.consecutive_failures.store(0, Ordering::Release);

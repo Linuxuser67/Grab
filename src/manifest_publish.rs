@@ -987,7 +987,6 @@ mod tests {
         );
     }
 
-
     #[test]
     #[cfg(unix)]
     fn destination_copy_refuses_a_symlinked_staged_source() {
@@ -1005,12 +1004,14 @@ mod tests {
             result.is_err(),
             "the EXDEV copy must not follow a staged source symlink"
         );
-        assert!(!destination.exists(), "the final destination remains absent");
+        assert!(
+            !destination.exists(),
+            "the final destination remains absent"
+        );
         assert_eq!(
             std::fs::read(&target).expect("read target"),
             b"external bytes",
             "refusing the symlink must not modify its target"
         );
     }
-
 }

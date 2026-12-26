@@ -910,7 +910,7 @@ mod bare_line_ending_tests {
             "GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid\r\nProxy-Authorization: {authorization}\r\nX-Note: safe\nProxy-Authorization: injected\r\n\r\n"
         );
         assert!(
-            !proxy_authorization_matches(header.as_bytes(), &authorization),
+            !proxy_authorization_matches(header.as_bytes(), authorization),
             "a bare LF must not conceal an extra header line from the authentication parser"
         );
     }
@@ -922,7 +922,7 @@ mod bare_line_ending_tests {
             "GET http://example.invalid/ HTTP/1.1\r\nHost: example.invalid\r\nProxy-Authorization: {authorization}\r\nX-Note: safe\rInjected: value\r\n\r\n"
         );
         assert!(
-            !proxy_authorization_matches(header.as_bytes(), &authorization),
+            !proxy_authorization_matches(header.as_bytes(), authorization),
             "a bare CR must not be accepted as part of a forwarded header line"
         );
     }

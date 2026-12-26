@@ -898,3 +898,32 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod bare_line_ending_tests {
+    use super::proxy_authorization_matches;
+
+    #[test]
+    fn proxy_authorization_rejects_bare_lf_in_forwarded_headers() {
+        let authorization = proxy_authorization_header("test-token");
+        let header = format!(
+            "GET http://example.invalid/ HTTP/1.1\\r\\nHost: example.invalid\\r\\nProxy-Authorization: {authorization}\\r\\nX-Note: safe\\nProxy-Authorization: injected\\r\\n\\r\\n"
+        );
+        assert!(
+            !proxy_authorization_matches(header.as_bytes(), &authorization),
+            "a bare LF must not conceal an extra header line from the authentication parser"
+        );
+    }
+
+    #[test]
+    fn proxy_authorization_rejects_bare_cr_in_forwarded_headers() {
+        let authorization = proxy_authorization_header("test-token");
+        let header = format!(
+            "GET http://example.invalid/ HTTP/1.1\\r\\nHost: example.invalid\\r\\nProxy-Authorization: {authorization}\\r\\nX-Note: safe\\rInjected: value\\r\\n\\r\\n"
+        );
+        assert!(
+            !proxy_authorization_matches(header.as_bytes(), &authorization),
+            "a bare CR must not be accepted as part of a forwarded header line"
+        );
+    }
+}

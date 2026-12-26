@@ -3337,6 +3337,7 @@ fn old_add_body_without_captions_still_parses() {
 
 #[tokio::test]
 async fn unpaired_manifest_hint_is_dropped_before_handoff_routing() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let body = r#"{"url":"https://example.com/hls/playlist.txt","manifest_hint":"hls"}"#;

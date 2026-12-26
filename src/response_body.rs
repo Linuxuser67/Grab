@@ -149,10 +149,7 @@ mod tests {
         .await
         .expect("the test guard must bound a broken empty-chunk reader");
 
-        assert!(matches!(
-            result,
-            Err(BoundedBodyError::DeadlineExceeded)
-        ));
+        assert!(matches!(result, Err(BoundedBodyError::DeadlineExceeded)));
     }
 
     #[tokio::test]

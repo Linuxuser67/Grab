@@ -446,12 +446,9 @@ impl EmulatedClient {
 
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let response = match tokio::time::timeout(
-            timeout,
-            request.read_timeout(timeout).send(),
-        )
-        .await
-        {
+        let response =
+            match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await
+            {
             Ok(Ok(response)) => response,
             Err(_) => {
                 let _ = self.rejected.fetch_update(
@@ -481,11 +478,11 @@ impl EmulatedClient {
             response.status(),
             reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
         ) {
-            let _ = self.rejected.fetch_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |failures| Some(failures.saturating_add(1)),
-            );
+            let _ = self
+                .rejected
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |failures| {
+                    Some(failures.saturating_add(1))
+                });
         }
 
         // reqwest's clients update the attempt jar automatically; the retry

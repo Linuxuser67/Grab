@@ -590,7 +590,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("create download directory");
         let stale = directory
             .path()
-            .join(".episode.mkv.publish-stale123.partial");
+            .join(".episode.mkv.grab-publish-stale123.partial");
         std::fs::write(&stale, b"orphaned media").expect("write stale temporary");
         std::fs::File::open(&stale)
             .expect("open stale temporary")
@@ -602,7 +602,7 @@ mod tests {
         let startup_started_at = std::time::SystemTime::now();
         let fresh = directory
             .path()
-            .join(".episode.mkv.publish-fresh123.partial");
+            .join(".episode.mkv.grab-publish-fresh123.partial");
         std::fs::write(&fresh, b"active media").expect("write fresh temporary");
         std::fs::File::open(&fresh)
             .expect("open fresh temporary")

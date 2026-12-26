@@ -3758,7 +3758,7 @@ segment.ts
         );
 
         let mut body = String::from(
-            "#EXTM3U\n             #EXT-X-TARGETDURATION:2\n             #EXT-X-MEDIA-SEQUENCE:1\n             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n",
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n",
         );
         if extra_tag.starts_with("#EXT-X-MAP:") {
             body.push_str(extra_tag);
@@ -3813,7 +3813,7 @@ segment.ts
             })
             .collect();
         let body = format!(
-            "#EXTM3U\n             #EXT-X-TARGETDURATION:2\n             #EXT-X-MEDIA-SEQUENCE:1\n             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n             #EXTINF:1.0,\nsegment.m4s\n             {reports}"
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXTINF:1.0,\nsegment.m4s\n{reports}"
         );
         assert!(
             plan_hls_media_playlist(BASE, body.as_bytes()).is_err(),

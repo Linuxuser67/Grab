@@ -851,6 +851,16 @@ async fn apply_live_hls_snapshot_step(
             if intent == crate::video::StopIntent::Finish {
                 recover_staged_live_hls_prefix(track, update, other_rendition_bytes, &playlist_url)
                     .await?;
+                // `abort` delivered Finish, so appending with it would stop
+                // immediately; keep the recovered prefix visible in dest.
+                let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
+                let append_outcome =
+                    append_live_hls_destination_part(track, &mut append_abort).await?;
+                if let Some(append_intent) = append_outcome {
+                    return Ok(LiveHlsApplyOutcome::Snapshot(
+                        LiveHlsSnapshotOutcome::Stopped(append_intent),
+                    ));
+                }
             }
             return Ok(LiveHlsApplyOutcome::Snapshot(
                 LiveHlsSnapshotOutcome::Stopped(intent),
@@ -3469,8 +3479,7 @@ mod destination_part_tests {
         )
         .expect("persist live destination plan");
         // Segments 0 and 1 are fully staged; 2's fetch is what Finish interrupts.
-        let (staged_bodies, _) =
-            stage_update_resources(&plan.resources[..2], &video_dir, 40).await;
+        let (staged_bodies, _) = stage_update_resources(&plan.resources[..2], &video_dir, 40).await;
         let expected = staged_bodies.concat();
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
         track.directory = video_dir;

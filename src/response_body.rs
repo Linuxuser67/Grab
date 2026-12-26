@@ -56,6 +56,9 @@ where
     let mut body = Vec::new();
     let mut body_len = 0_u64;
     loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(BoundedBodyError::DeadlineExceeded);
+        }
         let next = tokio::time::timeout_at(deadline, stream.next())
             .await
             .map_err(|_| BoundedBodyError::DeadlineExceeded)?;
@@ -136,6 +139,20 @@ mod tests {
             .expect_err("a stalled response must not outlive its deadline");
 
         assert!(matches!(error, BoundedBodyError::DeadlineExceeded));
+    }
+
+    #[tokio::test]
+    async fn empty_chunks_cannot_keep_a_stream_alive_past_its_deadline() {
+        let chunks = stream::repeat(Ok::<_, &'static str>(Vec::<u8>::new()));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(10);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            read_bounded_stream(chunks, None, 12, deadline),
+        )
+        .await
+        .expect("the test guard must bound a broken empty-chunk reader");
+
+        assert!(matches!(result, Err(BoundedBodyError::DeadlineExceeded)));
     }
 
     #[tokio::test]

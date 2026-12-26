@@ -449,9 +449,7 @@ impl EmulatedClient {
         // Manifest resources share one emulation client. Stop starting new
         // handshakes after repeated failures, while allowing already-started
         // concurrent requests to complete normally.
-        if self.consecutive_failures.load(Ordering::Acquire)
-            >= MAX_CONSECUTIVE_EMULATED_FAILURES
-        {
+        if self.consecutive_failures.load(Ordering::Acquire) >= MAX_CONSECUTIVE_EMULATED_FAILURES {
             return Err(EmulatedSendError::Failed {
                 message: "The browser-emulated retry budget is spent".to_string(),
                 source: None,
@@ -460,9 +458,9 @@ impl EmulatedClient {
 
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let response = match tokio::time::timeout(timeout, request.read_timeout(timeout).send())
-            .await
-        {
+        let response =
+            match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await
+            {
             Err(_) => {
                 self.record_emulated_failure();
                 return Err(EmulatedSendError::TimedOut);

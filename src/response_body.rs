@@ -139,6 +139,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_chunks_cannot_keep_a_stream_alive_past_its_deadline() {
+        let chunks = stream::repeat(Ok::<_, &'static str>(Vec::<u8>::new()));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(10);
+        let error = read_bounded_stream(chunks, None, 12, deadline)
+            .await
+            .expect_err("an infinite empty-chunk stream must stop at the shared deadline");
+
+        assert!(matches!(error, BoundedBodyError::DeadlineExceeded));
+    }
+
+    #[tokio::test]
     async fn preserves_stream_errors_for_the_caller() {
         let chunks = stream::iter([Err::<Vec<u8>, _>("broken stream")]);
         let error = read_bounded_stream(

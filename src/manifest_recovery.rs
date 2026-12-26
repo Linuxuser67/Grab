@@ -429,8 +429,7 @@ mod staging_directory_depth_tests {
         }
 
         assert!(
-            directory_has_staged_data(staging.path())
-                .expect("scan nested staging directory"),
+            directory_has_staged_data(staging.path()).expect("scan nested staging directory"),
             "a tree deeper than the safe traversal limit must be treated as staged data"
         );
     }

@@ -3221,6 +3221,64 @@ fn rewrite_dash_period(
 }
 
 #[tokio::test]
+async fn dynamic_dash_initial_snapshot_without_sequence_stays_unsupported() {
+    let root = TempRoot::new("dynamic-dash-initial-sequence");
+    let video_dir = root.path().join("video");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create dynamic DASH staging");
+
+    let initial = dynamic_dash_fixture_plan(120);
+    let representation_key = initial.representation.live_key.clone();
+    let (mut track, _) = load_dash_live_track(
+        &representation_key,
+        &video_dir,
+        Some(&initial),
+        "video-track.mp4",
+    )
+    .await
+    .expect("create empty dynamic DASH capture state");
+    assert!(
+        track.state.segments.is_empty(),
+        "the initial capture must have no committed media"
+    );
+
+    let mut malformed = initial;
+    malformed
+        .resources
+        .iter_mut()
+        .find(|resource| resource.kind == DashResourceKind::Segment)
+        .expect("fixture has a DASH media segment")
+        .segment_number = None;
+
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let transfer = LiveManifestTransfer {
+        client: &client,
+        resource_retry_client: None,
+        origin_context: None,
+        emulated: None,
+        concurrency: 3,
+        tx: &tx,
+        downloaded: &downloaded,
+    };
+
+    assert!(
+        matches!(
+            apply_dash_live_snapshot(&transfer, &malformed, &mut track, &mut abort, 0).await,
+            Err(ManifestRunError::Unsupported(_))
+        ),
+        "an unsupported initial DASH sequence must remain an error without committed media"
+    );
+    assert!(
+        track.state.segments.is_empty(),
+        "the rejected initial snapshot must not create a committed journal"
+    );
+}
+
+#[tokio::test]
 async fn dynamic_dash_refresh_without_sequence_preserves_committed_media() {
     let root = TempRoot::new("dynamic-dash-refresh-continuity");
     let fixture_dir = root.path().join("fixture");

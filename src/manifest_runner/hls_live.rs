@@ -5922,20 +5922,6 @@ mod destination_part_tests {
 "#,
         )
         .expect("plan one encrypted live segment");
-        let staged_key = plan
-            .resources
-            .iter()
-            .find(|resource| resource.kind == crate::manifest::HlsResourceKind::Key)
-            .expect("plan contains one AES-128 key resource")
-            .filename
-            .clone();
-        std::fs::write(regular_dir.join(&staged_key), KEY)
-            .expect("write regular staged AES key");
-        std::os::unix::fs::symlink(&external_key, symlink_dir.join(&staged_key))
-            .expect("stage key symlink");
-
-        let ciphertext = encrypt_segment_for_test(&KEY, &IV, b"valid encrypted segment");
-
         let mut regular_accumulator = HlsLiveAccumulator::new();
         let regular_update = regular_accumulator
             .prepare_update(&plan)
@@ -5943,6 +5929,20 @@ mod destination_part_tests {
         regular_accumulator
             .commit_update_with_budget(regular_update, 0, 0)
             .expect("commit regular-key snapshot");
+        let regular_playlist = regular_accumulator
+            .local_playlist()
+            .expect("committed regular-key playlist");
+        let staged_key = crate::manifest::resolved_hls_segment_keys(regular_playlist)
+            .expect("resolve localized AES key")
+            .first()
+            .and_then(Option::as_ref)
+            .and_then(|key| key.uri.as_deref())
+            .expect("localized playlist has an AES key URI")
+            .to_string();
+        std::fs::write(regular_dir.join(&staged_key), KEY)
+            .expect("write regular staged AES key");
+        std::os::unix::fs::symlink(&external_key, symlink_dir.join(&staged_key))
+            .expect("stage key symlink");
         let segment_name = regular_accumulator
             .local_playlist()
             .expect("committed regular-key playlist")

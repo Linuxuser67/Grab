@@ -5922,6 +5922,7 @@ mod destination_part_tests {
 "#,
         )
         .expect("plan one encrypted live segment");
+        let ciphertext = encrypt_segment_for_test(&KEY, &IV, b"valid encrypted segment");
         let mut regular_accumulator = HlsLiveAccumulator::new();
         let regular_update = regular_accumulator
             .prepare_update(&plan)

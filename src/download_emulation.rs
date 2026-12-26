@@ -785,6 +785,99 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn concurrent_emulated_sends_share_the_failure_budget() {
+        use futures_util::future::join_all;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind concurrent emulation proxy");
+        let address = listener
+            .local_addr()
+            .expect("concurrent emulation proxy address");
+        let proxy_host = "concurrent-retry-proxy.example.test";
+        let proxy_url = format!("http://{proxy_host}:{}", address.port());
+        let proxy = test_proxy(&proxy_url, "");
+        let (resolver, _) = EmulatedResolver::with_dns_override(proxy_host, vec![address]);
+
+        let server = tokio::spawn(async move {
+            let mut sockets = Vec::new();
+            for _ in 0..3 {
+                let (mut socket, _) = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    listener.accept(),
+                )
+                .await
+                .expect("three in-budget requests must connect")
+                .expect("accept emulated proxy request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let count = socket
+                        .read(&mut chunk)
+                        .await
+                        .expect("read concurrent emulated request");
+                    assert_ne!(count, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..count]);
+                    if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                        break;
+                    }
+                }
+                sockets.push(socket);
+            }
+
+            for mut socket in sockets {
+                socket
+                    .write_all(b"HTTP/1.1 403 Forbidden\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n")
+                    .await
+                    .expect("reject concurrent emulated request");
+            }
+
+            let extra_request = tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                .await
+                .is_ok_and(Result::is_ok);
+            if extra_request { 4 } else { 3 }
+        });
+
+        let client = EmulatedClient::new_with_test_resolver(Some(&proxy), resolver)
+            .expect("build concurrent emulated client through test proxy");
+        let target = Url::parse("http://media.example.test/segment.ts").expect("target URL");
+        let results = join_all((0..4).map(|_| {
+            let client = client.clone();
+            let target = target.clone();
+            async move {
+                let request = client.request(&target, false);
+                client.send(request, &target, Duration::from_secs(5)).await
+            }
+        }))
+        .await;
+
+        assert_eq!(
+            results.iter().filter(|result| result.is_ok()).count(),
+            3,
+            "at most three concurrent rejected handshakes may be in flight"
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| {
+                    result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|error| error.to_string().contains("budget"))
+                })
+                .count(),
+            1,
+            "the excess concurrent request must be refused by the shared budget"
+        );
+        assert_eq!(
+            server.await.expect("concurrent emulation proxy task"),
+            3,
+            "only the three reserved requests may reach the proxy"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn streamed_emulated_body_outlives_the_header_timeout() {
         use futures_util::StreamExt as _;
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

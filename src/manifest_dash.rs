@@ -647,15 +647,12 @@ impl DashManifestPlan {
             }
         }
 
-        self
-            .video_representations
+        self.video_representations
             .iter()
             .chain(&self.audio_representations)
             .chain(&self.subtitle_representations)
             .try_fold(0usize, |total, representation| {
-                total.checked_add(retained_addressing_bytes(
-                    &representation.source.addressing,
-                ))
+                total.checked_add(retained_addressing_bytes(&representation.source.addressing))
             })
             .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
             .ok_or_else(|| {
@@ -1011,7 +1008,8 @@ async fn expand_sidx_references(
                     .filter(|count| *count <= MAX_TOTAL_SIDX_RANGES)
                     .ok_or_else(|| {
                         SegmentIndexError::Unsupported(
-                            "The DASH manifest expands to too many indexed media ranges".to_string(),
+                            "The DASH manifest expands to too many indexed media ranges"
+                                .to_string(),
                         )
                     })?;
                 ranges.push(range);
@@ -6730,7 +6728,9 @@ mod tests {
         let result = manifest
             .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(20))
             .await;
-        server.await.expect("serve eight representation root indexes");
+        server
+            .await
+            .expect("serve eight representation root indexes");
         assert_eq!(
             requests.load(std::sync::atomic::Ordering::Relaxed),
             8,
@@ -6766,8 +6766,7 @@ mod tests {
         }
         let permitted_nested_fetches = MAX_TOTAL_SIDX_FETCHES - representation_count;
         let expected_requests = representation_count + permitted_nested_fetches * 2;
-        let (base_url, server, requests) =
-            serve_sidx_files(files, expected_requests).await;
+        let (base_url, server, requests) = serve_sidx_files(files, expected_requests).await;
         let representations: String = (0..representation_count)
             .map(|index| {
                 format!(
@@ -6792,7 +6791,9 @@ mod tests {
         let result = manifest
             .expand_segment_indexes_within_context(&client, None, None, Duration::from_secs(20))
             .await;
-        server.await.expect("serve the manifest-wide nested-index budget");
+        server
+            .await
+            .expect("serve the manifest-wide nested-index budget");
         assert!(
             matches!(result, Err(SegmentIndexError::Unsupported(_))),
             "the aggregate fetch budget must reject the index beyond the 512-resource cap"
@@ -6809,8 +6810,7 @@ mod tests {
         let reference_count = 30_000;
         let index = sidx_box(0, &vec![(0, 1); reference_count]);
         let range_end = index.len() - 1;
-        let added_ranges_bytes =
-            2 * reference_count * std::mem::size_of::<ManifestByteRange>();
+        let added_ranges_bytes = 2 * reference_count * std::mem::size_of::<ManifestByteRange>();
         let timeline_entry_count =
             (added_ranges_bytes / 4) / std::mem::size_of::<DashTimelineEntry>();
         let timeline_bytes_per_representation =

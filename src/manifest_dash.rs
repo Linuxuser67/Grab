@@ -5316,10 +5316,8 @@ mod tests {
                     request.contains(&format!("range: {expected_range}")),
                     "SIDX request must preserve its declared range: {request}"
                 );
-                let request_number = server_requests.fetch_add(
-                    1,
-                    std::sync::atomic::Ordering::Relaxed,
-                ) + 1;
+                let request_number =
+                    server_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 let range = expected_range
                     .strip_prefix("bytes=")
                     .expect("expected SIDX byte range");
@@ -7018,8 +7016,12 @@ mod tests {
             indexed_representation_count,
             "the parser should retain all indexed audio representations"
         );
-        let (base_url, server, requests) =
-            serve_sidx_responses(index, format!("bytes=0-{range_end}"), indexed_representation_count).await;
+        let (base_url, server, requests) = serve_sidx_responses(
+            index,
+            format!("bytes=0-{range_end}"),
+            indexed_representation_count,
+        )
+        .await;
         for (index, representation) in manifest.audio_representations.iter_mut().enumerate() {
             representation.source.base_url = Url::parse(&format!("{base_url}index-{index}.mp4"))
                 .expect("loopback indexed audio URL");

@@ -144,11 +144,11 @@ fn validate_existing_marker(marker_path: &Path, fingerprint: &str) -> Result<(),
     Ok(())
 }
 
+const MAX_STAGING_DIRECTORY_SCAN_DEPTH: usize = 8;
+
 /// Only the staging ownership marker and empty directories are harmless when
 /// adopting a fresh stage. Symlinks and special files are treated as data so
 /// an unrecognized entry can never be silently overwritten or discarded.
-const MAX_STAGING_DIRECTORY_SCAN_DEPTH: usize = 8;
-
 /// Only recurse through a bounded number of staging-directory levels. Treat
 /// an unexpectedly deep tree as staged data so recovery never adopts or
 /// overwrites a hierarchy it could not inspect completely.

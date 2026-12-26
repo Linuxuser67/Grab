@@ -429,7 +429,6 @@ async fn truncate_live_subtitle_sidecar(
     options.write(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let file = options.open(&path).await.map_err(|error| {
@@ -678,7 +677,6 @@ impl LiveSubtitleSidecar {
         options.create(true).append(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt as _;
             options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
         let mut file = options

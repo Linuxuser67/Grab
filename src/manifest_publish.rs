@@ -1028,6 +1028,7 @@ mod tests {
             b"external bytes",
             "refusing the symlink must not modify its target"
         );
+    }
 
     #[test]
     #[cfg(unix)]
@@ -1059,6 +1060,5 @@ mod tests {
             b"external bytes",
             "replacing the staged path must not redirect the copy"
         );
-    }
     }
 }

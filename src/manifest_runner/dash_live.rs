@@ -910,6 +910,27 @@ pub(super) async fn apply_dash_live_snapshot(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     other_rendition_bytes: u64,
 ) -> Result<DashLiveUpdateOutcome, ManifestRunError> {
+    let has_committed_media = !track.state.segments.is_empty() || other_rendition_bytes > 0;
+    match apply_dash_live_snapshot_inner(transfer, plan, track, abort, other_rendition_bytes).await {
+        Err(error @ ManifestRunError::Unsupported(_)) if has_committed_media => {
+            tracing::warn!(
+                representation = %plan.representation.live_key,
+                error = %error,
+                "dynamic DASH refresh failed; preserving committed media"
+            );
+            Ok(DashLiveUpdateOutcome::ContinuityLost)
+        }
+        result => result,
+    }
+}
+
+async fn apply_dash_live_snapshot_inner(
+    transfer: &LiveManifestTransfer<'_>,
+    plan: &DashRepresentationPlan,
+    track: &mut DashLiveTrack,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+    other_rendition_bytes: u64,
+) -> Result<DashLiveUpdateOutcome, ManifestRunError> {
     let client = transfer.client;
     let connections = transfer.concurrency;
     let tx = transfer.tx;

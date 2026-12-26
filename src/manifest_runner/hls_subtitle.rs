@@ -411,7 +411,6 @@ pub(super) async fn live_sidecar_timestamp_map_applied(staging: &Path) -> bool {
         .is_some_and(|progress| progress.timestamp_map_applied)
 }
 
-
 /// Open the live cue sidecar without following a swapped symlink or blocking
 /// on a special file. The opened descriptor is authoritative for file type.
 async fn open_live_subtitle_sidecar(

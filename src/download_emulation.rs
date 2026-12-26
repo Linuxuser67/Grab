@@ -669,6 +669,80 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]
+    async fn consecutive_rejected_emulation_retries_are_bounded_and_success_resets_them() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind emulated rejection fixture");
+        let address = listener.local_addr().expect("emulated rejection address");
+        let server = tokio::spawn(async move {
+            for index in 0..6 {
+                let (mut socket, _) = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    listener.accept(),
+                )
+                .await
+                .expect("emulated request arrives")
+                .expect("accept emulated request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let count = socket.read(&mut chunk).await.expect("read emulated request");
+                    assert_ne!(count, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..count]);
+                    if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+                        break;
+                    }
+                }
+                let status = if index == 2 { "200 OK" } else { "403 Forbidden" };
+                let response = format!(
+                    "HTTP/1.1 {status}\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n"
+                );
+                socket
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write emulated response");
+            }
+        });
+
+        let client = EmulatedClient::new(None, None, None).expect("build emulated client");
+        let target = Url::parse(&format!("http://{address}/segment.ts")).expect("target URL");
+        for expected in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::OK,
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::FORBIDDEN,
+        ] {
+            let response = client
+                .send(
+                    client.request(&target, false),
+                    &target,
+                    Duration::from_secs(5),
+                )
+                .await
+                .expect("retry budget should allow the next response");
+            assert_eq!(response.status(), expected);
+        }
+
+        let error = client
+            .send(
+                client.request(&target, false),
+                &target,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("the fourth consecutive rejection must not start another handshake");
+        assert!(
+            matches!(error, EmulatedSendError::BudgetSpent),
+            "expected the bounded retry budget to refuse another handshake: {error}"
+        );
+        server.await.expect("emulated rejection fixture task");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn streamed_emulated_body_outlives_the_header_timeout() {
         use futures_util::StreamExt as _;
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

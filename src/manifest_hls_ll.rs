@@ -1002,6 +1002,7 @@ impl LlHlsPlanBuilder {
                     self.active_map.as_ref(),
                     &mut self.plan.resources,
                     &mut self.map_filenames,
+                    &mut self.plan.retained_url_bytes,
                 )?;
                 let discontinuity = self.current_discontinuity_epoch > previous_epoch;
                 self.plan.local_segments.push(LocalSegment {
@@ -1028,6 +1029,7 @@ impl LlHlsPlanBuilder {
                 self.active_map.as_ref(),
                 &mut self.plan.resources,
                 &mut self.map_filenames,
+                &mut self.plan.retained_url_bytes,
             )?;
             if segment.parts.is_empty() {
                 let duration =
@@ -1140,6 +1142,7 @@ impl LlHlsPlanBuilder {
             self.active_map.as_ref(),
             &mut self.plan.resources,
             &mut self.map_filenames,
+            &mut self.plan.retained_url_bytes,
         )?;
         let open_date_time = open
             .program_date_time
@@ -1217,6 +1220,7 @@ impl LlHlsPlanBuilder {
             unit_ids,
             first_part_independent,
             discontinuity_epochs,
+            mut retained_url_bytes,
             ..
         } = self.plan;
         let mut local_playlist = MediaPlaylist {
@@ -1250,6 +1254,7 @@ impl LlHlsPlanBuilder {
             &self.base_url,
             &playlist.rendition_reports,
             omitted_report_last_msn,
+            &mut retained_url_bytes,
         )?;
         Ok(HlsPlan {
             resources: resources.into_boxed_slice(),
@@ -1334,6 +1339,9 @@ impl HlsRenditionReport {
         }
     }
 }
+
+/// LL-HLS peer playlists are advisory; cap their retained metadata per snapshot.
+const MAX_RENDITION_REPORTS: usize = 256;
 
 #[derive(Default)]
 struct PlanAcc {
@@ -1500,8 +1508,9 @@ fn parse_rendition_reports(
     base_url: &Url,
     reports: &[broadcast_hls::RenditionReport],
     omitted_last_msn: &[bool],
+    retained_url_bytes: &mut usize,
 ) -> Result<Box<[HlsRenditionReport]>, ManifestError> {
-    if reports.len() != omitted_last_msn.len() {
+    if reports.len() != omitted_last_msn.len() || reports.len() > MAX_RENDITION_REPORTS {
         return Err(ManifestError::UnsupportedPlaylist);
     }
 
@@ -1512,8 +1521,10 @@ fn parse_rendition_reports(
             if has_required_unknown_attributes(&report.extra_attrs) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
+            let playlist_url = resolve_hls_media_resource_url(base_url, &report.uri)?;
+            crate::manifest::account_retained_url_bytes(retained_url_bytes, &playlist_url)?;
             Ok(HlsRenditionReport {
-                playlist_url: resolve_hls_media_resource_url(base_url, &report.uri)?,
+                playlist_url,
                 last_msn: (!*last_msn_omitted).then(|| report.last_msn.value()),
                 last_part: report.last_part.map(|part| u64::from(part.value())),
             })
@@ -1673,6 +1684,7 @@ fn plan_map(
     map: Option<&broadcast_hls::SharedMap>,
     resources: &mut Vec<HlsResource>,
     filenames: &mut HashMap<(String, Option<ManifestByteRange>), String>,
+    retained_url_bytes: &mut usize,
 ) -> Result<Option<LocalMap>, ManifestError> {
     let Some(map) = map else {
         return Ok(None);
@@ -1693,6 +1705,7 @@ fn plan_map(
     let filename = match filenames.get(&cache_key) {
         Some(filename) => filename.clone(),
         None => {
+            crate::manifest::account_retained_url_bytes(retained_url_bytes, &url)?;
             let filename = resource_filename("init", None, &url, range);
             resources.push(HlsResource {
                 url,
@@ -3728,6 +3741,94 @@ segment.ts
             accumulator.prepare_update(&plan),
             Err(ManifestError::UnsupportedPlaylistFeature(_))
         ));
+    }
+
+    fn playlist_near_retained_url_limit_with_extra_resource(
+        base_url: &str,
+        extra_uri: &str,
+        extra_tag: &str,
+    ) -> String {
+        let base = Url::parse(base_url).expect("budget fixture base URL");
+        let extra_url =
+            resolve_hls_media_resource_url(&base, extra_uri).expect("budget fixture extra URL");
+        let first_segment_uri = "segment-00000.m4s";
+        let segment_url = resolve_hls_media_resource_url(&base, first_segment_uri)
+            .expect("budget fixture segment URL");
+        let segment_url_bytes = segment_url.as_str().len();
+        let extra_url_bytes = extra_url.as_str().len();
+        assert!(
+            extra_url_bytes >= segment_url_bytes,
+            "the extra resource must be at least as large as each segment URL"
+        );
+        let segment_count = (MAX_HLS_RETAINED_URL_BYTES - extra_url_bytes) / segment_url_bytes + 1;
+        assert!(segment_count < crate::manifest_types::MAX_MANIFEST_SEGMENTS);
+        let retained_segment_bytes = segment_count * segment_url_bytes;
+        assert!(retained_segment_bytes <= MAX_HLS_RETAINED_URL_BYTES);
+        assert!(
+            retained_segment_bytes + extra_url_bytes > MAX_HLS_RETAINED_URL_BYTES,
+            "the additional resource crosses the aggregate URL budget"
+        );
+
+        let mut body = String::from(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n",
+        );
+        if extra_tag.starts_with("#EXT-X-MAP:") {
+            body.push_str(extra_tag);
+            body.push('\n');
+        }
+        for index in 0..segment_count {
+            body.push_str("#EXTINF:1.0,\n");
+            body.push_str(&format!("segment-{index:05}.m4s\n"));
+        }
+        if extra_tag.starts_with("#EXT-X-RENDITION-REPORT:") {
+            body.push_str(extra_tag);
+            body.push('\n');
+        }
+        body
+    }
+
+    #[test]
+    fn ll_hls_rendition_report_urls_count_towards_retained_url_budget() {
+        let base_url = format!("{BASE}?sig={}", "s".repeat(3_800));
+        let body = playlist_near_retained_url_limit_with_extra_resource(
+            &base_url,
+            "audio/rendition-report-000000000000000000.m3u8",
+            "#EXT-X-RENDITION-REPORT:URI=\"audio/rendition-report-000000000000000000.m3u8\",LAST-MSN=10",
+        );
+        assert!(
+            plan_hls_media_playlist(&base_url, body.as_bytes()).is_err(),
+            "a rendition report URL that exceeds the retained URL budget must be rejected"
+        );
+    }
+
+    #[test]
+    fn ll_hls_init_map_urls_count_towards_retained_url_budget() {
+        let base_url = format!("{BASE}?sig={}", "s".repeat(3_800));
+        let body = playlist_near_retained_url_limit_with_extra_resource(
+            &base_url,
+            "init-map-000000000000000000000000.mp4",
+            "#EXT-X-MAP:URI=\"init-map-000000000000000000000000.mp4\"",
+        );
+        assert!(
+            plan_hls_media_playlist(&base_url, body.as_bytes()).is_err(),
+            "a new initialization map URL must be charged to the retained URL budget"
+        );
+    }
+
+    #[test]
+    fn ll_hls_rejects_too_many_rendition_reports() {
+        let reports: String = (0..257)
+            .map(|index| {
+                format!("#EXT-X-RENDITION-REPORT:URI=\"audio/track-{index}.m3u8\",LAST-MSN=10\n")
+            })
+            .collect();
+        let body = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXTINF:1.0,\nsegment.m4s\n{reports}"
+        );
+        assert!(
+            plan_hls_media_playlist(BASE, body.as_bytes()).is_err(),
+            "more than 256 rendition reports must be rejected before retention"
+        );
     }
 
     #[test]

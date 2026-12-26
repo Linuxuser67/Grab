@@ -3322,13 +3322,15 @@ async fn dynamic_dash_refresh_without_sequence_preserves_committed_media() {
         "the failed refresh must not replace or delete the committed journal"
     );
     for segment in &committed_segments {
+        let actual_bytes = tokio::fs::read(video_dir.join(&segment.filename))
+            .await
+            .expect("read previously committed DASH segment");
+        let expected_bytes = committed_contents
+            .get(&segment.filename)
+            .expect("each committed segment has fixture content");
         assert_eq!(
-            tokio::fs::read(video_dir.join(&segment.filename))
-                .await
-                .expect("read previously committed DASH segment"),
-            committed_contents
-                .get(&segment.filename)
-                .expect("each committed segment has fixture content"),
+            actual_bytes.as_slice(),
+            expected_bytes.as_slice(),
             "committed media must remain staged after continuity is lost"
         );
     }

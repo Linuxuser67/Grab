@@ -381,6 +381,8 @@ pub(crate) struct DashRepresentationPlan {
     pub(crate) input_timestamp_offset: DashTimestampOffset,
     /// Whether the MPD advertises incomplete, progressively delivered media segments.
     pub(crate) low_latency: bool,
+    /// Number of Period-local sources represented by this expanded plan.
+    pub(crate) period_count: usize,
 }
 
 impl DashRepresentationPlan {
@@ -405,7 +407,7 @@ impl DashRepresentationPlan {
     #[must_use]
     pub(crate) fn has_zero_origin_fragmented_subtitle_timeline(&self) -> bool {
         matches!(&self.presentation, DashPresentation::Static)
-            && self.representation.additional_sources.is_empty()
+            && self.period_count == 1
             && self.representation.source.period_start.is_zero()
             && matches!(
                 &self.representation.source.addressing,
@@ -2775,6 +2777,7 @@ pub(crate) fn plan_dash_representation(
     let mut sources = Vec::with_capacity(1 + representation.additional_sources.len());
     sources.push(representation.source.clone());
     sources.append(&mut representation.additional_sources);
+    let period_count = sources.len();
     // Each Period may declare its own availability policy. One chunked
     // Period makes the whole capture low-latency, so its resources stay in
     // presentation order and one progressive request is active at a time.
@@ -2968,6 +2971,7 @@ pub(crate) fn plan_dash_representation(
         resources: resources.into_boxed_slice(),
         input_timestamp_offset,
         low_latency,
+        period_count,
     })
 }
 
@@ -5902,6 +5906,36 @@ mod tests {
             .expect("WebM subtitle representation should be plannable");
         assert!(download.is_webm());
         assert!(download.has_zero_origin_fragmented_subtitle_timeline());
+    }
+
+    #[test]
+    fn wvtt_sample_timing_rejects_multiple_static_periods() {
+        let body = TEMPLATE_MPD.replace(
+            "</Period>",
+            r#"
+    <AdaptationSet contentType="text" mimeType="application/mp4" lang="en">
+      <SegmentTemplate timescale="1" duration="5" initialization="sub-init.mp4" media="sub-$Number$.m4s"/>
+      <Representation id="sub-en" bandwidth="1000" codecs="wvtt"/>
+    </AdaptationSet>
+</Period>"#,
+        );
+        let mut manifest =
+            parse_dash_manifest(BASE_URL, &body).expect("MPD with fragmented MP4 subtitles parses");
+        let representation = manifest
+            .subtitle_representations
+            .first_mut()
+            .expect("fixture contains one subtitle representation");
+        let key = representation.key.clone();
+        representation
+            .additional_sources
+            .push(representation.source.clone());
+
+        let plan = plan_dash_representation(&manifest, &key)
+            .expect("a representation with two static Period sources remains plannable");
+        assert!(
+            !plan.has_zero_origin_fragmented_subtitle_timeline(),
+            "multi-Period subtitle timestamps must not use the single-Period shortcut"
+        );
     }
 
     #[test]

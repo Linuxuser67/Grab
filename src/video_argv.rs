@@ -991,7 +991,11 @@ pub(crate) fn dash_merge_argv(
         "-movflags".to_string(),
         "+faststart".to_string(),
     ]);
-    let page_url = page_url.trim();
+    let page_url = page_url
+        .trim()
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
     if !page_url.is_empty() {
         argv.extend(["-metadata".to_string(), format!("comment={page_url}")]);
     }
@@ -1852,5 +1856,37 @@ mod vod_postprocessing_switch_tests {
             assert!(!has_flag(&args, "--sponsorblock-mark"));
             assert!(has_flag(&args, "--no-embed-chapters"));
         }
+    }
+}
+
+#[cfg(test)]
+mod dash_merge_metadata_control_tests {
+    use super::dash_merge_argv;
+    use std::path::Path;
+
+    #[test]
+    fn dash_merge_metadata_comment_excludes_control_characters() {
+        let args = dash_merge_argv(
+            Path::new("video.mp4.part"),
+            Path::new("audio.m4a.part"),
+            Path::new("merged.mp4"),
+            "https://example.com/watch\r\nInjected: value\u{001b}\t",
+        );
+        let metadata = args
+            .windows(2)
+            .find(|pair| pair[0] == "-metadata")
+            .map(|pair| pair[1].as_str())
+            .expect("DASH merge retains its source URL metadata");
+        let comment = metadata
+            .strip_prefix("comment=")
+            .expect("the metadata option is a comment");
+        assert!(
+            !comment.chars().any(char::is_control),
+            "FFmpeg metadata must not contain control characters: {comment:?}"
+        );
+        assert!(
+            comment.starts_with("https://example.com/watch"),
+            "the source URL remains useful after sanitization: {comment:?}"
+        );
     }
 }

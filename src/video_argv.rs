@@ -742,11 +742,7 @@ pub(crate) fn live_remux_argv(
         // Rebase negative or discontinuous input timestamps for the MP4 muxer.
         argv.extend(["-avoid_negative_ts".to_string(), "make_zero".to_string()]);
     }
-    let page_url = page_url
-        .trim()
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect::<String>();
+    let page_url = page_url.trim();
     if !page_url.is_empty() {
         argv.extend(["-metadata".to_string(), format!("comment={page_url}")]);
     }
@@ -995,7 +991,11 @@ pub(crate) fn dash_merge_argv(
         "-movflags".to_string(),
         "+faststart".to_string(),
     ]);
-    let page_url = page_url.trim();
+    let page_url = page_url
+        .trim()
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
     if !page_url.is_empty() {
         argv.extend(["-metadata".to_string(), format!("comment={page_url}")]);
     }

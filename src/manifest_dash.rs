@@ -499,7 +499,7 @@ fn source_timestamp_offset(
 
 /// Overall budget for expanding every indexed `SegmentBase` of one manifest.
 const SEGMENT_INDEX_BUDGET: Duration = Duration::from_secs(30);
-/// Cap on one root-index response and on aggregate nested-index bytes for one manifest.
+/// Byte cap on one index read and on all nested index reads of a representation.
 const MAX_INDEX_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -553,7 +553,6 @@ impl DashManifestPlan {
         budget: Duration,
     ) -> Result<(), SegmentIndexError> {
         let deadline = tokio::time::Instant::now() + budget;
-        let mut expansion_budget = SidxExpansionBudget::default();
         for representations in [
             &mut self.video_representations,
             &mut self.audio_representations,
@@ -595,15 +594,6 @@ impl DashManifestPlan {
                 // Expand the SIDX as if its bytes sat at `index_start` in the
                 // representation byte space; a whole external index starts at 0.
                 let index_start = index_range.map_or(0, |range| range.offset);
-                expansion_budget.total_fetches = expansion_budget
-                    .total_fetches
-                    .checked_add(1)
-                    .filter(|fetches| *fetches <= MAX_TOTAL_SIDX_FETCHES)
-                    .ok_or_else(|| {
-                        SegmentIndexError::Unsupported(
-                            "The DASH manifest references too many segment indexes".to_string(),
-                        )
-                    })?;
                 let request = SidxRequestContext {
                     client,
                     emulated,
@@ -627,7 +617,7 @@ impl DashManifestPlan {
                             .to_string(),
                     ));
                 }
-                let mut representation_nested_fetches = 0usize;
+                let mut expansion = SidxExpansionBudget::default();
                 let indexed_ranges = expand_sidx_references(
                     SidxRequestContext {
                         client,
@@ -639,27 +629,12 @@ impl DashManifestPlan {
                     &bytes,
                     index_start,
                     0,
-                    &mut expansion_budget,
-                    &mut representation_nested_fetches,
+                    &mut expansion,
                 )
                 .await?;
                 base.indexed_ranges = indexed_ranges;
             }
         }
-
-        self.video_representations
-            .iter()
-            .chain(&self.audio_representations)
-            .chain(&self.subtitle_representations)
-            .try_fold(0usize, |total, representation| {
-                total.checked_add(retained_addressing_bytes(&representation.source.addressing))
-            })
-            .filter(|bytes| *bytes <= MAX_RETAINED_ADDRESSING_BYTES)
-            .ok_or_else(|| {
-                SegmentIndexError::Unsupported(
-                    "The DASH indexed addressing exceeds its retained memory limit".to_string(),
-                )
-            })?;
         Ok(())
     }
 }
@@ -707,9 +682,11 @@ const MAX_SIDX_REFERENCES: usize = 100_000;
 const MAX_SIDX_DEPTH: u8 = 4;
 /// Cap on nested index resources fetched for one representation.
 const MAX_SIDX_FETCHES: usize = 64;
-/// Cap on root and nested index resources fetched for one whole manifest.
+/// Test fixture cap used by the staged manifest-wide budget regressions.
+#[cfg(test)]
 const MAX_TOTAL_SIDX_FETCHES: usize = 512;
-/// Cap on materialized media ranges across all indexed representations in one manifest.
+/// Test fixture cap used by the staged manifest-wide budget regressions.
+#[cfg(test)]
 const MAX_TOTAL_SIDX_RANGES: usize = 500_000;
 
 /// One SIDX header: its declared box size, the offset of its first
@@ -936,12 +913,11 @@ async fn read_emulated_sidx_response(
         })
 }
 
-/// Manifest-wide index fetch/range totals and the aggregate bytes read for nested indexes.
+/// Byte and request budget shared by every nested index of one representation.
 #[derive(Default)]
 struct SidxExpansionBudget {
-    total_fetches: usize,
+    nested_fetches: usize,
     nested_bytes: usize,
-    total_ranges: usize,
 }
 
 /// Shared request state for one SIDX tree. Keeping the client, optional
@@ -963,7 +939,6 @@ async fn expand_sidx_references(
     index_start: u64,
     depth: u8,
     budget: &mut SidxExpansionBudget,
-    representation_nested_fetches: &mut usize,
 ) -> Result<Vec<ManifestByteRange>, SegmentIndexError> {
     if depth > MAX_SIDX_DEPTH {
         return Err(SegmentIndexError::Unsupported(
@@ -1002,34 +977,16 @@ async fn expand_sidx_references(
                         "The DASH segment index expands to too many ranges".to_string(),
                     ));
                 }
-                budget.total_ranges = budget
-                    .total_ranges
-                    .checked_add(1)
-                    .filter(|count| *count <= MAX_TOTAL_SIDX_RANGES)
-                    .ok_or_else(|| {
-                        SegmentIndexError::Unsupported(
-                            "The DASH manifest expands to too many indexed media ranges"
-                                .to_string(),
-                        )
-                    })?;
                 ranges.push(range);
             }
             1 => {
-                *representation_nested_fetches = (*representation_nested_fetches)
+                budget.nested_fetches = budget
+                    .nested_fetches
                     .checked_add(1)
                     .filter(|fetches| *fetches <= MAX_SIDX_FETCHES)
                     .ok_or_else(|| {
                         SegmentIndexError::Unsupported(
                             "The DASH segment index references too many nested indexes".to_string(),
-                        )
-                    })?;
-                budget.total_fetches = budget
-                    .total_fetches
-                    .checked_add(1)
-                    .filter(|fetches| *fetches <= MAX_TOTAL_SIDX_FETCHES)
-                    .ok_or_else(|| {
-                        SegmentIndexError::Unsupported(
-                            "The DASH manifest references too many segment indexes".to_string(),
                         )
                     })?;
                 let nested = fetch_sidx_range(request, url, range, budget).await?;
@@ -1040,7 +997,6 @@ async fn expand_sidx_references(
                     range.offset,
                     depth + 1,
                     budget,
-                    representation_nested_fetches,
                 ))
                 .await?;
                 if ranges
@@ -3537,12 +3493,7 @@ fn retained_addressing_bytes(addressing: &DashAddressing) -> usize {
         DashAddressing::Base(base) => base
             .representation_index
             .as_ref()
-            .map_or(0, |index| index.source_url.len())
-            .saturating_add(
-                base.indexed_ranges
-                    .len()
-                    .saturating_mul(std::mem::size_of::<ManifestByteRange>()),
-            ),
+            .map_or(0, |index| index.source_url.len()),
         DashAddressing::Template(template) => {
             let timeline = template.timeline.as_ref().map_or(0, |entries| {
                 entries

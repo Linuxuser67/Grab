@@ -5231,8 +5231,12 @@ mod tests {
                     "SIDX request must preserve its declared range: {request}"
                 );
                 server_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let range = expected_range
+                    .strip_prefix("bytes=")
+                    .expect("expected SIDX byte range");
                 let headers = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: {range}/{}\r\nConnection: close\r\n\r\n",
+                    index.len(),
                     index.len()
                 );
                 socket
@@ -6721,21 +6725,24 @@ mod tests {
     async fn nested_sidx_fetch_budget_is_shared_across_representations() {
         let representation_count = 8;
         let nested_count = MAX_SIDX_FETCHES;
-        let child_index = sidx_box(0, &[(0, 1)]);
-        assert!(
-            child_index.len() > SIDX_PREFIX_BYTES,
-            "child indexes must require a prefix and a remainder request"
+        let child_index = sidx_box(0, &[]);
+        assert_eq!(
+            child_index.len(),
+            SIDX_PREFIX_BYTES,
+            "an empty child SIDX fits in the single prefix range"
         );
         let child_reference_size =
-            u32::try_from(child_index.len() + 1).expect("child reference size");
-        let root_index = sidx_box(0, &vec![(1, child_reference_size); nested_count]);
+            u32::try_from(child_index.len()).expect("child reference size");
+        let root_index = sidx_box_with_references(
+            0,
+            &vec![(1, child_reference_size, 1); nested_count],
+        );
         let root_range_end = root_index.len() - 1;
         let mut files = HashMap::new();
         for index in 0..representation_count {
             let mut file = root_index.clone();
             for _ in 0..nested_count {
                 file.extend_from_slice(&child_index);
-                file.push(0);
             }
             files.insert(format!("/video-{index}.mp4"), file);
         }
@@ -6820,8 +6827,9 @@ mod tests {
                 )
             })
             .collect();
+        let presentation_duration = timeline_entry_count;
         let body = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT100000S"><Period duration="PT100000S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate timescale="1" media="segment-$Number$.m4s"><SegmentTimeline>{timeline}</SegmentTimeline></SegmentTemplate>{template_representations}</AdaptationSet><AdaptationSet contentType="audio" mimeType="audio/mp4">{indexed_representations}</AdaptationSet></Period></MPD>"#
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT{presentation_duration}S"><Period duration="PT{presentation_duration}S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate timescale="1" media="segment-$Number$.m4s"><SegmentTimeline>{timeline}</SegmentTimeline></SegmentTemplate>{template_representations}</AdaptationSet><AdaptationSet contentType="audio" mimeType="audio/mp4">{indexed_representations}</AdaptationSet></Period></MPD>"#
         );
         assert!(
             body.len() < MAX_MANIFEST_BYTES,

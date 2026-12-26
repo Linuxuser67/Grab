@@ -3883,6 +3883,7 @@ pub(crate) fn parse_hls_master_playlist(
     {
         return Err(ManifestError::UnsupportedPlaylist);
     }
+    validate_hls_start_offset(body)?;
     // Classify the original response before applying master-only variable
     // expansion. A media playlist can also carry EXT-X-DEFINE; it must reach
     // the media planner so its own NAME/VALUE/QUERYPARAM/IMPORT policy applies.

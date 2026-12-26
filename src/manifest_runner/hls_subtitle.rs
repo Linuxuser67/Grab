@@ -411,6 +411,41 @@ pub(super) async fn live_sidecar_timestamp_map_applied(staging: &Path) -> bool {
         .is_some_and(|progress| progress.timestamp_map_applied)
 }
 
+#[derive(Clone, Copy)]
+enum LiveSubtitleSidecarOpenMode {
+    Append,
+    Repair,
+}
+
+async fn open_live_subtitle_sidecar(
+    path: &Path,
+    mode: LiveSubtitleSidecarOpenMode,
+) -> Result<tokio::fs::File, ManifestRunError> {
+    let mut options = tokio::fs::OpenOptions::new();
+    match mode {
+        LiveSubtitleSidecarOpenMode::Append => {
+            options.create(true).append(true);
+        }
+        LiveSubtitleSidecarOpenMode::Repair => {
+            options.write(true);
+        }
+    }
+    let file = options.open(path).await.map_err(|error| {
+        ManifestRunError::Failed(format!("Could not open the live subtitle cue sidecar: {error}"))
+    })?;
+    let metadata = file.metadata().await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not inspect the live subtitle cue sidecar: {error}"
+        ))
+    })?;
+    if !metadata.is_file() {
+        return Err(ManifestRunError::Failed(
+            "The live subtitle cue sidecar is not a regular file".to_string(),
+        ));
+    }
+    Ok(file)
+}
+
 async fn truncate_live_subtitle_sidecar(
     directory: &Path,
     length: u64,
@@ -425,27 +460,7 @@ async fn truncate_live_subtitle_sidecar(
             ))),
         };
     }
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true);
-    #[cfg(unix)]
-    {
-        options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(&path).await.map_err(|error| {
-        ManifestRunError::Failed(format!(
-            "Could not repair the live subtitle cue sidecar: {error}"
-        ))
-    })?;
-    let metadata = file.metadata().await.map_err(|error| {
-        ManifestRunError::Failed(format!(
-            "Could not inspect the live subtitle cue sidecar: {error}"
-        ))
-    })?;
-    if !metadata.is_file() {
-        return Err(ManifestRunError::Failed(
-            "The live subtitle cue sidecar is not a regular file".to_string(),
-        ));
-    }
+    let file = open_live_subtitle_sidecar(&path, LiveSubtitleSidecarOpenMode::Repair).await?;
     file.set_len(length).await.map_err(|error| {
         ManifestRunError::Failed(format!(
             "Could not repair the live subtitle cue sidecar: {error}"
@@ -673,30 +688,11 @@ impl LiveSubtitleSidecar {
                 )
             })?;
         use tokio::io::AsyncWriteExt as _;
-        let mut options = tokio::fs::OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let mut file = options
-            .open(self.directory.join(LIVE_SUBTITLE_SIDECAR_NAME))
-            .await
-            .map_err(|error| {
-                ManifestRunError::Failed(format!(
-                    "Could not open the live subtitle cue sidecar: {error}"
-                ))
-            })?;
-        let metadata = file.metadata().await.map_err(|error| {
-            ManifestRunError::Failed(format!(
-                "Could not inspect the live subtitle cue sidecar: {error}"
-            ))
-        })?;
-        if !metadata.is_file() {
-            return Err(ManifestRunError::Failed(
-                "The live subtitle cue sidecar is not a regular file".to_string(),
-            ));
-        }
+        let mut file = open_live_subtitle_sidecar(
+            &self.directory.join(LIVE_SUBTITLE_SIDECAR_NAME),
+            LiveSubtitleSidecarOpenMode::Append,
+        )
+        .await?;
         file.write_all(header.as_bytes()).await.map_err(|error| {
             ManifestRunError::Failed(format!(
                 "Could not append to the live subtitle cue sidecar: {error}"
@@ -1682,6 +1678,46 @@ caption.vtt
             1
         );
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn final_append_open_does_not_follow_a_symlinked_sidecar() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        let outside = tempfile::tempdir().expect("create external directory");
+        let target = outside.path().join("user-data.vtt");
+        tokio::fs::write(&target, b"user-owned bytes")
+            .await
+            .expect("write external target");
+        let link = directory.path().join("live.vtt");
+        std::os::unix::fs::symlink(&target, &link).expect("create sidecar symlink");
+
+        let result =
+            open_live_subtitle_sidecar(&link, LiveSubtitleSidecarOpenMode::Append).await;
+        assert!(
+            result.is_err(),
+            "the final append descriptor open must refuse a symlink"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn final_repair_open_does_not_follow_a_symlinked_sidecar() {
+        let directory = tempfile::tempdir().expect("create live subtitle directory");
+        let outside = tempfile::tempdir().expect("create external directory");
+        let target = outside.path().join("user-data.vtt");
+        tokio::fs::write(&target, b"user-owned bytes")
+            .await
+            .expect("write external target");
+        let link = directory.path().join("live.vtt");
+        std::os::unix::fs::symlink(&target, &link).expect("create sidecar symlink");
+
+        let result =
+            open_live_subtitle_sidecar(&link, LiveSubtitleSidecarOpenMode::Repair).await;
+        assert!(
+            result.is_err(),
+            "the final repair descriptor open must refuse a symlink"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn appending_live_subtitles_refuses_a_symlinked_sidecar() {

@@ -1918,9 +1918,11 @@ async fn persist_checkpoint(
         .ok_or_else(|| "The manifest checkpoint filename is invalid".to_string())?;
     let temporary = directory.join(format!("{checkpoint_name}.tmp"));
     remove_regular_file_if_present(&temporary).await?;
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
         .open(&temporary)
         .await
         .map_err(|error| format!("Could not create the manifest writer checkpoint: {error}"))?;

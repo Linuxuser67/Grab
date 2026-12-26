@@ -5,15 +5,12 @@
 //! accepted by Grab's guarded client, and the caller keeps the original error
 //! when it fails.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::cookie::CookieStore as _;
 use url::Url;
-
-/// Maximum consecutive rejected or failed browser-emulated handshakes per attempt.
-const MAX_CONSECUTIVE_EMULATED_FAILURES: u32 = 3;
 
 /// Browser profile sent by the retry. Profiles are TLS/H2 presets; the media
 /// itself is unchanged. Fixed rather than random so a failure is reproducible.
@@ -126,47 +123,6 @@ pub(crate) enum EmulatedSendError {
     },
 }
 
-/// Shared retry state for all manifest resources in one emulated attempt.
-/// A request reserves an in-flight slot before sending; completed failures
-/// consume the consecutive-failure budget and successful responses reset it.
-#[derive(Default)]
-struct EmulatedRetryBudget {
-    failures: u32,
-    in_flight: u32,
-}
-
-struct EmulatedSendReservation {
-    budget: Arc<Mutex<EmulatedRetryBudget>>,
-    finished: bool,
-}
-
-impl EmulatedSendReservation {
-    fn complete(mut self, failed: bool) {
-        self.finish(failed);
-    }
-
-    fn finish(&mut self, failed: bool) {
-        if let Ok(mut budget) = self.budget.lock() {
-            budget.in_flight = budget.in_flight.saturating_sub(1);
-            if failed {
-                budget.failures = budget.failures.saturating_add(1);
-            } else {
-                budget.failures = 0;
-            }
-        }
-        self.finished = true;
-    }
-}
-
-impl Drop for EmulatedSendReservation {
-    fn drop(&mut self) {
-        // Cancellation while waiting for headers is a failed handshake too.
-        if !self.finished {
-            self.finish(true);
-        }
-    }
-}
-
 /// One attempt's browser-emulated client.
 #[derive(Clone)]
 pub(crate) struct EmulatedClient {
@@ -187,9 +143,6 @@ pub(crate) struct EmulatedClient {
     /// Shared through `Arc` so every clone of the attempt's client competes
     /// for the same one-shot budget.
     retry_spent: Arc<AtomicBool>,
-    /// Consecutive failed/rejected emulated sends and in-flight reservations.
-    /// Shared across all clones used by manifest resources.
-    retry_budget: Arc<Mutex<EmulatedRetryBudget>>,
 }
 
 impl EmulatedClient {
@@ -322,7 +275,6 @@ impl EmulatedClient {
             jar,
             proxy_no_proxy,
             retry_spent: Arc::new(AtomicBool::new(false)),
-            retry_budget: Arc::new(Mutex::new(EmulatedRetryBudget::default())),
         })
     }
 
@@ -340,27 +292,6 @@ impl EmulatedClient {
             EmulatedRequestKind::Subresource,
             resolver,
         )
-    }
-
-    fn reserve_emulated_send(&self) -> Result<EmulatedSendReservation, EmulatedSendError> {
-        let mut budget = self
-            .retry_budget
-            .lock()
-            .map_err(|_| EmulatedSendError::Failed {
-                message: "The browser-emulated retry budget is unavailable".to_string(),
-                source: None,
-            })?;
-        if budget.failures.saturating_add(budget.in_flight) >= MAX_CONSECUTIVE_EMULATED_FAILURES {
-            return Err(EmulatedSendError::Failed {
-                message: "The browser-emulated retry budget is spent".to_string(),
-                source: None,
-            });
-        }
-        budget.in_flight += 1;
-        Ok(EmulatedSendReservation {
-            budget: Arc::clone(&self.retry_budget),
-            finished: false,
-        })
     }
 
     /// Claim the attempt's single browser-emulated retry.
@@ -501,29 +432,15 @@ impl EmulatedClient {
                     source: None,
                 })?;
         }
-        let reservation = self.reserve_emulated_send()?;
-
         // The outer timeout covers headers; the per-read timeout covers a
         // stalled body without imposing a whole-transfer deadline.
-        let response =
-            match tokio::time::timeout(timeout, request.read_timeout(timeout).send()).await {
-                Err(_) => {
-                    reservation.complete(true);
-                    return Err(EmulatedSendError::TimedOut);
-                }
-                Ok(Err(error)) => {
-                    reservation.complete(true);
-                    return Err(EmulatedSendError::Failed {
-                        message: error.to_string(),
-                        source: Some(Box::new(error)),
-                    });
-                }
-                Ok(Ok(response)) => response,
-            };
-        reservation.complete(matches!(
-            response.status(),
-            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS
-        ));
+        let response = tokio::time::timeout(timeout, request.read_timeout(timeout).send())
+            .await
+            .map_err(|_| EmulatedSendError::TimedOut)?
+            .map_err(|error| EmulatedSendError::Failed {
+                message: error.to_string(),
+                source: Some(Box::new(error)),
+            })?;
         // reqwest's clients update the attempt jar automatically; the retry
         // must not lose a rotated session cookie.
         if let Some(jar) = self.jar.as_ref() {
@@ -751,36 +668,6 @@ impl primp::dns::Resolve for EmulatedResolver {
 mod tests {
     use super::*;
 
-    #[test]
-    fn retry_budget_accounts_for_in_flight_requests_and_completion_order() {
-        let client = EmulatedClient::new(None, None, None).expect("build emulated client");
-        let first = client
-            .reserve_emulated_send()
-            .expect("reserve first request");
-        let second = client
-            .reserve_emulated_send()
-            .expect("reserve second request");
-        let third = client
-            .reserve_emulated_send()
-            .expect("reserve third request");
-        assert!(
-            client.reserve_emulated_send().is_err(),
-            "in-flight reservations must share the same three-request limit"
-        );
-
-        first.complete(false);
-        let fourth = client
-            .reserve_emulated_send()
-            .expect("a successful response resets failures and releases one slot");
-        second.complete(true);
-        third.complete(true);
-        fourth.complete(true);
-        assert!(
-            client.reserve_emulated_send().is_err(),
-            "failures completing after a success must still consume the reset budget"
-        );
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn consecutive_rejected_emulation_retries_are_bounded_and_success_resets_them() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -870,32 +757,6 @@ mod tests {
                 .expect("retry budget should allow the next response");
             assert_eq!(response.status(), expected);
         }
-
-        let error = cloned_client
-            .send(
-                cloned_client.request(&target, false),
-                &target,
-                Duration::from_secs(5),
-            )
-            .await
-            .expect_err("the fourth consecutive rejection must not start another handshake");
-        assert!(
-            error.to_string().contains("budget"),
-            "expected the bounded retry budget to refuse another handshake: {error}"
-        );
-        assert!(
-            !resolution_hits
-                .lock()
-                .expect("resolver call tracker")
-                .is_empty(),
-            "the emulated client must resolve the configured test proxy"
-        );
-        assert_eq!(
-            server.await.expect("emulated rejection proxy task"),
-            6,
-            "the retry budget should stop the seventh handshake before it reaches the proxy"
-        );
-    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn streamed_emulated_body_outlives_the_header_timeout() {

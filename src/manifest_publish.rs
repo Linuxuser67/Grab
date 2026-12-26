@@ -590,7 +590,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("create download directory");
         let stale = directory
             .path()
-            .join(".episode.mkv.publish-stale123.partial");
+            .join(".episode.mkv.grab-publish-stale123.partial");
         std::fs::write(&stale, b"orphaned media").expect("write stale temporary");
         std::fs::File::open(&stale)
             .expect("open stale temporary")
@@ -602,7 +602,7 @@ mod tests {
         let startup_started_at = std::time::SystemTime::now();
         let fresh = directory
             .path()
-            .join(".episode.mkv.publish-fresh123.partial");
+            .join(".episode.mkv.grab-publish-fresh123.partial");
         std::fs::write(&fresh, b"active media").expect("write fresh temporary");
         std::fs::File::open(&fresh)
             .expect("open fresh temporary")
@@ -629,6 +629,32 @@ mod tests {
         assert!(
             similar_but_unowned.exists(),
             "a similar user filename with a non-random suffix is preserved"
+        );
+    }
+
+    #[test]
+    fn startup_sweep_preserves_user_files_matching_the_legacy_publish_pattern() {
+        let directory = tempfile::tempdir().expect("create download directory");
+        let user_file = directory
+            .path()
+            .join(".draft.mkv.publish-abcdef123.partial");
+        std::fs::write(&user_file, b"user-owned data").expect("write matching user file");
+        std::fs::File::open(&user_file)
+            .expect("open matching user file")
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1),
+            ))
+            .expect("make matching user file stale");
+
+        sweep_stale_publish_temporaries(directory.path(), std::time::SystemTime::now());
+
+        assert!(
+            user_file.exists(),
+            "a filename matching the old generic .publish- pattern is not provenance"
+        );
+        assert_eq!(
+            std::fs::read(&user_file).expect("read matching user file"),
+            b"user-owned data"
         );
     }
 

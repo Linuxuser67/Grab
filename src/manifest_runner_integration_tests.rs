@@ -1727,7 +1727,7 @@ async fn ended_media_runs_one_final_poll_for_an_open_subtitle() {
         .await
         .expect("read the final subtitle journal");
     assert_eq!(
-        sealed_journal_fields(&journal).last().copied(),
+        journal.split_whitespace().last(),
         Some("1"),
         "the last committed subtitle prefix must be sealed after the final reload failure"
     );

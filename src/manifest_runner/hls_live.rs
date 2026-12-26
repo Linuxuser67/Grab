@@ -5905,12 +5905,15 @@ mod destination_part_tests {
             0x00, 0x01,
         ];
         let staging = tempfile::tempdir().expect("create live HLS staging");
-        let video_dir = staging.path().join("video");
-        std::fs::create_dir(&video_dir).expect("create live HLS video directory");
-        let outside = tempfile::tempdir().expect("create external key directory");
-        let external_key = outside.path().join("key.bin");
+        let regular_dir = staging.path().join("regular");
+        let symlink_dir = staging.path().join("symlink");
+        std::fs::create_dir(&regular_dir).expect("create regular-key directory");
+        std::fs::create_dir(&symlink_dir).expect("create symlink-key directory");
+        let external = tempfile::tempdir().expect("create external key directory");
+        let external_key = external.path().join("key.bin");
         std::fs::write(&external_key, KEY).expect("write valid external AES key");
-        std::os::unix::fs::symlink(&external_key, video_dir.join("key.bin"))
+        std::fs::write(regular_dir.join("key.bin"), KEY).expect("write regular staged AES key");
+        std::os::unix::fs::symlink(&external_key, symlink_dir.join("key.bin"))
             .expect("stage key symlink");
 
         let plan = crate::manifest::plan_hls_media_playlist(
@@ -5925,25 +5928,50 @@ mod destination_part_tests {
 "#,
         )
         .expect("plan one encrypted live segment");
-        let mut accumulator = HlsLiveAccumulator::new();
-        let update = accumulator
-            .prepare_update(&plan)
-            .expect("prepare encrypted live snapshot");
-        accumulator
-            .commit_update_with_budget(update, 0, 0)
-            .expect("commit encrypted live snapshot");
-        let mut track = live_track_from_plan(&plan, accumulator);
-        track.directory = video_dir;
-
-        let transform = aes128_segment_transform(&track).expect("build AES-128 segment transform");
+        let segment_name = plan
+            .local_playlist
+            .segments
+            .first()
+            .expect("the live playlist contains one segment")
+            .uri
+            .clone();
         let ciphertext = encrypt_segment_for_test(&KEY, &IV, b"valid encrypted segment");
-        let result = transform("200.ts", ciphertext);
+
+        let mut regular_accumulator = HlsLiveAccumulator::new();
+        let regular_update = regular_accumulator
+            .prepare_update(&plan)
+            .expect("prepare regular-key snapshot");
+        regular_accumulator
+            .commit_update_with_budget(regular_update, 0, 0)
+            .expect("commit regular-key snapshot");
+        let mut regular_track = live_track_from_plan(&plan, regular_accumulator);
+        regular_track.directory = regular_dir;
+        let regular_transform =
+            aes128_segment_transform(&regular_track).expect("build regular-key transform");
+        assert_eq!(
+            regular_transform(&segment_name, ciphertext.clone())
+                .expect("regular staged key decrypts successfully"),
+            b"valid encrypted segment",
+            "the fixture must prove that the selected segment and AES parameters are valid"
+        );
+
+        let mut symlink_accumulator = HlsLiveAccumulator::new();
+        let symlink_update = symlink_accumulator
+            .prepare_update(&plan)
+            .expect("prepare symlink-key snapshot");
+        symlink_accumulator
+            .commit_update_with_budget(symlink_update, 0, 0)
+            .expect("commit symlink-key snapshot");
+        let mut symlink_track = live_track_from_plan(&plan, symlink_accumulator);
+        symlink_track.directory = symlink_dir;
+        let symlink_transform =
+            aes128_segment_transform(&symlink_track).expect("build symlink-key transform");
+        let result = symlink_transform(&segment_name, ciphertext);
         assert!(
             result.is_err(),
             "live HLS decryption must reject a symlinked staged AES-128 key"
         );
-    }
-}
+    }}
 
 #[cfg(test)]
 mod live_hls_outcome_tests {

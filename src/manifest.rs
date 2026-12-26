@@ -5024,7 +5024,10 @@ fn parse_hls_media_playlist(body: &[u8]) -> Result<MediaPlaylist, ManifestError>
         .map_err(|_| ManifestError::Parse("HLS playlist is not valid UTF-8".to_string()))?;
     let mut playlist =
         MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| {
-            ManifestError::Parse(format!("could not parse HLS media playlist: {error}"))
+            ManifestError::Parse(format!(
+                "could not parse HLS media playlist: {}",
+                hls_parser_diagnostic(&error)
+            ))
         })?;
 
     preserve_hls_map_tag_order(body, &mut playlist)?;

@@ -3683,3 +3683,23 @@ fn handoff_fallback_requires_same_scheme_and_port() {
     );
     clear_handoff_cookies();
 }
+
+#[tokio::test]
+async fn unpaired_add_is_rate_limited_before_confirmation_slot() {
+    let _guard = exclusive().await;
+    let srv = start_with(4, test_pairing(), Duration::from_millis(50)).await;
+    crate::extension_server::exhaust_add_rate_limiter();
+    let host = format!("127.0.0.1:{}", srv.port);
+
+    let response = request(srv.port, &[("Host", &host), JSON], BODY).await;
+
+    assert_eq!(
+        status(&response),
+        "429",
+        "an exhausted unauthenticated Add bucket must reject before opening a confirmation dialog: {response}"
+    );
+    assert!(
+        srv.rx.try_recv().is_err(),
+        "a rate-limited request must not enter the handoff queue"
+    );
+}

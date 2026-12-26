@@ -6248,7 +6248,7 @@ video.m3u8
     fn unknown_required_attributes_ignore_the_entire_tag() {
         let body = br#"#EXTM3U
 #EXT-X-TARGETDURATION:4
-#EXT-X-KEY:METHOD=INVALID,URI="https://cdn.example/key?token=secret"
+#EXT-X-MAP:URI="https://cdn.example/init.mp4?token=secret",BYTERANGE=not-a-range
 #EXTINF:4,
 segment.ts
 #EXT-X-ENDLIST
@@ -11829,14 +11829,14 @@ segment.ts
 "#;
         let text = std::str::from_utf8(body).expect("synthetic playlist is UTF-8");
         let raw_error = broadcast_hls::MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS)
-            .expect_err("an invalid key method must fail the typed parser");
+            .expect_err("an invalid MAP byte range must fail the typed parser");
         assert!(
             raw_error.to_string().contains("secret"),
             "fixture must exercise the upstream diagnostic that echoes its input line"
         );
 
         let error = parse_hls_media_playlist(body)
-            .expect_err("an invalid key method must be rejected by the media parser");
+            .expect_err("an invalid MAP byte range must be rejected by the media parser");
         let message = error.to_string();
         assert!(
             !message.contains("secret") && !message.contains("token="),

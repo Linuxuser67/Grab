@@ -912,10 +912,9 @@ pub(super) async fn apply_dash_live_snapshot(
 ) -> Result<DashLiveUpdateOutcome, ManifestRunError> {
     let has_committed_media = !track.state.segments.is_empty() || other_rendition_bytes > 0;
     match apply_dash_live_snapshot_inner(transfer, plan, track, abort, other_rendition_bytes).await {
-        Err(error @ ManifestRunError::Unsupported(_)) if has_committed_media => {
+        Err(ManifestRunError::Unsupported(_)) if has_committed_media => {
             tracing::warn!(
                 representation = %plan.representation.live_key,
-                error = %error,
                 "dynamic DASH refresh failed; preserving committed media"
             );
             Ok(DashLiveUpdateOutcome::ContinuityLost)

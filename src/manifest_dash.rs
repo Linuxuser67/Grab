@@ -5189,6 +5189,49 @@ mod tests {
         String::from_utf8_lossy(&request).into_owned()
     }
 
+    async fn serve_sidx_responses(
+        index: Vec<u8>,
+        expected_range: String,
+        request_count: usize,
+    ) -> (
+        String,
+        tokio::task::JoinHandle<()>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind SIDX budget fixture");
+        let address = listener.local_addr().expect("SIDX fixture address");
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server_requests = std::sync::Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            for _ in 0..request_count {
+                let (mut socket, _) = listener.accept().await.expect("accept SIDX request");
+                let request = read_loopback_request(&mut socket).await.to_ascii_lowercase();
+                assert!(
+                    request.contains(&format!("range: {expected_range}")),
+                    "SIDX request must preserve its declared range: {request}"
+                );
+                server_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let headers = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    index.len()
+                );
+                socket
+                    .write_all(headers.as_bytes())
+                    .await
+                    .expect("write SIDX response headers");
+                socket
+                    .write_all(&index)
+                    .await
+                    .expect("write SIDX response body");
+            }
+        });
+        (format!("http://{address}/"), server, requests)
+    }
+
     #[derive(Clone)]
     struct SharedLogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -6489,6 +6532,119 @@ mod tests {
         assert_eq!((ranges[0].offset, ranges[0].length), (first, 100));
         assert_eq!((ranges[1].offset, ranges[1].length), (first + 100, 200));
         assert!(media_ranges_from_sidx(b"not a box", 0).is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn segment_index_ranges_are_bounded_across_the_manifest() {
+        let reference_count = 65_535;
+        let index = sidx_box(0, &vec![(1, 1); reference_count]);
+        assert!(
+            index.len() <= MAX_INDEX_BYTES,
+            "each per-representation index must fit the individual byte cap"
+        );
+        let range_end = index.len() - 1;
+        let expected_ranges = 8 * reference_count;
+        assert!(
+            expected_ranges > 500_000,
+            "fixture must exceed the manifest-wide expanded-range cap"
+        );
+        let (base_url, server, requests) = serve_sidx_responses(
+            index,
+            format!("bytes=0-{range_end}"),
+            8,
+        )
+        .await;
+        let representations: String = (0..8)
+            .map(|index| {
+                format!(
+                    r#"<Representation id="v{index}" bandwidth="1000"><BaseURL>video-{index}.mp4</BaseURL><SegmentBase indexRange="0-{range_end}"/></Representation>"#
+                )
+            })
+            .collect();
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4">{representations}</AdaptationSet></Period></MPD>"#
+        );
+        let mut manifest =
+            parse_dash_manifest(BASE_URL, &body).expect("eight indexed representations parse");
+        for (index, representation) in manifest.video_representations.iter_mut().enumerate() {
+            representation.source.base_url = Url::parse(&format!("{base_url}video-{index}.mp4"))
+                .expect("loopback representation URL");
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build loopback SIDX client");
+
+        let result = manifest
+            .expand_segment_indexes_within_context(
+                &client,
+                None,
+                None,
+                Duration::from_secs(20),
+            )
+            .await;
+        server.await.expect("serve all eight representation indexes");
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::Relaxed),
+            8,
+            "every representation should fetch exactly one root index"
+        );
+        assert!(
+            result.is_err(),
+            "the flattened leaf ranges must be bounded across all representations"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn segment_index_fetches_are_bounded_across_the_manifest() {
+        let index = sidx_box(0, &[(1, 1)]);
+        let range_end = index.len() - 1;
+        let (base_url, server, requests) = serve_sidx_responses(
+            index,
+            format!("bytes=0-{range_end}"),
+            513,
+        )
+        .await;
+        let representations: String = (0..513)
+            .map(|index| {
+                format!(
+                    r#"<Representation id="v{index}" bandwidth="1000"><BaseURL>video-{index}.mp4</BaseURL><SegmentBase indexRange="0-{range_end}"/></Representation>"#
+                )
+            })
+            .collect();
+        let body = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4">{representations}</AdaptationSet></Period></MPD>"#
+        );
+        let mut manifest =
+            parse_dash_manifest(BASE_URL, &body).expect("513 indexed representations parse");
+        for (index, representation) in manifest.video_representations.iter_mut().enumerate() {
+            representation.source.base_url = Url::parse(&format!("{base_url}video-{index}.mp4"))
+                .expect("loopback representation URL");
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build loopback SIDX client");
+
+        let result = manifest
+            .expand_segment_indexes_within_context(
+                &client,
+                None,
+                None,
+                Duration::from_secs(20),
+            )
+            .await;
+        server.abort();
+        let _ = server.await;
+        assert!(
+            matches!(result, Err(SegmentIndexError::Unsupported(_))),
+            "the aggregate fetch limit must reject the 513th root index"
+        );
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::Relaxed),
+            512,
+            "the manifest must stop before requesting its 513th root index"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

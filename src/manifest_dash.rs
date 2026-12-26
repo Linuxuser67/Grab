@@ -6791,7 +6791,7 @@ mod tests {
         let long_template_representation_count =
             MAX_REPRESENTATIONS - indexed_representation_count - 1;
         let timeline_entry_count = 90_000;
-        let reference_count = 30_000;
+        let reference_count = 31_000;
         let index = sidx_box(0, &vec![(0, 1); reference_count]);
         let range_end = index.len() - 1;
         let added_ranges_bytes = indexed_representation_count

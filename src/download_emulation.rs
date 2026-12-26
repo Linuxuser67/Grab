@@ -775,7 +775,6 @@ mod tests {
         );
     }
 
-
     #[tokio::test(flavor = "current_thread")]
     async fn streamed_emulated_body_outlives_the_header_timeout() {
         use futures_util::StreamExt as _;

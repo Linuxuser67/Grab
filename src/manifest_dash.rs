@@ -1819,10 +1819,9 @@ fn has_content_protection_tag(body: &[u8]) -> bool {
 
     loop {
         match reader.read_event_into(&mut buffer) {
-            Ok(quick_xml::events::Event::Start(element)
-                | quick_xml::events::Event::Empty(element))
-                if element.local_name().as_ref() == b"ContentProtection" =>
-            {
+            Ok(
+                quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element),
+            ) if element.local_name().as_ref() == b"ContentProtection" => {
                 return true;
             }
             Ok(quick_xml::events::Event::Eof) => return false,

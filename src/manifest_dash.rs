@@ -5405,10 +5405,8 @@ mod tests {
                 let start = range.0.parse::<usize>().expect("range start");
                 let end = range.1.parse::<usize>().expect("range end");
                 let bytes = file.get(start..=end).expect("requested SIDX bytes");
-                let request_number = server_requests.fetch_add(
-                    1,
-                    std::sync::atomic::Ordering::Relaxed,
-                ) + 1;
+                let request_number =
+                    server_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 let headers = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nConnection: close\r\n\r\n",
                     bytes.len(),
@@ -6964,8 +6962,8 @@ mod tests {
             indexed_representation_count,
             "the parser should retain all indexed audio representations"
         );
-        let bytes_per_indexed_representation = reference_count
-            * std::mem::size_of::<ManifestByteRange>();
+        let bytes_per_indexed_representation =
+            reference_count * std::mem::size_of::<ManifestByteRange>();
         let expected_root_requests = (MAX_RETAINED_ADDRESSING_BYTES - initial_template_bytes)
             / bytes_per_indexed_representation
             + 1;

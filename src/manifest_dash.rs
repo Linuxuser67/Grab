@@ -6664,7 +6664,7 @@ mod tests {
     async fn segment_index_ranges_are_bounded_across_the_manifest() {
         let reference_count = 50_000;
         let representation_count = 11;
-        let index = sidx_box(0, &vec![(0, 1); reference_count]);
+        let index = sidx_box(0, &vec![(1, 1); reference_count]);
         assert!(
             index.len() <= MAX_INDEX_BYTES,
             "each per-representation index must fit the individual byte cap"
@@ -6723,7 +6723,7 @@ mod tests {
     async fn nested_sidx_fetch_budget_is_shared_across_representations() {
         let representation_count = 8;
         let nested_count = MAX_SIDX_FETCHES;
-        let child_index = sidx_box(0, &[(0, 1)]);
+        let child_index = sidx_box(0, &[(1, 1)]);
         assert!(
             child_index.len() > SIDX_PREFIX_BYTES,
             "a valid child SIDX with a media reference needs a prefix and remainder read"
@@ -6819,8 +6819,22 @@ mod tests {
         let long_initialization = "$RepresentationID$".to_owned()
             + &"i".repeat(MAX_TEMPLATE_STRING_BYTES - "$RepresentationID$".len());
         let timeline = "<S d=\"1\"/>".repeat(timeline_entry_count);
-        let template_representations: String = (0..long_template_representation_count)
-            .map(|index| format!(r#"<Representation id="template-{index}" bandwidth="1000"/>"#))
+        // Embedded broadcast-dash allows 64 representations per AdaptationSet.
+        // Split the inherited-template representations across bounded sets rather
+        // than exceeding that parser limit in one synthetic AdaptationSet.
+        let template_adaptations: String = (0..long_template_representation_count.div_ceil(64))
+            .map(|adaptation_index| {
+                let first = adaptation_index * 64;
+                let end = (first + 64).min(long_template_representation_count);
+                let representations: String = (first..end)
+                    .map(|index| {
+                        format!(r#"<Representation id="template-{index}" bandwidth="1000"/>"#)
+                    })
+                    .collect();
+                format!(
+                    r#"<AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate timescale="1" media="{long_media}" initialization="{long_initialization}"><SegmentTimeline><S d="{timeline_entry_count}"/></SegmentTimeline></SegmentTemplate>{representations}</AdaptationSet>"#
+                )
+            })
             .collect();
         let indexed_representations: String = (0..indexed_representation_count)
             .map(|index| {
@@ -6830,7 +6844,7 @@ mod tests {
             })
             .collect();
         let body = format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT{timeline_entry_count}S"><Period duration="PT{timeline_entry_count}S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate timescale="1" media="{long_media}" initialization="{long_initialization}"><SegmentTimeline><S d="{timeline_entry_count}"/></SegmentTimeline></SegmentTemplate>{template_representations}<Representation id="timeline" bandwidth="1000"><SegmentTemplate timescale="1" media="segment-$Number$.m4s" initialization="init.mp4"><SegmentTimeline>{timeline}</SegmentTimeline></SegmentTemplate></Representation></AdaptationSet><AdaptationSet contentType="audio" mimeType="audio/mp4">{indexed_representations}</AdaptationSet></Period></MPD>"#
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT{timeline_entry_count}S"><Period duration="PT{timeline_entry_count}S">{template_adaptations}<AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="timeline" bandwidth="1000"><SegmentTemplate timescale="1" media="segment-$Number$.m4s" initialization="init.mp4"><SegmentTimeline>{timeline}</SegmentTimeline></SegmentTemplate></Representation></AdaptationSet><AdaptationSet contentType="audio" mimeType="audio/mp4">{indexed_representations}</AdaptationSet></Period></MPD>"#
         );
         assert!(
             body.len() < MAX_MANIFEST_BYTES,

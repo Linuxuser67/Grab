@@ -677,12 +677,21 @@ mod tests {
             .expect("bind emulated rejection fixture");
         let address = listener.local_addr().expect("emulated rejection address");
         let server = tokio::spawn(async move {
-            for index in 0..6 {
-                let (mut socket, _) =
-                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                        .await
-                        .expect("emulated request arrives")
-                        .expect("accept emulated request");
+            let mut served = 0;
+            for index in 0..7 {
+                let accepted = tokio::time::timeout(
+                    if index == 6 {
+                        Duration::from_secs(1)
+                    } else {
+                        Duration::from_secs(5)
+                    },
+                    listener.accept(),
+                )
+                .await;
+                let Ok(Ok((mut socket, _))) = accepted else {
+                    break;
+                };
+                served += 1;
                 let mut request = Vec::new();
                 loop {
                     let mut chunk = [0_u8; 1024];
@@ -709,6 +718,7 @@ mod tests {
                     .await
                     .expect("write emulated response");
             }
+            served
         });
 
         let client = EmulatedClient::new(None, None, None).expect("build emulated client");
@@ -744,7 +754,11 @@ mod tests {
             error.to_string().contains("budget"),
             "expected the bounded retry budget to refuse another handshake: {error}"
         );
-        server.await.expect("emulated rejection fixture task");
+        assert_eq!(
+            server.await.expect("emulated rejection fixture task"),
+            6,
+            "the retry budget should stop the seventh handshake before it reaches the server"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -851,6 +851,16 @@ async fn apply_live_hls_snapshot_step(
             if intent == crate::video::StopIntent::Finish {
                 recover_staged_live_hls_prefix(track, update, other_rendition_bytes, &playlist_url)
                     .await?;
+                // `abort` delivered Finish, so appending with it would stop
+                // immediately; keep the recovered prefix visible in dest.
+                let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
+                let append_outcome =
+                    append_live_hls_destination_part(track, &mut append_abort).await?;
+                if let Some(append_intent) = append_outcome {
+                    return Ok(LiveHlsApplyOutcome::Snapshot(
+                        LiveHlsSnapshotOutcome::Stopped(append_intent),
+                    ));
+                }
             }
             return Ok(LiveHlsApplyOutcome::Snapshot(
                 LiveHlsSnapshotOutcome::Stopped(intent),
@@ -3442,6 +3452,94 @@ mod destination_part_tests {
         )
         .expect("the recovered local playlist restores through the accumulator");
         assert_eq!(restored.segment_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn finish_mid_fetch_appends_recovered_prefix_to_visible_destination_part() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-TARGETDURATION:5\n#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=30\n#EXT-X-START:TIME-OFFSET=-10.00\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00.000Z\n#EXTINF:2.0,\nchunk_0_b.ts?type=event\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:02.000Z\n#EXTINF:2.0,\nchunk_1_b.ts?type=event\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:04.000Z\n#EXTINF:2.0,\nchunk_2_b.ts?type=event\n",
+        )
+        .expect("plan metadata-only LL-HLS live snapshot");
+        assert_eq!(plan.resources.len(), 3);
+        let staging = tempfile::tempdir().expect("create live staging directory");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir)
+            .await
+            .expect("create live video directory");
+        let destination_dir = tempfile::tempdir().expect("create live destination directory");
+        let destination = destination_dir.path().join("recording.mp4");
+        let item_id = 412;
+        crate::manifest_destination::ensure_plan(
+            staging.path(),
+            &destination,
+            item_id,
+            false,
+            false,
+        )
+        .expect("persist live destination plan");
+        // Segments 0 and 1 are fully staged; 2's fetch is what Finish interrupts.
+        let (staged_bodies, _) = stage_update_resources(&plan.resources[..2], &video_dir, 40).await;
+        let expected = staged_bodies.concat();
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = video_dir;
+        track.destination_part = Some(LiveHlsDestination {
+            staging: staging.path().to_path_buf(),
+            destination: destination.clone(),
+            item_id,
+            track: TrackKind::Video,
+            part_index: 0,
+            format: TrackFileFormat::Ts,
+            filename: TrackKind::Video.part_filename(TrackFileFormat::Ts),
+        });
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        stop_tx
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue the Finish intent before the fetch");
+
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &plan,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("a mid-fetch Finish recovers the staged prefix");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
+                crate::video::StopIntent::Finish
+            ))
+        );
+        assert_eq!(track.accumulator.segment_count(), 2);
+        let visible_part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            item_id,
+            TrackKind::Video,
+        )
+        .expect("resolve visible destination part");
+        assert_eq!(
+            tokio::fs::read(&visible_part)
+                .await
+                .expect("the recovered prefix must be appended to the visible part"),
+            expected,
+            "Finish recovery must keep the growing destination part current"
+        );
     }
 
     #[tokio::test]

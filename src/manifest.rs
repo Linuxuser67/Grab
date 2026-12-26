@@ -11812,4 +11812,16 @@ mod broadcast_hls_canonical_media_model_tests {
             "the canonical HLS model must not round segment durations through f32: {actual}"
         );
     }
+    #[test]
+    fn media_playlist_parse_errors_do_not_echo_signed_resource_urls() {
+        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-KEY:METHOD=AES-128,URI=https://cdn.example/key?token=secret\\n#EXTINF:4,\\nsegment.ts\\n#EXT-X-ENDLIST\\n";
+        let error = parse_hls_media_playlist(body)
+            .expect_err("an unquoted KEY URI must be rejected by the typed parser");
+        let message = error.to_string();
+        assert!(
+            !message.contains("secret") && !message.contains("token="),
+            "parser diagnostics must not echo signed playlist lines: {message}"
+        );
+    }
+
 }

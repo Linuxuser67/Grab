@@ -5259,6 +5259,7 @@ mod tests {
     use super::*;
 
     const BASE_URL: &str = "https://cdn.example.test/path/manifest.mpd";
+    const MAX_TOTAL_SIDX_BYTES: usize = 16 * 1024 * 1024;
 
     async fn read_loopback_request(socket: &mut tokio::net::TcpStream) -> String {
         use tokio::io::AsyncReadExt as _;
@@ -5282,6 +5283,7 @@ mod tests {
     async fn serve_sidx_responses(
         index: Vec<u8>,
         expected_range: String,
+        requests_to_serve: usize,
     ) -> (
         String,
         tokio::task::JoinHandle<()>,
@@ -5314,7 +5316,10 @@ mod tests {
                     request.contains(&format!("range: {expected_range}")),
                     "SIDX request must preserve its declared range: {request}"
                 );
-                server_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let request_number = server_requests.fetch_add(
+                    1,
+                    std::sync::atomic::Ordering::Relaxed,
+                ) + 1;
                 let range = expected_range
                     .strip_prefix("bytes=")
                     .expect("expected SIDX byte range");
@@ -5332,6 +5337,9 @@ mod tests {
                     .write_all(&index)
                     .await
                     .expect("write SIDX response body");
+                if request_number >= requests_to_serve {
+                    break;
+                }
             }
         });
         (format!("http://{address}/"), server, requests)
@@ -5339,6 +5347,7 @@ mod tests {
 
     async fn serve_sidx_files(
         files: HashMap<String, Vec<u8>>,
+        requests_to_serve: usize,
     ) -> (
         String,
         tokio::task::JoinHandle<()>,
@@ -5389,7 +5398,10 @@ mod tests {
                 let start = range.0.parse::<usize>().expect("range start");
                 let end = range.1.parse::<usize>().expect("range end");
                 let bytes = file.get(start..=end).expect("requested SIDX bytes");
-                server_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let request_number = server_requests.fetch_add(
+                    1,
+                    std::sync::atomic::Ordering::Relaxed,
+                ) + 1;
                 let headers = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nConnection: close\r\n\r\n",
                     bytes.len(),
@@ -5403,6 +5415,9 @@ mod tests {
                     .write_all(bytes)
                     .await
                     .expect("write nested SIDX response bytes");
+                if request_number >= requests_to_serve {
+                    break;
+                }
             }
         });
         (format!("http://{address}/"), server, requests)
@@ -6756,7 +6771,7 @@ mod tests {
             "fixture must exceed the manifest-wide expanded-range cap"
         );
         let (base_url, server, requests) =
-            serve_sidx_responses(index, format!("bytes=0-{range_end}")).await;
+            serve_sidx_responses(index, format!("bytes=0-{range_end}"), representation_count).await;
         let representations: String = (0..representation_count)
             .map(|index| {
                 format!(
@@ -6824,7 +6839,7 @@ mod tests {
         }
         let permitted_nested_fetches = MAX_TOTAL_SIDX_FETCHES - representation_count;
         let expected_requests = representation_count + permitted_nested_fetches * 2;
-        let (base_url, server, requests) = serve_sidx_files(files).await;
+        let (base_url, server, requests) = serve_sidx_files(files, expected_requests).await;
         let representations: String = (0..representation_count)
             .map(|index| {
                 format!(
@@ -6884,7 +6899,8 @@ mod tests {
         for representation in 0..representation_count {
             files.insert(format!("/index-{representation}.mp4"), index.clone());
         }
-        let (base_url, server, requests) = serve_sidx_files(files).await;
+        let (base_url, server, requests) =
+            serve_sidx_files(files, MAX_TOTAL_SIDX_BYTES / MAX_INDEX_BYTES).await;
         let representations: String = (0..representation_count)
             .map(|index| {
                 format!(
@@ -7003,7 +7019,7 @@ mod tests {
             "the parser should retain all indexed audio representations"
         );
         let (base_url, server, requests) =
-            serve_sidx_responses(index, format!("bytes=0-{range_end}")).await;
+            serve_sidx_responses(index, format!("bytes=0-{range_end}"), indexed_representation_count).await;
         for (index, representation) in manifest.audio_representations.iter_mut().enumerate() {
             representation.source.base_url = Url::parse(&format!("{base_url}index-{index}.mp4"))
                 .expect("loopback indexed audio URL");

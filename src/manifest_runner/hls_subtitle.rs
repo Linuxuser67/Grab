@@ -1701,7 +1701,9 @@ caption.vtt
         let result = super::truncate_live_subtitle_sidecar(directory.path(), 1).await;
         assert!(result.is_err(), "a symlinked sidecar must not be truncated");
         assert_eq!(
-            tokio::fs::read(&target).await.expect("read external target"),
+            tokio::fs::read(&target)
+                .await
+                .expect("read external target"),
             b"user-owned bytes",
             "live subtitle recovery must not truncate a file outside its staging directory"
         );

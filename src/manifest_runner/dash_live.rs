@@ -910,31 +910,11 @@ pub(super) async fn apply_dash_live_snapshot(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     other_rendition_bytes: u64,
 ) -> Result<DashLiveUpdateOutcome, ManifestRunError> {
-    let has_committed_media = !track.state.segments.is_empty() || other_rendition_bytes > 0;
-    match apply_dash_live_snapshot_inner(transfer, plan, track, abort, other_rendition_bytes).await
-    {
-        Err(ManifestRunError::Unsupported(_)) if has_committed_media => {
-            tracing::warn!(
-                representation = %plan.representation.live_key,
-                "dynamic DASH refresh failed; preserving committed media"
-            );
-            Ok(DashLiveUpdateOutcome::ContinuityLost)
-        }
-        result => result,
-    }
-}
-
-async fn apply_dash_live_snapshot_inner(
-    transfer: &LiveManifestTransfer<'_>,
-    plan: &DashRepresentationPlan,
-    track: &mut DashLiveTrack,
-    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
-    other_rendition_bytes: u64,
-) -> Result<DashLiveUpdateOutcome, ManifestRunError> {
     let client = transfer.client;
     let connections = transfer.concurrency;
     let tx = transfer.tx;
     let downloaded = transfer.downloaded;
+    let has_committed_media = !track.state.segments.is_empty() || other_rendition_bytes > 0;
     if plan.representation.live_key != track.state.representation_key.as_str() {
         return Ok(DashLiveUpdateOutcome::ContinuityLost);
     }
@@ -1016,6 +996,13 @@ async fn apply_dash_live_snapshot_inner(
             }
             DashResourceKind::Segment => {
                 let Some(number) = resource.segment_number else {
+                    if has_committed_media {
+                        tracing::warn!(
+                            representation = %plan.representation.live_key,
+                            "dynamic DASH refresh lost a segment sequence number; preserving committed media"
+                        );
+                        return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                    }
                     return Err(ManifestRunError::Unsupported(
                         "A dynamic DASH segment has no stable sequence number".to_string(),
                     ));
@@ -1050,6 +1037,13 @@ async fn apply_dash_live_snapshot_inner(
                     if previous_remote.is_some_and(|(previous_period, previous_number)| {
                         previous_period == period && number <= previous_number
                     }) {
+                        if has_committed_media {
+                            tracing::warn!(
+                                representation = %plan.representation.live_key,
+                                "dynamic DASH refresh reordered segment numbers; preserving committed media"
+                            );
+                            return Ok(DashLiveUpdateOutcome::ContinuityLost);
+                        }
                         return Err(ManifestRunError::Unsupported(
                             "The dynamic DASH MPD contains unordered segment numbers".to_string(),
                         ));

@@ -831,6 +831,12 @@ fn warn_rejected_handoff_jar(path: &std::path::Path, reason: &str) {
     );
 }
 
+async fn open_handoff_jar_file(
+    path: &std::path::Path,
+) -> std::io::Result<tokio::fs::File> {
+    tokio::fs::File::open(path).await
+}
+
 /// Read a staged Netscape cookie jar. An absent, empty or oversized export is
 /// not a handoff.
 async fn read_handoff_jar(path: &std::path::Path) -> Option<std::sync::Arc<reqwest::cookie::Jar>> {
@@ -852,7 +858,7 @@ async fn read_handoff_jar(path: &std::path::Path) -> Option<std::sync::Arc<reqwe
         warn_rejected_handoff_jar(path, "too large");
         return None;
     }
-    let file = match tokio::fs::File::open(path).await {
+    let file = match open_handoff_jar_file(path).await {
         Ok(file) => file,
         Err(_) => {
             warn_rejected_handoff_jar(path, "unreadable");
@@ -6872,6 +6878,26 @@ segment.ts?f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934
         assert!(
             read_handoff_jar(&oversized).await.is_none(),
             "a jar beyond the extension body cap must not be read unbounded"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn handoff_jar_final_open_does_not_follow_a_swapped_symlink() {
+        let directory = tempfile::tempdir().expect("temporary cookie directory");
+        let target = directory.path().join("external.jar");
+        std::fs::write(
+            &target,
+            b"# Netscape HTTP Cookie File\\n.example.test\\tTRUE\\t/\\tFALSE\\t0\\tsid\\tvalue\\n",
+        )
+        .expect("external jar");
+        let link = directory.path().join("handoff.jar");
+        std::os::unix::fs::symlink(&target, &link).expect("handoff jar symlink");
+
+        let opened = open_handoff_jar_file(&link).await;
+        assert!(
+            opened.is_err(),
+            "the final descriptor open must reject a symlink even if the path was checked earlier"
         );
     }
 

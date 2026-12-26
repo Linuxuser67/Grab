@@ -6731,12 +6731,9 @@ mod tests {
             SIDX_PREFIX_BYTES,
             "an empty child SIDX fits in the single prefix range"
         );
-        let child_reference_size =
-            u32::try_from(child_index.len()).expect("child reference size");
-        let root_index = sidx_box_with_references(
-            0,
-            &vec![(1, child_reference_size, 1); nested_count],
-        );
+        let child_reference_size = u32::try_from(child_index.len()).expect("child reference size");
+        let root_index =
+            sidx_box_with_references(0, &vec![(1, child_reference_size, 1); nested_count]);
         let root_range_end = root_index.len() - 1;
         let mut files = HashMap::new();
         for index in 0..representation_count {

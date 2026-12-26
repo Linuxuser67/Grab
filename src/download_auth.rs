@@ -485,7 +485,6 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     ];
     variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
     variants.dedup();
-    variants.dedup();
     variants.iter().fold(text.to_string(), |text, variant| {
         if variant.len() >= MIN_SCRUB_LEN {
             text.replace(variant.as_str(), "(redacted)")

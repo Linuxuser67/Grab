@@ -6211,4 +6211,48 @@ mod live_subtitle_tests {
             "the journal must seal the kept prefix: {journal:?}"
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn aes128_segment_transform_refuses_a_symlinked_staged_key() {
+        const KEY: [u8; 16] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+            0x0d, 0x0e, 0x0f,
+        ];
+        const IV: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x01,
+        ];
+        let staging = tempfile::tempdir().expect("create live HLS staging");
+        let video_dir = staging.path().join("video");
+        std::fs::create_dir(&video_dir).expect("create live HLS video directory");
+        let outside = tempfile::tempdir().expect("create external key directory");
+        let external_key = outside.path().join("key.bin");
+        std::fs::write(&external_key, KEY).expect("write valid external AES key");
+        std::os::unix::fs::symlink(&external_key, video_dir.join("key.bin"))
+            .expect("stage key symlink");
+
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:200\\n#EXT-X-KEY:METHOD=AES-128,URI=\\"key.bin\\",IV=0x00000000000000000000000000000001\\n#EXTINF:4,\\n200.ts\\n",
+        )
+        .expect("plan one encrypted live segment");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&plan)
+            .expect("prepare encrypted live snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit encrypted live snapshot");
+        let mut track = live_track_from_plan(&plan, accumulator);
+        track.directory = video_dir;
+
+        let transform = aes128_segment_transform(&track).expect("build AES-128 segment transform");
+        let ciphertext = encrypt_segment_for_test(&KEY, &IV, b"valid encrypted segment");
+        let result = transform("200.ts", ciphertext);
+        assert!(
+            result.is_err(),
+            "live HLS decryption must reject a symlinked staged AES-128 key"
+        );
+    }
+
 }

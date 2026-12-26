@@ -6797,6 +6797,8 @@ mod tests {
         let added_ranges_bytes = indexed_representation_count
             * reference_count
             * std::mem::size_of::<ManifestByteRange>();
+        // This is the retained representation model before SIDX expansion:
+        // inherited strings and timeline entries are cloned into each representation.
         let initial_template_bytes = long_template_representation_count
             * (2 * MAX_TEMPLATE_STRING_BYTES
                 + std::mem::size_of::<DashTimelineEntry>())
@@ -6837,6 +6839,16 @@ mod tests {
         );
         let mut manifest =
             parse_dash_manifest(BASE_URL, &body).expect("near-budget MPD should parse");
+        assert_eq!(
+            manifest.video_representations.len(),
+            long_template_representation_count + 1,
+            "the parser should retain all inherited-template and timeline representations"
+        );
+        assert_eq!(
+            manifest.audio_representations.len(),
+            indexed_representation_count,
+            "the parser should retain all indexed audio representations"
+        );
         let (base_url, server, requests) =
             serve_sidx_responses(index, format!("bytes=0-{range_end}")).await;
         for (index, representation) in manifest.audio_representations.iter_mut().enumerate() {

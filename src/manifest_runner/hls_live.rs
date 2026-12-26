@@ -5907,11 +5907,8 @@ mod destination_part_tests {
         std::fs::create_dir(&regular_dir).expect("create regular-key directory");
         std::fs::create_dir(&symlink_dir).expect("create symlink-key directory");
         let external = tempfile::tempdir().expect("create external key directory");
-        let external_key = external.path().join("key.bin");
+        let external_key = external.path().join("external-key.bin");
         std::fs::write(&external_key, KEY).expect("write valid external AES key");
-        std::fs::write(regular_dir.join("key.bin"), KEY).expect("write regular staged AES key");
-        std::os::unix::fs::symlink(&external_key, symlink_dir.join("key.bin"))
-            .expect("stage key symlink");
 
         let plan = crate::manifest::plan_hls_media_playlist(
             BASE_URL,
@@ -5925,6 +5922,18 @@ mod destination_part_tests {
 "#,
         )
         .expect("plan one encrypted live segment");
+        let staged_key = plan
+            .resources
+            .iter()
+            .find(|resource| resource.kind == crate::manifest::HlsResourceKind::Key)
+            .expect("plan contains one AES-128 key resource")
+            .filename
+            .clone();
+        std::fs::write(regular_dir.join(&staged_key), KEY)
+            .expect("write regular staged AES key");
+        std::os::unix::fs::symlink(&external_key, symlink_dir.join(&staged_key))
+            .expect("stage key symlink");
+
         let ciphertext = encrypt_segment_for_test(&KEY, &IV, b"valid encrypted segment");
 
         let mut regular_accumulator = HlsLiveAccumulator::new();

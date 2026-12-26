@@ -3287,11 +3287,20 @@ async fn dynamic_dash_refresh_without_sequence_preserves_committed_media() {
         DashLiveUpdateOutcome::Committed
     );
     wait_for_fixture_server(server).await;
-    assert!(
-        track.committed_resource_count > 0,
-        "the initial DASH media must be committed before the malformed refresh"
-    );
     let committed_segments = track.state.segments.clone();
+    let initial_segment_numbers = initial
+        .resources
+        .iter()
+        .filter_map(|resource| resource.segment_number)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        committed_segments
+            .iter()
+            .map(|segment| segment.number)
+            .collect::<Vec<_>>(),
+        initial_segment_numbers,
+        "the initial DASH media must be journaled before the malformed refresh"
+    );
     let committed_state = tokio::fs::read(video_dir.join(DASH_LIVE_STATE_NAME))
         .await
         .expect("read committed DASH journal");

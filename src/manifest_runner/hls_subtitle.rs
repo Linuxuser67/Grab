@@ -1678,7 +1678,9 @@ caption.vtt
         let result = sidecar.append_new_segments(&playlist).await;
         assert!(result.is_err(), "a symlinked sidecar must not be appended");
         assert_eq!(
-            tokio::fs::read(&target).await.expect("read external target"),
+            tokio::fs::read(&target)
+                .await
+                .expect("read external target"),
             b"user-owned bytes",
             "live subtitle capture must not append to a file outside its staging directory"
         );
@@ -1704,5 +1706,4 @@ caption.vtt
             "live subtitle recovery must not truncate a file outside its staging directory"
         );
     }
-
 }

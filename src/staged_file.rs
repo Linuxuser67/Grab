@@ -89,3 +89,33 @@ async fn remove_regular_file_if_present(path: &Path) -> Result<(), String> {
         Err(error) => Err(format!("Could not inspect staged file: {error}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn staged_files_are_created_with_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().expect("create staging directory");
+        write_staged_file_atomic(
+            directory.path(),
+            "private.next",
+            "private.data",
+            b"private staged bytes",
+            StagedPublish::NoReplace,
+        )
+        .await
+        .expect("publish private staged file");
+
+        let metadata = std::fs::symlink_metadata(directory.path().join("private.data"))
+            .expect("inspect published staged file");
+        assert_eq!(
+            metadata.permissions().mode() & 0o777,
+            0o600,
+            "staged files may contain private captions or credentials"
+        );
+    }
+}

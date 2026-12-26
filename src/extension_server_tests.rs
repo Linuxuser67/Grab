@@ -2877,6 +2877,7 @@ fn add_confirming(port: u16) -> tokio::task::JoinHandle<String> {
 
 #[tokio::test]
 async fn confirm_waits_for_the_answer_and_reports_approval() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let task = add_confirming(srv.port);
     let handoff = srv.rx.recv().await.expect("handoff");
@@ -3110,6 +3111,7 @@ async fn unauthenticated_decline_and_approval_preserve_the_staged_entry() {
 
 #[tokio::test]
 async fn confirm_treats_an_unanswered_decision_as_declined() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let task = add_confirming(srv.port);
     drop(srv.rx.recv().await.expect("handoff").decision);
@@ -3216,6 +3218,7 @@ async fn connection_timeout_closes_a_stalled_request_body() {
 
 #[tokio::test]
 async fn confirm_times_out_when_nobody_answers() {
+    let _guard = exclusive().await;
     let mut srv = start_with(4, test_pairing(), Duration::from_millis(50)).await;
     let task = add_confirming(srv.port);
     let _pending = srv.rx.recv().await.expect("handoff");
@@ -3224,6 +3227,7 @@ async fn confirm_times_out_when_nobody_answers() {
 
 #[tokio::test]
 async fn confirm_timeout_releases_the_pending_slot() {
+    let _guard = exclusive().await;
     let mut srv = start_with_cap(4, test_pairing(), Duration::from_millis(50), 1).await;
     let first = add_confirming(srv.port);
     let _pending = srv.rx.recv().await.expect("handoff");

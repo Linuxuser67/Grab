@@ -1334,6 +1334,10 @@ async fn lookup_with_client_policy(
     let manifest_hint = effective_manifest_hint(&requested_url, manifest_hint);
     let manifest_kind_hint = manifest_kind_for_transport(&requested_url, transport_policy);
     let original_request_url = requested_url.clone();
+    let lookup_deadline = match fetch_mode {
+        ManifestFetchMode::Preview => Some(Instant::now() + MANIFEST_LOOKUP_BUDGET),
+        ManifestFetchMode::Download => None,
+    };
     let (final_url, body, server_now) = match fetch_mode {
         ManifestFetchMode::Preview => {
             fetch_bounded_preview_manifest_with_policy(
@@ -1389,6 +1393,7 @@ async fn lookup_with_client_policy(
                         origin_context,
                         transport_policy,
                         &plan,
+                        lookup_deadline,
                     )
                     .await;
                     NativeManifest::HlsMedia(Box::new(plan))
@@ -1563,13 +1568,15 @@ async fn probe_first_hls_segment(
     origin_context: Option<&ManifestOriginContext>,
     transport_policy: ManifestTransportPolicy,
     plan: &crate::manifest::HlsPlan,
+    lookup_deadline: Option<Instant>,
 ) -> Option<crate::manifest::MediaProbeInfo> {
     const PROBE_BUDGET: Duration = Duration::from_secs(10);
 
     // Resolve the tool once, before any fetch: without it the probe cannot
     // run, so there is no point spending a retry's bytes.
     let ffprobe = crate::video_tools::ffmpeg_binary()?.with_file_name("ffprobe");
-    let deadline = Instant::now().checked_add(PROBE_BUDGET)?;
+    let probe_deadline = Instant::now().checked_add(PROBE_BUDGET)?;
+    let deadline = lookup_deadline.map_or(probe_deadline, |lookup| lookup.min(probe_deadline));
     let segment = plan.local_playlist().segments.first()?;
     let segment_keys = crate::manifest::resolved_hls_segment_keys(plan.local_playlist()).ok()?;
     let duration = segment.duration.get();
@@ -7385,6 +7392,127 @@ mod manifest_attempt_client_tests {
         assert!(
             downgraded_source.without_source_headers.is_none(),
             "a suppressed HTTPS-to-HTTP source header must not enable fallback"
+        );
+    }
+}
+
+#[cfg(test)]
+mod hls_preview_probe_deadline_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hls_preview_probe_shares_the_manifest_lookup_deadline() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let Some(ffmpeg) = crate::video_tools::ffmpeg_binary() else {
+            if std::env::var("GRAB_REQUIRE_FFMPEG_MANIFEST").is_ok_and(|value| value == "1") {
+                panic!("CI requires FFmpeg for HLS preview probe tests");
+            }
+            eprintln!("skipping HLS preview deadline test without an FFmpeg toolchain");
+            return;
+        };
+        let fixture = tempfile::tempdir().expect("create HLS preview fixture");
+        let segment_path = fixture.path().join("segment.ts");
+        let generated = tokio::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=64x64:rate=12",
+                "-t",
+                "2",
+                "-an",
+                "-c:v",
+                "mpeg2video",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&segment_path)
+            .output()
+            .await
+            .expect("generate HLS preview segment");
+        assert!(
+            generated.status.success(),
+            "FFmpeg segment generation failed: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let segment = tokio::fs::read(&segment_path)
+            .await
+            .expect("read generated HLS segment");
+        assert!(!segment.is_empty());
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind delayed HLS preview fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let playlist =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\nsegment.ts\n#EXT-X-ENDLIST\n";
+        let server_segment = segment.clone();
+        let server = tokio::spawn(async move {
+            for request_index in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept HLS request");
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let read = socket.read(&mut chunk).await.expect("read HLS request");
+                    assert_ne!(read, 0, "request ended before HTTP headers");
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+
+                if request_index == 0 {
+                    // Spend part of the preview budget fetching the playlist.
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        playlist.len(),
+                        playlist
+                    );
+                    socket
+                        .write_all(response.as_bytes())
+                        .await
+                        .expect("write delayed HLS playlist");
+                } else {
+                    // This fits the old independent 10-second probe budget,
+                    // but not the remaining time in the overall preview lookup.
+                    tokio::time::sleep(Duration::from_millis(7_800)).await;
+                    let end = server_segment.len() - 1;
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp2t\r\nContent-Range: bytes 0-{end}/{total}\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n",
+                        total = server_segment.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&server_segment).await;
+                }
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build local HLS client");
+        let started = Instant::now();
+        let lookup =
+            lookup_with_http_fixture_client(&client, &format!("http://{address}/media.m3u8"))
+                .await
+                .expect("preview lookup should fall back cleanly after its deadline");
+        let elapsed = started.elapsed();
+        server.abort();
+
+        assert!(
+            lookup.is_some(),
+            "the media playlist remains a valid lookup"
+        );
+        assert!(
+            elapsed < Duration::from_millis(10_500),
+            "manifest fetch and media probe must share the 10-second preview budget; elapsed {elapsed:?}"
         );
     }
 }

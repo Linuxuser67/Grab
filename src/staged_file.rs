@@ -31,9 +31,9 @@ pub(crate) async fn write_staged_file_atomic(
     remove_regular_file_if_present(&temporary).await?;
 
     let result = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        let mut file = options
             .open(&temporary)
             .await
             .map_err(|error| format!("Could not create staged file {target_name}: {error}"))?;
@@ -87,5 +87,35 @@ async fn remove_regular_file_if_present(path: &Path) -> Result<(), String> {
             .map_err(|error| format!("Could not remove staged file: {error}")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("Could not inspect staged file: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn staged_files_are_created_with_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().expect("create staging directory");
+        write_staged_file_atomic(
+            directory.path(),
+            "private.next",
+            "private.data",
+            b"private staged bytes",
+            StagedPublish::NoReplace,
+        )
+        .await
+        .expect("publish private staged file");
+
+        let metadata = std::fs::symlink_metadata(directory.path().join("private.data"))
+            .expect("inspect published staged file");
+        assert_eq!(
+            metadata.permissions().mode() & 0o777,
+            0o600,
+            "staged files may contain private captions or credentials"
+        );
     }
 }

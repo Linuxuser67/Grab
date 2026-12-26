@@ -735,9 +735,6 @@ const MAX_TOTAL_SIDX_FETCHES: usize = 512;
 /// Test fixture cap used by the staged manifest-wide budget regressions.
 #[cfg(test)]
 const MAX_TOTAL_SIDX_RANGES: usize = 500_000;
-/// Aggregate index-response byte cap exercised by the test-first regression.
-#[cfg(test)]
-const MAX_TOTAL_SIDX_BYTES: usize = 16 * 1024 * 1024;
 
 /// One SIDX header: its declared box size, the offset of its first
 /// reference, and its raw entries.

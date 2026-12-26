@@ -11814,9 +11814,17 @@ mod broadcast_hls_canonical_media_model_tests {
     }
     #[test]
     fn media_playlist_parse_errors_do_not_echo_signed_resource_urls() {
-        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-KEY:METHOD=AES-128,URI=https://cdn.example/key?token=secret\\n#EXTINF:4,\\nsegment.ts\\n#EXT-X-ENDLIST\\n";
+        let body = b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-KEY:METHOD=AES-128,URI=\\"https://cdn.example/key?token=secret\\n#EXTINF:4,\\nsegment.ts\\n#EXT-X-ENDLIST\\n";
+        let text = std::str::from_utf8(body).expect("synthetic playlist is UTF-8");
+        let raw_error = broadcast_hls::MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS)
+            .expect_err("the unterminated KEY URI must fail the typed parser");
+        assert!(
+            raw_error.to_string().contains("secret"),
+            "fixture must exercise the upstream diagnostic that echoes its input line"
+        );
+
         let error = parse_hls_media_playlist(body)
-            .expect_err("an unquoted KEY URI must be rejected by the typed parser");
+            .expect_err("an unterminated KEY URI must be rejected by the media parser");
         let message = error.to_string();
         assert!(
             !message.contains("secret") && !message.contains("token="),

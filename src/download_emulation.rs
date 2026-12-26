@@ -141,14 +141,6 @@ pub(crate) struct EmulatedClient {
     /// The attempt proxy's no-proxy list when a proxy is configured. Matching
     /// URLs bypass it and must keep the local guarded lookup.
     proxy_no_proxy: Option<String>,
-    fn record_emulated_failure(&self) {
-        let _ = self.consecutive_failures.fetch_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |failures| Some(failures.saturating_add(1)),
-        );
-    }
-
     /// Whether this attempt already spent its single browser-emulated retry.
     ///
     /// Shared through `Arc` so every clone of the attempt's client competes
@@ -306,6 +298,14 @@ impl EmulatedClient {
             EmulatedRequestKind::Subresource,
             resolver,
         )
+    }
+
+    fn record_emulated_failure(&self) {
+        let _ = self.consecutive_failures.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |failures| Some(failures.saturating_add(1)),
+        );
     }
 
     /// Claim the attempt's single browser-emulated retry.

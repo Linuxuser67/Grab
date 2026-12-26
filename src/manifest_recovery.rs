@@ -144,10 +144,26 @@ fn validate_existing_marker(marker_path: &Path, fingerprint: &str) -> Result<(),
     Ok(())
 }
 
+const MAX_STAGING_DIRECTORY_SCAN_DEPTH: usize = 8;
+
 /// Only the staging ownership marker and empty directories are harmless when
 /// adopting a fresh stage. Symlinks and special files are treated as data so
 /// an unrecognized entry can never be silently overwritten or discarded.
+/// Only recurse through a bounded number of staging-directory levels. Treat
+/// an unexpectedly deep tree as staged data so recovery never adopts or
+/// overwrites a hierarchy it could not inspect completely.
 fn directory_has_staged_data(directory: &Path) -> Result<bool, RecoveryError> {
+    directory_has_staged_data_at_depth(directory, 0)
+}
+
+fn directory_has_staged_data_at_depth(
+    directory: &Path,
+    depth: usize,
+) -> Result<bool, RecoveryError> {
+    if depth >= MAX_STAGING_DIRECTORY_SCAN_DEPTH {
+        return Ok(true);
+    }
+
     let entries = fs::read_dir(directory).map_err(|source| RecoveryError::Io {
         operation: "reading the staging directory",
         source,
@@ -166,7 +182,7 @@ fn directory_has_staged_data(directory: &Path) -> Result<bool, RecoveryError> {
             source,
         })?;
         if file_type.is_dir() {
-            if directory_has_staged_data(&entry.path())? {
+            if directory_has_staged_data_at_depth(&entry.path(), depth + 1)? {
                 return Ok(true);
             }
         } else {
@@ -412,5 +428,25 @@ mod tests {
             validate_or_initialize(staging.path(), expected).await,
             Err(RecoveryError::Malformed(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod staging_directory_depth_tests {
+    use super::*;
+
+    #[test]
+    fn staging_tree_scan_fails_closed_at_excessive_depth() {
+        let staging = tempfile::tempdir().expect("create staging root");
+        let mut nested = staging.path().to_path_buf();
+        for _ in 0..12 {
+            nested.push("nested");
+            fs::create_dir(&nested).expect("create nested staging directory");
+        }
+
+        assert!(
+            directory_has_staged_data(staging.path()).expect("scan nested staging directory"),
+            "a tree deeper than the safe traversal limit must be treated as staged data"
+        );
     }
 }

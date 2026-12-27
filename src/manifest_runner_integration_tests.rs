@@ -6381,7 +6381,6 @@ fn install_live_video_destination(
     (destination_part, part, destination_root)
 }
 
-
 #[tokio::test]
 async fn live_hls_fetches_a_connection_sized_batch_concurrently() {
     let root = TempRoot::new("live-hls-batched-fetch");
@@ -7147,10 +7146,8 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
     );
     assert_eq!(
         downloaded.load(std::sync::atomic::Ordering::Relaxed),
-        (KEY.len()
-            + first_ciphertext.len()
-            + second_ciphertext.len()
-            + third_ciphertext.len()) as u64
+        (KEY.len() + first_ciphertext.len() + second_ciphertext.len() + third_ciphertext.len())
+            as u64
     );
 }
 

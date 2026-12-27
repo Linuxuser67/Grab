@@ -2942,7 +2942,7 @@ pub(super) async fn run_live_hls_tracks(
     else {
         return_live_hls_capture!(
             live_hls_byte_limit_outcome(video.accumulator.segment_count()),
-            live_capture_output(&video, audio.as_ref()),,
+            live_capture_output(&video, audio.as_ref()),
         );
     };
     downloaded.store(retained_bytes, Ordering::Relaxed);
@@ -2951,7 +2951,7 @@ pub(super) async fn run_live_hls_tracks(
         if let Some(intent) = append_live_hls_destination_part(&mut video, abort).await? {
             return_live_hls_capture!(
                 stop_capture_outcome(intent),
-                live_capture_output(&video, audio.as_ref()),,
+                live_capture_output(&video, audio.as_ref()),
             );
         }
         if let Some(audio_track) = audio.as_mut()
@@ -2967,7 +2967,7 @@ pub(super) async fn run_live_hls_tracks(
     if finish_only {
         return_live_hls_capture!(
             LiveHlsCaptureOutcome::Finish,
-            live_capture_output(&video, audio.as_ref()),,
+            live_capture_output(&video, audio.as_ref()),
         );
     }
     let staging_dir = staging;
@@ -2975,7 +2975,7 @@ pub(super) async fn run_live_hls_tracks(
     if retained_bytes > crate::manifest::MAX_HLS_LIVE_CAPTURE_BYTES {
         return_live_hls_capture!(
             live_hls_byte_limit_outcome(video.accumulator.segment_count()),
-            live_capture_output(&video, audio.as_ref()),,
+            live_capture_output(&video, audio.as_ref()),
         );
     }
 
@@ -3009,13 +3009,13 @@ pub(super) async fn run_live_hls_tracks(
         LiveHlsSnapshotOutcome::Stopped(intent) => {
             return_live_hls_capture!(
                 stop_capture_outcome(intent),
-                live_capture_output(&video, audio.as_ref()),,
+                live_capture_output(&video, audio.as_ref()),
             );
         }
         LiveHlsSnapshotOutcome::ReloadStalled => {
             return_live_hls_capture!(
                 live_hls_reload_stall_outcome(video.accumulator.segment_count()),
-                live_capture_output(&video, audio.as_ref()),,
+                live_capture_output(&video, audio.as_ref()),
             );
         }
         LiveHlsSnapshotOutcome::ContinuityLost => {
@@ -3125,7 +3125,7 @@ pub(super) async fn run_live_hls_tracks(
             Some(LiveSubtitlePoll::Stopped(intent)) => {
                 return_live_hls_capture!(
                     stop_capture_outcome(intent),
-                    live_capture_output(&video, audio.as_ref()),,
+                    live_capture_output(&video, audio.as_ref()),
                 );
             }
         }
@@ -3171,7 +3171,7 @@ pub(super) async fn run_live_hls_tracks(
             stop = &mut *abort => {
                 return_live_hls_capture!(
                     stop_capture_outcome(crate::video::stop_intent_or_pause(stop)),
-                    live_capture_output(&video, audio.as_ref()),,
+                    live_capture_output(&video, audio.as_ref()),
                 );
             }
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(next_poll)) => {}
@@ -3204,13 +3204,13 @@ pub(super) async fn run_live_hls_tracks(
                 LiveHlsSnapshotOutcome::Stopped(intent) => {
                     return_live_hls_capture!(
                         stop_capture_outcome(intent),
-                        live_capture_output(&video, audio.as_ref()),,
+                        live_capture_output(&video, audio.as_ref()),
                     );
                 }
                 LiveHlsSnapshotOutcome::ReloadStalled => {
                     return_live_hls_capture!(
                         live_hls_reload_stall_outcome(video.accumulator.segment_count()),
-                        live_capture_output(&video, audio.as_ref()),,
+                        live_capture_output(&video, audio.as_ref()),
                     );
                 }
                 LiveHlsSnapshotOutcome::ContinuityLost => {
@@ -3317,7 +3317,7 @@ pub(super) async fn run_live_hls_tracks(
                 LiveSubtitlePoll::Stopped(intent) => {
                     return_live_hls_capture!(
                         stop_capture_outcome(intent),
-                        live_capture_output(&video, audio.as_ref()),,
+                        live_capture_output(&video, audio.as_ref()),
                     );
                 }
             }
@@ -3355,7 +3355,7 @@ pub(super) async fn run_live_hls_tracks(
             LiveSubtitlePoll::Stopped(intent) => {
                 return_live_hls_capture!(
                     stop_capture_outcome(intent),
-                    live_capture_output(&video, audio.as_ref()),,
+                    live_capture_output(&video, audio.as_ref()),
                 );
             }
         }

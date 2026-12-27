@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.3~beta.2" type="development" date="2026-12-27">
+      <description>
+        <ul>
+          <li>Live HLS: the visible recording now grows as each batch of consecutive segments downloads and commits, instead of appearing only after the whole first window finishes; standard, delta, LL-HLS, fMP4 and AES-128 MPEG-TS destinations all append incrementally.</li>
+          <li>Rate limiting: changing or removing the download speed limit now wakes the paced transfer immediately instead of waiting for the current pacing slice.</li>
+          <li>DASH: auxiliary fetch failures now retain typed, redacted causes for clearer diagnostics.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.3~beta.1" type="development" date="2026-12-27">
       <description>
         <ul>

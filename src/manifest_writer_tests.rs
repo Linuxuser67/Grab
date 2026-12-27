@@ -1819,3 +1819,40 @@ async fn manifest_writer_checkpoint_is_created_with_owner_only_permissions() {
         "manifest writer checkpoints must be private from their first inode"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn digest_journal_append_creates_owner_only_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    struct UmaskGuard(libc::mode_t);
+    impl Drop for UmaskGuard {
+        fn drop(&mut self) {
+            // SAFETY: this test restores the process umask it captured before
+            // changing it, and the repository runs Rust tests serially.
+            unsafe {
+                libc::umask(self.0);
+            }
+        }
+    }
+
+    // Force the old create path to expose its default 0666 mode so the
+    // regression is independent of the runner's ambient umask.
+    let previous_umask = unsafe { libc::umask(0) };
+    let _umask_guard = UmaskGuard(previous_umask);
+
+    let directory = tempfile::tempdir().expect("create digest journal directory");
+    let journal_path = directory.path().join("track.journal");
+    let resource = resource_checkpoint(b"first digest record");
+
+    append_resource_record(&journal_path, 0, &resource)
+        .await
+        .expect("append the first digest record to a new journal");
+
+    let metadata = std::fs::metadata(&journal_path).expect("inspect digest journal mode");
+    assert_eq!(
+        metadata.permissions().mode() & 0o777,
+        0o600,
+        "a digest journal must be private from its first inode"
+    );
+}

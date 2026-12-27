@@ -200,42 +200,45 @@ pub(super) async fn append_resource_record(
         .filter(|length| *length <= MAX_RESOURCE_JOURNAL_BYTES)
         .ok_or_else(|| "The manifest resource digest journal exceeds its size limit".to_string())?;
 
-    match tokio::fs::symlink_metadata(journal_path).await {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            return Err("The manifest resource digest journal is not a regular file".to_string());
+    // Open once with owner-only permissions and without following symlinks; the
+    // opened descriptor, not a re-resolved path, decides truncation and writes.
+    let creating = resource_index == 0;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(creating).truncate(false);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options.open(journal_path).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound && !creating {
+            "The manifest resource digest journal is missing".to_string()
+        } else {
+            format!("Could not open {}: {error}", journal_path.display())
         }
-        Ok(metadata) if metadata.len() < expected_offset => {
-            return Err(
-                "The manifest resource digest journal is shorter than its checkpoint".to_string(),
-            );
-        }
-        Ok(metadata) if metadata.len() > expected_offset => {
-            let file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .open(journal_path)
-                .await
-                .map_err(|error| format!("Could not open {}: {error}", journal_path.display()))?;
-            file.set_len(expected_offset).await.map_err(|error| {
-                format!(
-                    "Could not truncate uncommitted records in {}: {error}",
-                    journal_path.display()
-                )
-            })?;
-            file.sync_all()
-                .await
-                .map_err(|error| format!("Could not sync {}: {error}", journal_path.display()))?;
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && resource_index == 0 => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err("The manifest resource digest journal is missing".to_string());
-        }
-        Err(error) => {
-            return Err(format!(
-                "Could not inspect {}: {error}",
+    })?;
+    let metadata = file
+        .metadata()
+        .await
+        .map_err(|error| format!("Could not inspect {}: {error}", journal_path.display()))?;
+    if !metadata.is_file() {
+        return Err("The manifest resource digest journal is not a regular file".to_string());
+    }
+    if metadata.len() < expected_offset {
+        return Err(
+            "The manifest resource digest journal is shorter than its checkpoint".to_string(),
+        );
+    }
+    if metadata.len() > expected_offset {
+        file.set_len(expected_offset).await.map_err(|error| {
+            format!(
+                "Could not truncate uncommitted records in {}: {error}",
                 journal_path.display()
-            ));
-        }
+            )
+        })?;
+        file.sync_all()
+            .await
+            .map_err(|error| format!("Could not sync {}: {error}", journal_path.display()))?;
     }
 
     let record = encode_resource_record(resource)?;
@@ -243,13 +246,6 @@ pub(super) async fn append_resource_record(
         u64::try_from(record.len()).ok(),
         Some(next_length - expected_offset)
     );
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(journal_path)
-        .await
-        .map_err(|error| format!("Could not open {}: {error}", journal_path.display()))?;
     file.set_len(expected_offset)
         .await
         .map_err(|error| format!("Could not position {}: {error}", journal_path.display()))?;

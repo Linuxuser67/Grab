@@ -972,9 +972,9 @@ async fn apply_live_hls_snapshot_step(
                     )
                     .await?;
                     if let Some(append_intent) = append_outcome {
-                        finish_live_hls_destination_part_writers(
-                            std::mem::take(&mut destination_writers),
-                        )
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
                         .await?;
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::Stopped(append_intent),
@@ -1015,8 +1015,7 @@ async fn apply_live_hls_snapshot_step(
                             &playlist_url,
                         )
                         .await?;
-                        let (_append_stop_tx, mut append_abort) =
-                            tokio::sync::oneshot::channel();
+                        let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
                         let append_outcome = append_live_hls_destination_part_with_writers(
                             track,
                             &mut destination_writers,
@@ -1024,18 +1023,18 @@ async fn apply_live_hls_snapshot_step(
                         )
                         .await?;
                         if let Some(append_intent) = append_outcome {
-                            finish_live_hls_destination_part_writers(
-                                std::mem::take(&mut destination_writers),
-                            )
+                            finish_live_hls_destination_part_writers(std::mem::take(
+                                &mut destination_writers,
+                            ))
                             .await?;
                             return Ok(LiveHlsApplyOutcome::Snapshot(
                                 LiveHlsSnapshotOutcome::Stopped(append_intent),
                             ));
                         }
                     }
-                    finish_live_hls_destination_part_writers(
-                        std::mem::take(&mut destination_writers),
-                    )
+                    finish_live_hls_destination_part_writers(std::mem::take(
+                        &mut destination_writers,
+                    ))
                     .await?;
                     return Ok(LiveHlsApplyOutcome::Snapshot(
                         LiveHlsSnapshotOutcome::Stopped(intent),
@@ -1044,9 +1043,7 @@ async fn apply_live_hls_snapshot_step(
             };
             let mut fetch_failures: HashMap<String, ManifestRunError> = fetch_results
                 .into_iter()
-                .filter_map(|(filename, result)| {
-                    result.err().map(|error| (filename, error))
-                })
+                .filter_map(|(filename, result)| result.err().map(|error| (filename, error)))
                 .collect();
 
             let mut valid_prefix_units = 0;
@@ -1055,9 +1052,7 @@ async fn apply_live_hls_snapshot_step(
             let mut batch_failure: Option<(&'static str, ManifestRunError)> = None;
 
             for names in batch {
-                if let Some(error) =
-                    names.iter().find_map(|name| fetch_failures.remove(name))
-                {
+                if let Some(error) = names.iter().find_map(|name| fetch_failures.remove(name)) {
                     let context = if matches!(&error, ManifestRunError::Unsupported(_)) {
                         "live HLS resource update is no longer supported"
                     } else {
@@ -1152,21 +1147,16 @@ async fn apply_live_hls_snapshot_step(
                     break;
                 }
 
-                let bytes = match fetched_hls_resource_bytes(
-                    &track.directory,
-                    &unit_newly_accounted,
-                )
-                .await
-                {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        batch_failure = Some((
-                            "a newly fetched live HLS resource is invalid",
-                            error,
-                        ));
-                        break;
-                    }
-                };
+                let bytes =
+                    match fetched_hls_resource_bytes(&track.directory, &unit_newly_accounted).await
+                    {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            batch_failure =
+                                Some(("a newly fetched live HLS resource is invalid", error));
+                            break;
+                        }
+                    };
                 let Some(total) = added_resource_bytes.checked_add(bytes) else {
                     batch_failure = Some((
                         "a newly fetched live HLS resource is invalid",
@@ -1183,9 +1173,9 @@ async fn apply_live_hls_snapshot_step(
 
             if valid_prefix_units > 0 {
                 let Some(prefix_update) = update.take_unit_prefix(valid_prefix_units) else {
-                    finish_live_hls_destination_part_writers(
-                        std::mem::take(&mut destination_writers),
-                    )
+                    finish_live_hls_destination_part_writers(std::mem::take(
+                        &mut destination_writers,
+                    ))
                     .await?;
                     tracing::warn!(
                         playlist = %diagnostic_url(&playlist_url),
@@ -1207,18 +1197,18 @@ async fn apply_live_hls_snapshot_step(
                 {
                     Ok(LiveHlsCommitOutcome::Committed) => {}
                     Ok(LiveHlsCommitOutcome::ContinuityLost) => {
-                        finish_live_hls_destination_part_writers(
-                            std::mem::take(&mut destination_writers),
-                        )
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
                         .await?;
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::ContinuityLost,
                         ));
                     }
                     Err(error) => {
-                        finish_live_hls_destination_part_writers(
-                            std::mem::take(&mut destination_writers),
-                        )
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
                         .await?;
                         return Err(error);
                     }
@@ -1233,18 +1223,18 @@ async fn apply_live_hls_snapshot_step(
                 {
                     Ok(None) => {}
                     Ok(Some(intent)) => {
-                        finish_live_hls_destination_part_writers(
-                            std::mem::take(&mut destination_writers),
-                        )
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
                         .await?;
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::Stopped(intent),
                         ));
                     }
                     Err(error) => {
-                        finish_live_hls_destination_part_writers(
-                            std::mem::take(&mut destination_writers),
-                        )
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
                         .await?;
                         return Err(error);
                     }
@@ -1267,12 +1257,7 @@ async fn apply_live_hls_snapshot_step(
                 )
                 .await?;
                 if matches!(&error, ManifestRunError::Unsupported(_)) {
-                    return preserve_captured_or_fail_apply(
-                        track,
-                        &playlist_url,
-                        context,
-                        error,
-                    );
+                    return preserve_captured_or_fail_apply(track, &playlist_url, context, error);
                 }
                 return Err(error);
             }

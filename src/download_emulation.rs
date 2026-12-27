@@ -889,11 +889,11 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let mut sockets = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut socket, _) =
                     tokio::time::timeout(Duration::from_secs(5), listener.accept())
                         .await
-                        .expect("three in-budget requests must connect")
+                        .expect("four healthy concurrent requests must connect")
                         .expect("accept emulated proxy request");
                 let mut request = Vec::new();
                 loop {
@@ -942,7 +942,7 @@ mod tests {
         assert_eq!(
             results.iter().filter(|result| result.is_ok()).count(),
             3,
-            "at most three concurrent rejected handshakes may be in flight"
+            "all four healthy requests must be allowed before failures are observed"
         );
         assert_eq!(
             results
@@ -959,8 +959,8 @@ mod tests {
         );
         assert_eq!(
             server.await.expect("concurrent emulation proxy task"),
-            3,
-            "only the three reserved requests may reach the proxy"
+            4,
+            "the failure budget must not count healthy in-flight requests as failures"
         );
     }
 

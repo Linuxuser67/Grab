@@ -1,5 +1,6 @@
 mod application;
 mod attempt_gate;
+#[cfg(test)]
 mod capture_intake;
 mod backend_debug;
 mod bounded_file;

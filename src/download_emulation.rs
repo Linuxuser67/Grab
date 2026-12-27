@@ -923,7 +923,7 @@ mod tests {
             let extra_request = tokio::time::timeout(Duration::from_secs(1), listener.accept())
                 .await
                 .is_ok_and(|accepted| accepted.is_ok());
-            if extra_request { 4 } else { 3 }
+            if extra_request { 5 } else { 4 }
         });
 
         let client = EmulatedClient::new_with_test_resolver(Some(&proxy), resolver)
@@ -941,7 +941,7 @@ mod tests {
 
         assert_eq!(
             results.iter().filter(|result| result.is_ok()).count(),
-            3,
+            4,
             "all four healthy requests must be allowed before failures are observed"
         );
         assert_eq!(
@@ -954,8 +954,20 @@ mod tests {
                         .is_some_and(|error| error.to_string().contains("budget"))
                 })
                 .count(),
-            1,
-            "the excess concurrent request must be refused by the shared budget"
+            0,
+            "no healthy request may be rejected because other requests are in flight"
+        );
+        let next_request = client
+            .send(
+                client.request(&target, false),
+                &target,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("the observed failures must spend the shared retry budget");
+        assert!(
+            next_request.to_string().contains("budget"),
+            "the next request must be refused after failures are recorded: {next_request}"
         );
         assert_eq!(
             server.await.expect("concurrent emulation proxy task"),

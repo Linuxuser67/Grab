@@ -1058,6 +1058,7 @@ pub(crate) async fn lookup_with_origin_context(
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Download,
         Some(manifest_hint),
+        None,
     )
     .await
 }
@@ -1082,6 +1083,7 @@ async fn lookup_preview_with_client_and_hint(
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Preview,
         manifest_hint,
+        None,
     )
     .await
 }
@@ -1319,6 +1321,7 @@ async fn lookup_with_client_policy(
     transport_policy: ManifestTransportPolicy,
     fetch_mode: ManifestFetchMode,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
+    _outer_preview_deadline: Option<LookupDeadline>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     let ManifestRequestContext {
         client,
@@ -2076,6 +2079,22 @@ async fn lookup_with_http_fixture_client_and_fallback(
     source_header_fallback: Option<&reqwest::Client>,
     raw_url: &str,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
+    lookup_with_http_fixture_client_and_deadline(
+        client,
+        source_header_fallback,
+        raw_url,
+        LookupDeadline::after(MANIFEST_LOOKUP_BUDGET),
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn lookup_with_http_fixture_client_and_deadline(
+    client: &reqwest::Client,
+    source_header_fallback: Option<&reqwest::Client>,
+    raw_url: &str,
+    deadline: LookupDeadline,
+) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         ManifestRequestContext {
             client,
@@ -2087,6 +2106,7 @@ async fn lookup_with_http_fixture_client_and_fallback(
         ManifestTransportPolicy::HttpFixture,
         ManifestFetchMode::Preview,
         None,
+        Some(deadline),
     )
     .await
 }
@@ -7498,11 +7518,24 @@ mod hls_preview_probe_deadline_tests {
             .no_proxy()
             .build()
             .expect("build local HLS client");
+        // Model time spent constructing the authenticated preview clients
+        // before the manifest request starts. The probe must inherit the
+        // deadline established before this setup work begins.
+        let outer_deadline = LookupDeadline::after(MANIFEST_LOOKUP_BUDGET);
         let started = Instant::now();
-        let lookup =
-            lookup_with_http_fixture_client(&client, &format!("http://{address}/media.m3u8"))
-                .await
-                .expect("preview lookup should fall back cleanly after its deadline");
+        let lookup = tokio::time::timeout_at(outer_deadline.0, async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            lookup_with_http_fixture_client_and_deadline(
+                &client,
+                None,
+                &format!("http://{address}/media.m3u8"),
+                outer_deadline,
+            )
+            .await
+        })
+        .await
+        .expect("preview lookup should finish before the outer deadline")
+        .expect("preview lookup should fall back cleanly after its deadline");
         let elapsed = started.elapsed();
         server.abort();
 

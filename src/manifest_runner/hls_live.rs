@@ -845,6 +845,12 @@ async fn apply_live_hls_snapshot_step(
             .iter()
             .all(|resource| unit_resource_names.contains(resource.filename.as_str()));
     if incremental {
+        // Capture the current playlist window before take_unit_prefix narrows
+        // the remaining update to each committed batch.
+        let referenced_resource_names = update
+            .referenced_resource_names()
+            .map(str::to_string)
+            .collect::<HashSet<_>>();
         let clients = super::ManifestResourceClients {
             primary: client,
             without_source_headers: transfer.resource_retry_client,
@@ -1038,16 +1044,15 @@ async fn apply_live_hls_snapshot_step(
                 ));
             }
         }
-        // The whole-window path verifies the staged set after committing; the
-        // incremental path must do the same before reporting the snapshot.
+        // Verify this snapshot's current resource window on each poll. Scan
+        // the entire retained set only on ENDLIST or the periodic full check.
         let full_resource_verification_due = end_list
             || track.last_full_resource_verification.elapsed()
                 >= LIVE_HLS_FULL_RESOURCE_VERIFY_INTERVAL;
-        let verification_names = track
-            .accumulator
-            .resource_names()
-            .map(str::to_string)
-            .collect::<Vec<_>>();
+        let mut verification_names = referenced_resource_names;
+        if full_resource_verification_due {
+            verification_names.extend(track.accumulator.resource_names().map(str::to_string));
+        }
         let verification = verify_live_hls_resource_files(
             &track.directory,
             verification_names.iter().map(String::as_str),

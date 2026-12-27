@@ -33,6 +33,8 @@ const TTML1_PARAMETER_NAMESPACE: &str = "http://www.w3.org/2006/10/ttaf1#paramet
 
 const MAX_SAMPLE_ENTRY_TEXT_BYTES: usize = 16 * 1024;
 const MAX_XML_DEPTH: usize = 32;
+/// Maximum untrusted XML namespace bindings held in scope at once.
+const MAX_XML_NAMESPACE_BINDINGS: usize = 64;
 const MAX_XML_ELEMENTS: usize = 20_000;
 const LINE_BREAK_MARKER: char = '\u{e000}';
 
@@ -466,6 +468,9 @@ fn parse_ttml_document_with_namespace(
         .map_err(|_| DashSubtitleError::Unsupported("A DASH TTML sample is not valid UTF-8"))?;
 
     let mut reader = NsReader::from_reader(bytes);
+    reader
+        .resolver_mut()
+        .set_max_namespace_bindings(MAX_XML_NAMESPACE_BINDINGS);
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
     let mut stack = Vec::new();
@@ -1365,5 +1370,28 @@ mod tests {
     fn vtt_timestamps_preserve_hours_and_milliseconds() {
         assert_eq!(format_timestamp(3_723_004), "01:02:03.004");
         assert_eq!(format_timestamp(100 * 3_600_000), "100:00:00.000");
+    }
+
+    fn ttml_with_namespace_prefixes(extra_prefixes: usize) -> String {
+        let declarations = (0..extra_prefixes)
+            .map(|index| format!("xmlns:p{index}=\"urn:p{index}\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(r#"<tt xmlns="{TTML_NAMESPACE}" {declarations}/>"#)
+    }
+
+    #[test]
+    fn ttml_parser_rejects_excessive_namespace_bindings() {
+        let at_limit = ttml_with_namespace_prefixes(63);
+        assert!(
+            parse_ttml_document(at_limit.as_bytes(), 0, 1_000).is_ok(),
+            "the configured namespace limit includes the default TTML namespace"
+        );
+
+        let over_limit = ttml_with_namespace_prefixes(64);
+        assert!(
+            parse_ttml_document(over_limit.as_bytes(), 0, 1_000).is_err(),
+            "the TTML parser must reject more than 64 in-scope namespace bindings"
+        );
     }
 }

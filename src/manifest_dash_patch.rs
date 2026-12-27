@@ -43,6 +43,8 @@ const MAX_SELECTOR_STEPS: usize = 16;
 const MAX_SELECTOR_PREDICATES: usize = 8;
 /// Maximum XML nesting retained while patching.
 const MAX_PATCH_XML_DEPTH: usize = 64;
+/// Maximum untrusted XML namespace bindings held in scope at once.
+const MAX_XML_NAMESPACE_BINDINGS: usize = 64;
 /// Maximum XML elements retained while patching.
 const MAX_PATCH_XML_ELEMENTS: usize = 200_000;
 /// Maximum XML attributes retained while patching.
@@ -623,6 +625,9 @@ struct TreeBudget {
 
 fn parse_document(body: &[u8], mode: NamespaceMode) -> Result<PatchElement, DashError> {
     let mut reader = NsReader::from_reader(body);
+    reader
+        .resolver_mut()
+        .set_max_namespace_bindings(MAX_XML_NAMESPACE_BINDINGS);
     let mut buffer = Vec::new();
     let mut stack: Vec<PatchElement> = Vec::new();
     let mut root: Option<PatchElement> = None;
@@ -935,6 +940,29 @@ mod tests {
             parsed.to_xml().expect("serialize again"),
             patched,
             "serialization is stable"
+        );
+    }
+
+    fn mpd_with_namespace_prefixes(extra_prefixes: usize) -> String {
+        let declarations = (0..extra_prefixes)
+            .map(|index| format!("xmlns:p{index}=\"urn:p{index}\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" {declarations}/>"#)
+    }
+
+    #[test]
+    fn mpd_patch_parser_rejects_excessive_namespace_bindings() {
+        let at_limit = mpd_with_namespace_prefixes(63);
+        assert!(
+            MpdDocument::parse(&at_limit).is_ok(),
+            "the configured namespace limit includes the default DASH namespace"
+        );
+
+        let over_limit = mpd_with_namespace_prefixes(64);
+        assert!(
+            MpdDocument::parse(&over_limit).is_err(),
+            "the patch parser must reject more than 64 in-scope namespace bindings"
         );
     }
 }

@@ -12,6 +12,8 @@ use quick_xml::reader::NsReader;
 const DASH_MPD_NAMESPACE: &str = "urn:mpeg:dash:schema:mpd:2011";
 /// Maximum XML nesting accepted by this small metadata pass.
 const MAX_ELEMENT_DEPTH: usize = 32;
+/// Maximum untrusted XML namespace bindings held in scope at once.
+const MAX_XML_NAMESPACE_BINDINGS: usize = 64;
 /// Bound period metadata retained from an untrusted MPD.
 pub(super) const MAX_PERIODS: usize = 32;
 /// Role scheme used to identify the main audio or subtitle representation.
@@ -77,6 +79,9 @@ pub(super) fn representation_metadata(
     max_representations: usize,
 ) -> Option<RepresentationMetadata> {
     let mut reader = NsReader::from_reader(body);
+    reader
+        .resolver_mut()
+        .set_max_namespace_bindings(MAX_XML_NAMESPACE_BINDINGS);
     let mut buffer = Vec::new();
     let mut stack = Vec::new();
     let mut periods: Vec<PeriodRepresentationMetadata> = Vec::new();
@@ -671,5 +676,31 @@ mod tests {
             nested_tags
         );
         assert_eq!(representation_metadata(nested.as_bytes(), 1), None);
+    }
+
+    fn mpd_with_namespace_prefixes(extra_prefixes: usize) -> String {
+        let declarations = (0..extra_prefixes)
+            .map(|index| format!("xmlns:p{index}=\"urn:p{index}\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            r#"<MPD xmlns="{}" {declarations}><Period><AdaptationSet><Representation id="main"/></AdaptationSet></Period></MPD>"#,
+            super::DASH_MPD_NAMESPACE
+        )
+    }
+
+    #[test]
+    fn metadata_scan_rejects_excessive_namespace_bindings() {
+        let at_limit = mpd_with_namespace_prefixes(63);
+        assert!(
+            representation_metadata(at_limit.as_bytes(), 1).is_some(),
+            "the configured namespace limit includes the default DASH namespace"
+        );
+
+        let over_limit = mpd_with_namespace_prefixes(64);
+        assert!(
+            representation_metadata(over_limit.as_bytes(), 1).is_none(),
+            "the metadata pass must reject more than 64 in-scope namespace bindings"
+        );
     }
 }

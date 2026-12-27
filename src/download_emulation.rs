@@ -14,7 +14,7 @@ use url::Url;
 
 /// Browser profile sent by the retry. Profiles are TLS/H2 presets; the media
 /// itself is unchanged. Fixed rather than random so a failure is reproducible.
-const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV158;
+const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV159;
 
 /// primp always has a total request deadline (30 s by default) and offers no
 /// way to unset it, but the retry streams media bodies that legitimately
@@ -2033,5 +2033,13 @@ mod transport_error_redaction_tests {
             !message.contains("synthetic-secret"),
             "user-facing transport diagnostics must not disclose signed URL queries: {message}"
         );
+    }
+}
+
+#[cfg(test)]
+mod browser_profile_tests {
+    #[test]
+    fn browser_emulation_uses_chrome_159_profile() {
+        assert!(matches!(super::IMPERSONATE, primp::Impersonate::ChromeV159));
     }
 }

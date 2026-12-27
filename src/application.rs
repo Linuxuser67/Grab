@@ -985,7 +985,15 @@ pub fn setup(app: &adw::Application) {
             glib::spawn_future_local(async move {
                 while let Some(handoff) = ext_rx.recv().await {
                     // Early `continue`s below drop `decision`: a decline.
-                    let (url_text, decision, authenticated, generation_at_add, expires_at, extras) = (
+                    let (
+                        url_text,
+                        decision,
+                        authenticated,
+                        generation_at_add,
+                        expires_at,
+                        extras,
+                        capture,
+                    ) = (
                         handoff.url,
                         handoff.decision,
                         handoff.authenticated,
@@ -996,6 +1004,7 @@ pub fn setup(app: &adw::Application) {
                             captions: handoff.captions,
                             manifest_hint: handoff.manifest_hint,
                         },
+                        handoff.capture,
                     );
                     let s = match bridge_state.borrow().as_ref().cloned() {
                         Some(s) => s,
@@ -1016,6 +1025,34 @@ pub fn setup(app: &adw::Application) {
                             "Browser links cannot be queued because the saved queue could not be restored.",
                         )));
                         answer_handoff(decision, crate::extension_server::HandoffOutcome::Failed);
+                        continue;
+                    }
+                    if let Some(capture) = capture {
+                        if !authenticated {
+                            answer_handoff(
+                                decision,
+                                crate::extension_server::HandoffOutcome::Failed,
+                            );
+                            continue;
+                        }
+                        match s.manager.enqueue_captured_file(capture).await {
+                            Ok(_) => {
+                                s.toasts.add_toast(crate::ui_util::plain_toast(&gettext(
+                                    "Browser recording added to Downloads",
+                                )));
+                                answer_handoff(
+                                    decision,
+                                    crate::extension_server::HandoffOutcome::Queued,
+                                );
+                            }
+                            Err(error) => {
+                                s.toasts.add_toast(crate::ui_util::plain_toast(&error));
+                                answer_handoff(
+                                    decision,
+                                    crate::extension_server::HandoffOutcome::Failed,
+                                );
+                            }
+                        }
                         continue;
                     }
                     // The extension sends the real URL (it unwraps grab:// in JS).

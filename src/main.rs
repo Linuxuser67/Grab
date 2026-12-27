@@ -1,5 +1,6 @@
 mod application;
 mod attempt_gate;
+mod capture_intake;
 mod backend_debug;
 mod bounded_file;
 mod caption_intake;

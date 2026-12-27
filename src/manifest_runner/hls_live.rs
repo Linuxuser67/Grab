@@ -1027,6 +1027,9 @@ async fn apply_live_hls_snapshot_step(
             write_live_playlist(&track.directory, &track.accumulator)
                 .await
                 .map_err(ManifestRunError::Failed)?;
+            if track.destination_part.is_some() && track.accumulator.has_retained_gap_segment() {
+                retire_live_destination_part(track).await;
+            }
             if let Some(intent) = append_live_hls_destination_part(track, abort).await? {
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
@@ -2852,11 +2855,9 @@ pub(super) async fn run_live_hls_tracks(
                     .is_some_and(|deadline| deadline <= Instant::now())
         });
         if subtitle_due {
-            let subtitle_poll = {
-                let track = subtitle.as_mut().expect("a due subtitle track exists");
-                let sidecar = subtitle_sidecar
-                    .as_mut()
-                    .expect("a subtitle track has a cue sidecar");
+            let subtitle_poll = if let (Some(track), Some(sidecar)) =
+                (subtitle.as_mut(), subtitle_sidecar.as_mut())
+            {
                 poll_live_subtitle(
                     &transfer,
                     source_url,
@@ -2868,6 +2869,8 @@ pub(super) async fn run_live_hls_tracks(
                     crate::manifest_intake::ManifestTransportPolicy::HttpsOnly,
                 )
                 .await
+            } else {
+                LiveSubtitlePoll::Keep
             };
             match subtitle_poll {
                 LiveSubtitlePoll::Keep => {}
@@ -2888,13 +2891,9 @@ pub(super) async fn run_live_hls_tracks(
     // that rendition once at capture end instead of letting its tail cues be
     // skipped by the video/audio-only loop condition.
     if subtitle.as_ref().is_some_and(|track| !track.ended) {
-        let final_subtitle_poll = {
-            let track = subtitle
-                .as_mut()
-                .expect("an unfinished subtitle track exists");
-            let sidecar = subtitle_sidecar
-                .as_mut()
-                .expect("an unfinished subtitle track has a cue sidecar");
+        let final_subtitle_poll = if let (Some(track), Some(sidecar)) =
+            (subtitle.as_mut(), subtitle_sidecar.as_mut())
+        {
             poll_live_subtitle(
                 &transfer,
                 source_url,
@@ -2906,6 +2905,8 @@ pub(super) async fn run_live_hls_tracks(
                 crate::manifest_intake::ManifestTransportPolicy::HttpsOnly,
             )
             .await
+        } else {
+            LiveSubtitlePoll::Keep
         };
         match final_subtitle_poll {
             LiveSubtitlePoll::Keep => {}

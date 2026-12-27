@@ -3779,11 +3779,7 @@ mod destination_part_tests {
         let mut track = live_track_from_plan(&first, accumulator);
         track.directory = video_dir.path().to_path_buf();
 
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .resolve("cdn.example.test", address)
-            .build()
-            .expect("build fixture client with deterministic host resolution");
+        let client = reqwest::Client::new();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = Arc::new(AtomicU64::new(0));
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
@@ -4465,7 +4461,11 @@ mod destination_part_tests {
             filename: "video-track.ts",
         });
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = Arc::new(AtomicU64::new(0));
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();

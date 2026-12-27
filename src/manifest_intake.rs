@@ -589,7 +589,8 @@ pub(crate) async fn lookup_with_hint(
     }
 
     let request_url = raw_url.to_string();
-    let (auth, lookup) = tokio::time::timeout(MANIFEST_LOOKUP_BUDGET, async move {
+    let lookup_deadline = LookupDeadline::after(MANIFEST_LOOKUP_BUDGET);
+    let (auth, lookup) = tokio::time::timeout_at(lookup_deadline.0, async move {
         let (clients, auth) =
             client_for_preview(&request_url, proxy, handoff_identity, referer_context).await?;
         let lookup = lookup_preview_with_client_and_hint(
@@ -599,6 +600,7 @@ pub(crate) async fn lookup_with_hint(
             clients.origin_context.as_ref(),
             &request_url,
             manifest_hint,
+            lookup_deadline,
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -1071,6 +1073,7 @@ async fn lookup_preview_with_client_and_hint(
     origin_context: Option<&ManifestOriginContext>,
     raw_url: &str,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
+    lookup_deadline: LookupDeadline,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     lookup_with_client_policy(
         ManifestRequestContext {
@@ -1083,7 +1086,7 @@ async fn lookup_preview_with_client_and_hint(
         ManifestTransportPolicy::HttpsOnly,
         ManifestFetchMode::Preview,
         manifest_hint,
-        None,
+        Some(lookup_deadline),
     )
     .await
 }
@@ -1321,7 +1324,7 @@ async fn lookup_with_client_policy(
     transport_policy: ManifestTransportPolicy,
     fetch_mode: ManifestFetchMode,
     manifest_hint: Option<crate::extension_server::ManifestHint>,
-    _outer_preview_deadline: Option<LookupDeadline>,
+    outer_preview_deadline: Option<LookupDeadline>,
 ) -> Result<Option<ManifestLookup>, ManifestIntakeError> {
     let ManifestRequestContext {
         client,
@@ -1338,7 +1341,12 @@ async fn lookup_with_client_policy(
     let manifest_kind_hint = manifest_kind_for_transport(&requested_url, transport_policy);
     let original_request_url = requested_url.clone();
     let lookup_deadline = match fetch_mode {
-        ManifestFetchMode::Preview => Some(Instant::now() + MANIFEST_LOOKUP_BUDGET),
+        ManifestFetchMode::Preview => Some(
+            outer_preview_deadline.map_or_else(
+                || Instant::now() + MANIFEST_LOOKUP_BUDGET,
+                |deadline| deadline.0.into_std(),
+            ),
+        ),
         ManifestFetchMode::Download => None,
     };
     let (final_url, body, server_now) = match fetch_mode {

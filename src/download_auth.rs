@@ -486,7 +486,10 @@ pub fn scrub_secret(text: &str, secret: Option<&str>) -> String {
     variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
     variants.dedup();
     variants.iter().fold(text.to_string(), |text, variant| {
-        if variant.len() >= MIN_SCRUB_LEN {
+        // Encoded variants (base64, percent/JSON forms) are distinctive enough
+        // to replace anywhere; only the bare secret is short enough to need
+        // word boundaries.
+        if variant.len() >= MIN_SCRUB_LEN || variant.as_str() != secret {
             text.replace(variant.as_str(), "(redacted)")
         } else {
             replace_delimited(&text, variant)
@@ -498,18 +501,29 @@ fn replace_delimited(text: &str, secret: &str) -> String {
     let is_word = |character: char| character.is_alphanumeric();
     let mut output = String::with_capacity(text.len());
     let mut last_end = 0;
-
-    for (start, matched) in text.match_indices(secret) {
-        let end = start + matched.len();
+    if secret.is_empty() {
+        return text.to_string();
+    }
+    let mut search_from = 0;
+    while let Some(offset) = text[search_from..].find(secret) {
+        let start = search_from + offset;
+        let end = start + secret.len();
         let has_word_before = text[..start].chars().next_back().is_some_and(is_word);
         let has_word_after = text[end..].chars().next().is_some_and(is_word);
-        if !has_word_before && !has_word_after {
+        if !has_word_before && !has_word_after && start >= last_end {
             output.push_str(&text[last_end..start]);
             output.push_str("(redacted)");
             last_end = end;
+            search_from = end;
+            continue;
         }
+        // Advance one character so overlapping occurrences are also tested.
+        search_from = start
+            + text[start..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
     }
-
     output.push_str(&text[last_end..]);
     output
 }
@@ -1229,6 +1243,28 @@ mod tests {
             scrub_secret("concatenate the value", Some("cat")),
             "concatenate the value"
         );
+    }
+
+    #[test]
+    fn scrub_secret_redacts_encoded_short_password_variants() {
+        // The base64 form of a three-character password is not itself short
+        // and must be redacted even when it sits inside a longer blob.
+        let encoded = base64_encode(b"cat");
+        let text = format!("Authorization: Basic {encoded}payload");
+        let scrubbed = scrub_secret(&text, Some("cat"));
+        assert!(
+            !scrubbed.contains(&encoded),
+            "encoded short-password variants must not survive: {scrubbed}"
+        );
+    }
+
+    #[test]
+    fn replace_delimited_redacts_every_eligible_occurrence() {
+        assert_eq!(
+            replace_delimited("cat!cat", "cat"),
+            "(redacted)!(redacted)"
+        );
+        assert_eq!(replace_delimited("(cat)(cat)", "cat"), "((redacted))((redacted))");
     }
 
     #[test]

@@ -1676,7 +1676,47 @@ fn aes128_segment_transform(
     ))
 }
 
-type LiveHlsDestinationPartWriters = HashMap<u32, crate::manifest_writer::OrderedTrackWriter>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiveHlsDestinationWriterMode {
+    Standard,
+    LowLatency,
+}
+
+#[derive(Default)]
+struct LiveHlsDestinationPartWriters {
+    open: HashMap<u32, crate::manifest_writer::OrderedTrackWriter>,
+    completed_parts: HashSet<u32>,
+    mode: Option<LiveHlsDestinationWriterMode>,
+}
+
+impl LiveHlsDestinationPartWriters {
+    async fn prepare_mode(
+        &mut self,
+        mode: LiveHlsDestinationWriterMode,
+    ) -> Result<(), ManifestRunError> {
+        if self.mode != Some(mode) {
+            finish_open_live_hls_destination_part_writers(std::mem::take(&mut self.open))
+                .await?;
+            self.completed_parts.clear();
+            self.mode = Some(mode);
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self) {
+        self.open.clear();
+        self.completed_parts.clear();
+    }
+}
+
+async fn finish_open_live_hls_destination_part_writers(
+    writers: HashMap<u32, crate::manifest_writer::OrderedTrackWriter>,
+) -> Result<(), ManifestRunError> {
+    for writer in writers.into_values() {
+        writer.finish().await.map_err(ManifestRunError::Failed)?;
+    }
+    Ok(())
+}
 
 async fn open_or_extend_live_hls_destination_writer(
     writers: &mut LiveHlsDestinationPartWriters,
@@ -1686,7 +1726,7 @@ async fn open_or_extend_live_hls_destination_writer(
     checkpoint_filename: &str,
     destination_part: crate::manifest_writer::DestinationPart,
 ) -> Result<Option<crate::manifest_writer::OrderedTrackWriter>, String> {
-    if let Some(mut writer) = writers.remove(&part_index) {
+    if let Some(mut writer) = writers.open.remove(&part_index) {
         writer.extend_append_only_resource_plan(resources)?;
         return Ok(Some(writer));
     }
@@ -1705,10 +1745,7 @@ async fn open_or_extend_live_hls_destination_writer(
 async fn finish_live_hls_destination_part_writers(
     writers: LiveHlsDestinationPartWriters,
 ) -> Result<(), ManifestRunError> {
-    for writer in writers.into_values() {
-        writer.finish().await.map_err(ManifestRunError::Failed)?;
-    }
-    Ok(())
+    finish_open_live_hls_destination_part_writers(writers.open).await
 }
 
 async fn append_standard_live_hls_destination_parts_with_writers(
@@ -1735,7 +1772,8 @@ async fn append_standard_live_hls_destination_parts_with_writers(
     };
 
     let mut latest_part_index = 0;
-    for group in groups {
+    let group_count = groups.len();
+    for (group_index, group) in groups.into_iter().enumerate() {
         let part_index = crate::manifest_destination::ensure_live_part_async(
             destination.staging.clone(),
             destination.destination.clone(),
@@ -1748,6 +1786,9 @@ async fn append_standard_live_hls_destination_parts_with_writers(
         .await
         .map_err(ManifestRunError::Failed)?;
         latest_part_index = part_index;
+        if writers.completed_parts.contains(&part_index) {
+            continue;
+        }
         if let Some(current) = track.destination_part.as_mut() {
             current.part_index = part_index;
         }
@@ -1816,7 +1857,12 @@ async fn append_standard_live_hls_destination_parts_with_writers(
                 }
             }
         }
-        writers.insert(part_index, writer);
+        if group_index + 1 == group_count {
+            writers.open.insert(part_index, writer);
+        } else {
+            writer.finish().await.map_err(ManifestRunError::Failed)?;
+            writers.completed_parts.insert(part_index);
+        }
     }
 
     if let Some(current) = track.destination_part.as_mut() {
@@ -1843,9 +1889,15 @@ async fn append_live_hls_destination_part_with_writers(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
     if !track.accumulator.is_ll_part_capture() {
+        writers
+            .prepare_mode(LiveHlsDestinationWriterMode::Standard)
+            .await?;
         return append_standard_live_hls_destination_parts_with_writers(track, writers, abort)
             .await;
     }
+    writers
+        .prepare_mode(LiveHlsDestinationWriterMode::LowLatency)
+        .await?;
     append_single_live_hls_destination_part_with_writers(track, writers, abort).await
 }
 

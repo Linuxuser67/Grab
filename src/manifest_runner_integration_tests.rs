@@ -6437,6 +6437,7 @@ async fn live_hls_fetches_a_connection_sized_batch_concurrently() {
         downloaded: &downloaded,
     };
 
+    crate::manifest_writer::reset_appendable_destination_writer_open_count();
     let apply = apply_live_hls_snapshot(&transfer, &plan, &mut track, &mut abort, 0);
     tokio::pin!(apply);
     let mut apply_result = None;
@@ -6473,6 +6474,11 @@ async fn live_hls_fetches_a_connection_sized_batch_concurrently() {
     );
     assert_eq!(requests.load(std::sync::atomic::Ordering::Acquire), 3);
     assert_eq!(outcome, LiveHlsSnapshotOutcome::Committed);
+    assert_eq!(
+        crate::manifest_writer::appendable_destination_writer_open_count(),
+        1,
+        "the destination writer should remain open across both fetch batches"
+    );
     let mut expected = Vec::new();
     for segment in &bodies {
         expected.extend_from_slice(segment);

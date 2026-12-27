@@ -25,6 +25,20 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+static APPENDABLE_DESTINATION_WRITER_OPEN_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn reset_appendable_destination_writer_open_count() {
+    APPENDABLE_DESTINATION_WRITER_OPEN_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn appendable_destination_writer_open_count() -> usize {
+    APPENDABLE_DESTINATION_WRITER_OPEN_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[path = "manifest_writer_journal.rs"]
 mod journal;
 
@@ -416,6 +430,11 @@ impl OrderedTrackWriter {
         if !safe_filename(filename) || resources.iter().any(|name| !safe_filename(name)) {
             return Err("The manifest track contains an unsafe staging filename".to_string());
         }
+        #[cfg(test)]
+        if append_only && destination_part.is_some() {
+            APPENDABLE_DESTINATION_WRITER_OPEN_COUNT
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut unique = std::collections::HashSet::with_capacity(resources.len());
         if resources.iter().any(|name| !unique.insert(name)) {
             return Err("The manifest track contains duplicate resource identities".to_string());
@@ -752,6 +771,46 @@ impl OrderedTrackWriter {
     #[must_use]
     pub(crate) fn next_resource_index(&self) -> usize {
         self.next_resource_index
+    }
+
+    /// Extend an append-only destination writer's resource plan without reopening it.
+    ///
+    /// The existing plan must remain an exact prefix; committed checkpoint state
+    /// and the running prefix fingerprint are preserved while new names are added.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this writer is not append-only, a resource is pending,
+    /// or the new plan changes the existing prefix or contains invalid names.
+    pub(crate) fn extend_append_only_resource_plan(
+        &mut self,
+        resources: Vec<String>,
+    ) -> Result<(), String> {
+        if !self.append_only {
+            return Err(
+                "Only append-only manifest writers can extend their resource plan".to_string(),
+            );
+        }
+        if self.pending_resource_bytes != 0 {
+            return Err(
+                "Cannot extend a manifest resource plan with an uncommitted resource".to_string(),
+            );
+        }
+        if !resources.starts_with(&self.resources) {
+            return Err(
+                "The growing append-only manifest plan changed its existing resource prefix"
+                    .to_string(),
+            );
+        }
+        if resources.iter().any(|name| !safe_filename(name)) {
+            return Err("The manifest track contains an unsafe staging filename".to_string());
+        }
+        let mut unique = std::collections::HashSet::with_capacity(resources.len());
+        if resources.iter().any(|name| !unique.insert(name)) {
+            return Err("The manifest track contains duplicate resource identities".to_string());
+        }
+        self.resources = resources;
+        Ok(())
     }
 
     /// Transform each staged segment's bytes before they are hashed,

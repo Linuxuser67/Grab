@@ -1,6 +1,6 @@
 //! HLS live-capture staging, polling, and recovery.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gettextrs::ngettext;
 
@@ -857,6 +857,7 @@ async fn apply_live_hls_snapshot_step(
             origin_context: transfer.origin_context,
         };
         let mut remaining = resources;
+        let mut destination_writers = LiveHlsDestinationPartWriters::default();
         for batch in unit_names.chunks(connections.max(1)) {
             if let Ok(intent) = abort.try_recv() {
                 if intent == crate::video::StopIntent::Finish {
@@ -868,14 +869,20 @@ async fn apply_live_hls_snapshot_step(
                     )
                     .await?;
                     let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
-                    let append_outcome =
-                        append_live_hls_destination_part(track, &mut append_abort).await?;
+                    let append_outcome = append_live_hls_destination_part_with_writers(
+                        track,
+                        &mut destination_writers,
+                        &mut append_abort,
+                    )
+                    .await?;
                     if let Some(append_intent) = append_outcome {
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::Stopped(append_intent),
                         ));
                     }
                 }
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
+                    .await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
@@ -922,14 +929,20 @@ async fn apply_live_hls_snapshot_step(
                     )
                     .await?;
                     let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
-                    let append_outcome =
-                        append_live_hls_destination_part(track, &mut append_abort).await?;
+                    let append_outcome = append_live_hls_destination_part_with_writers(
+                        track,
+                        &mut destination_writers,
+                        &mut append_abort,
+                    )
+                    .await?;
                     if let Some(append_intent) = append_outcome {
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::Stopped(append_intent),
                         ));
                     }
                 }
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
+                    .await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
@@ -1037,12 +1050,21 @@ async fn apply_live_hls_snapshot_step(
             write_live_playlist(&track.directory, &track.accumulator)
                 .await
                 .map_err(ManifestRunError::Failed)?;
-            if let Some(intent) = append_live_hls_destination_part(track, abort).await? {
+            if let Some(intent) = append_live_hls_destination_part_with_writers(
+                track,
+                &mut destination_writers,
+                abort,
+            )
+            .await?
+            {
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
+                    .await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
             }
         }
+        finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers)).await?;
         // Check the current window every poll; scan retained history only when due.
         let full_resource_verification_due = end_list
             || track.last_full_resource_verification.elapsed()
@@ -1654,8 +1676,80 @@ fn aes128_segment_transform(
     ))
 }
 
-async fn append_standard_live_hls_destination_parts(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiveHlsDestinationWriterMode {
+    Standard,
+    LowLatency,
+}
+
+#[derive(Default)]
+struct LiveHlsDestinationPartWriters {
+    open: HashMap<u32, crate::manifest_writer::OrderedTrackWriter>,
+    completed_parts: HashSet<u32>,
+    mode: Option<LiveHlsDestinationWriterMode>,
+}
+
+impl LiveHlsDestinationPartWriters {
+    async fn prepare_mode(
+        &mut self,
+        mode: LiveHlsDestinationWriterMode,
+    ) -> Result<(), ManifestRunError> {
+        if self.mode != Some(mode) {
+            finish_open_live_hls_destination_part_writers(std::mem::take(&mut self.open)).await?;
+            self.completed_parts.clear();
+            self.mode = Some(mode);
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self) {
+        self.open.clear();
+        self.completed_parts.clear();
+    }
+}
+
+async fn finish_open_live_hls_destination_part_writers(
+    writers: HashMap<u32, crate::manifest_writer::OrderedTrackWriter>,
+) -> Result<(), ManifestRunError> {
+    for writer in writers.into_values() {
+        writer.finish().await.map_err(ManifestRunError::Failed)?;
+    }
+    Ok(())
+}
+
+async fn open_or_extend_live_hls_destination_writer(
+    writers: &mut LiveHlsDestinationPartWriters,
+    part_index: u32,
+    resources: Vec<String>,
+    directory: &Path,
+    checkpoint_filename: &str,
+    destination_part: crate::manifest_writer::DestinationPart,
+) -> Result<Option<crate::manifest_writer::OrderedTrackWriter>, String> {
+    if let Some(mut writer) = writers.open.remove(&part_index) {
+        writer.extend_append_only_resource_plan(resources)?;
+        return Ok(Some(writer));
+    }
+
+    let (writer, _) =
+        crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
+            resources,
+            directory,
+            checkpoint_filename,
+            destination_part,
+        )
+        .await?;
+    Ok(writer)
+}
+
+async fn finish_live_hls_destination_part_writers(
+    writers: LiveHlsDestinationPartWriters,
+) -> Result<(), ManifestRunError> {
+    finish_open_live_hls_destination_part_writers(writers.open).await
+}
+
+async fn append_standard_live_hls_destination_parts_with_writers(
     track: &mut LiveHlsTrack,
+    writers: &mut LiveHlsDestinationPartWriters,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
     let Some(destination) = track.destination_part.clone() else {
@@ -1671,12 +1765,14 @@ async fn append_standard_live_hls_destination_parts(
         }
     };
     let Some(groups) = track.accumulator.destination_part_resources(format) else {
+        writers.clear();
         retire_live_destination_part(track).await;
         return Ok(None);
     };
 
     let mut latest_part_index = 0;
-    for group in groups {
+    let group_count = groups.len();
+    for (group_index, group) in groups.into_iter().enumerate() {
         let part_index = crate::manifest_destination::ensure_live_part_async(
             destination.staging.clone(),
             destination.destination.clone(),
@@ -1689,6 +1785,9 @@ async fn append_standard_live_hls_destination_parts(
         .await
         .map_err(ManifestRunError::Failed)?;
         latest_part_index = part_index;
+        if writers.completed_parts.contains(&part_index) {
+            continue;
+        }
         if let Some(current) = track.destination_part.as_mut() {
             current.part_index = part_index;
         }
@@ -1696,22 +1795,23 @@ async fn append_standard_live_hls_destination_parts(
         let checkpoint_filename = destination
             .track
             .part_filename_for_index(destination.format, part_index);
-        let (writer, _) =
-            crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
-                group.resources.clone(),
-                &track.directory,
-                &checkpoint_filename,
-                crate::manifest_writer::DestinationPart {
-                    staging: destination.staging.clone(),
-                    destination: destination.destination.clone(),
-                    item_id: destination.item_id,
-                    track: destination.track,
-                    part_index,
-                },
-            )
-            .await
-            .map_err(ManifestRunError::Failed)?;
-        let Some(mut writer) = writer else {
+        let Some(mut writer) = open_or_extend_live_hls_destination_writer(
+            writers,
+            part_index,
+            group.resources.clone(),
+            &track.directory,
+            &checkpoint_filename,
+            crate::manifest_writer::DestinationPart {
+                staging: destination.staging.clone(),
+                destination: destination.destination.clone(),
+                item_id: destination.item_id,
+                track: destination.track,
+                part_index,
+            },
+        )
+        .await
+        .map_err(ManifestRunError::Failed)?
+        else {
             continue;
         };
 
@@ -1720,6 +1820,7 @@ async fn append_standard_live_hls_destination_parts(
                 Some(transform) => writer.set_segment_transform(transform),
                 None => {
                     drop(writer);
+                    writers.clear();
                     retire_live_destination_part(track).await;
                     return Ok(None);
                 }
@@ -1747,6 +1848,7 @@ async fn append_standard_live_hls_destination_parts(
                             "encrypted live HLS segment could not be decrypted; retiring destination parts to staged recording"
                         );
                         drop(writer);
+                        writers.clear();
                         retire_live_destination_part(track).await;
                         return Ok(None);
                     }
@@ -1754,7 +1856,12 @@ async fn append_standard_live_hls_destination_parts(
                 }
             }
         }
-        writer.finish().await.map_err(ManifestRunError::Failed)?;
+        if group_index + 1 == group_count {
+            writers.open.insert(part_index, writer);
+        } else {
+            writer.finish().await.map_err(ManifestRunError::Failed)?;
+            writers.completed_parts.insert(part_index);
+        }
     }
 
     if let Some(current) = track.destination_part.as_mut() {
@@ -1767,17 +1874,51 @@ async fn append_live_hls_destination_part(
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
-    if !track.accumulator.is_ll_part_capture() {
-        return append_standard_live_hls_destination_parts(track, abort).await;
+    let mut writers = LiveHlsDestinationPartWriters::default();
+    let outcome = append_live_hls_destination_part_with_writers(track, &mut writers, abort).await?;
+    if outcome.is_none() {
+        finish_live_hls_destination_part_writers(writers).await?;
     }
-    append_single_live_hls_destination_part(track, abort).await
+    Ok(outcome)
+}
+
+async fn append_live_hls_destination_part_with_writers(
+    track: &mut LiveHlsTrack,
+    writers: &mut LiveHlsDestinationPartWriters,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
+    if !track.accumulator.is_ll_part_capture() {
+        writers
+            .prepare_mode(LiveHlsDestinationWriterMode::Standard)
+            .await?;
+        return append_standard_live_hls_destination_parts_with_writers(track, writers, abort)
+            .await;
+    }
+    writers
+        .prepare_mode(LiveHlsDestinationWriterMode::LowLatency)
+        .await?;
+    append_single_live_hls_destination_part_with_writers(track, writers, abort).await
 }
 
 async fn append_single_live_hls_destination_part(
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
-    let Some(destination) = track.destination_part.as_ref() else {
+    let mut writers = LiveHlsDestinationPartWriters::default();
+    let outcome =
+        append_single_live_hls_destination_part_with_writers(track, &mut writers, abort).await?;
+    if outcome.is_none() {
+        finish_live_hls_destination_part_writers(writers).await?;
+    }
+    Ok(outcome)
+}
+
+async fn append_single_live_hls_destination_part_with_writers(
+    track: &mut LiveHlsTrack,
+    writers: &mut LiveHlsDestinationPartWriters,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
+    let Some(destination) = track.destination_part.clone() else {
         return Ok(None);
     };
     let item_id = destination.item_id;
@@ -1817,6 +1958,7 @@ async fn append_single_live_hls_destination_part(
         match aes128_segment_transform(track) {
             Some(transform) => Some(transform),
             None => {
+                writers.clear();
                 retire_live_destination_part(track).await;
                 return Ok(None);
             }
@@ -1825,19 +1967,24 @@ async fn append_single_live_hls_destination_part(
         None
     };
 
-    let (writer, _) =
-        crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
-            resources.clone(),
-            &track.directory,
-            &destination.staging,
-            destination.filename,
-            &destination.destination,
-            destination.item_id,
-            destination.track,
-        )
-        .await
-        .map_err(ManifestRunError::Failed)?;
-    let Some(mut writer) = writer else {
+    let checkpoint_filename = destination.filename;
+    let Some(mut writer) = open_or_extend_live_hls_destination_writer(
+        writers,
+        destination.part_index,
+        resources.clone(),
+        &track.directory,
+        checkpoint_filename,
+        crate::manifest_writer::DestinationPart {
+            staging: destination.staging.clone(),
+            destination: destination.destination.clone(),
+            item_id: destination.item_id,
+            track: destination.track,
+            part_index: destination.part_index,
+        },
+    )
+    .await
+    .map_err(ManifestRunError::Failed)?
+    else {
         return Ok(None);
     };
     if let Some(transform) = segment_transform {
@@ -1870,6 +2017,7 @@ async fn append_single_live_hls_destination_part(
                         "encrypted live segment could not be decrypted; retiring destination part to staged recording"
                     );
                     drop(writer);
+                    writers.clear();
                     retire_live_destination_part(track).await;
                     return Ok(None);
                 }
@@ -1878,7 +2026,7 @@ async fn append_single_live_hls_destination_part(
         }
     }
 
-    writer.finish().await.map_err(ManifestRunError::Failed)?;
+    writers.open.insert(destination.part_index, writer);
     Ok(None)
 }
 

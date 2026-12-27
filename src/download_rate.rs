@@ -78,6 +78,9 @@ pub(crate) fn progress_msg(downloaded: u64, total: Option<u64>) -> EngineMsg {
     }
 }
 
+/// Upper bound on one pacing sleep so live limit changes take effect promptly.
+const PACE_SLICE: Duration = Duration::from_millis(250);
+
 /// Pacing state with a rate epoch: when the live limit changes
 /// mid-download the epoch resets, so bytes sent under the old limit
 /// create neither debt nor credit under the new one.
@@ -96,19 +99,32 @@ impl PaceState {
         }
     }
 
-    /// Throttle one chunk against the current live limit.
-    pub(crate) async fn pace(&mut self, n: usize) {
-        let rate = live_rate_limit();
+    fn sync_rate(&mut self, rate: Option<u64>) {
         if self.rate != rate {
             self.rate = rate;
             self.paced = 0;
             self.start = Instant::now();
         }
-        if let Some(r) = rate {
-            self.paced += n as u64;
-            let wait = self.paced as f64 / r as f64 - self.start.elapsed().as_secs_f64();
-            if wait > 0.0 {
-                tokio::time::sleep(Duration::from_secs_f64(wait)).await;
+    }
+
+    /// Throttle one chunk against the current live limit.
+    pub(crate) async fn pace(&mut self, n: usize) {
+        self.sync_rate(live_rate_limit());
+        let Some(rate) = self.rate else {
+            return;
+        };
+        self.paced += n as u64;
+        loop {
+            let wait = self.paced as f64 / rate as f64 - self.start.elapsed().as_secs_f64();
+            if wait <= 0.0 {
+                return;
+            }
+            let slice = Duration::from_secs_f64(wait).min(PACE_SLICE);
+            tokio::time::sleep(slice).await;
+            let current = live_rate_limit();
+            if current != self.rate {
+                self.sync_rate(current);
+                return;
             }
         }
     }
@@ -142,7 +158,7 @@ pub(crate) fn fmt_eta(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PaceState, live_rate_limit, parse_rate, LIVE_RATE_LIMIT};
+    use super::{LIVE_RATE_LIMIT, PaceState, live_rate_limit, parse_rate};
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 

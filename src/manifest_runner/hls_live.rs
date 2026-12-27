@@ -6620,7 +6620,6 @@ mod live_subtitle_tests {
     }
 }
 
-
 #[cfg(test)]
 mod live_hls_shared_commit_tests {
     use super::*;
@@ -6647,15 +6646,9 @@ mod live_hls_shared_commit_tests {
             .prepare_update(&first_plan)
             .expect("prepare first live HLS snapshot");
         assert_eq!(
-            commit_live_hls_update(
-                &mut track,
-                first_update,
-                188,
-                0,
-                &first_plan.playlist_url,
-            )
-            .await
-            .expect("commit first live HLS snapshot"),
+            commit_live_hls_update(&mut track, first_update, 188, 0, &first_plan.playlist_url,)
+                .await
+                .expect("commit first live HLS snapshot"),
             LiveHlsCommitOutcome::Committed
         );
 
@@ -6664,15 +6657,9 @@ mod live_hls_shared_commit_tests {
             .prepare_update(&next_plan)
             .expect("prepare next live HLS snapshot");
         assert_eq!(
-            commit_live_hls_update(
-                &mut track,
-                next_update,
-                188,
-                0,
-                &next_plan.playlist_url,
-            )
-            .await
-            .expect("commit next live HLS snapshot"),
+            commit_live_hls_update(&mut track, next_update, 188, 0, &next_plan.playlist_url,)
+                .await
+                .expect("commit next live HLS snapshot"),
             LiveHlsCommitOutcome::Committed
         );
         assert_eq!(track.accumulator.segment_count(), 2);
@@ -6684,7 +6671,6 @@ mod live_hls_shared_commit_tests {
         );
     }
 }
-
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

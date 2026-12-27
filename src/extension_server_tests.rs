@@ -3794,7 +3794,7 @@ async fn paired_capture_upload_is_staged_and_waits_for_queue_acceptance() {
     assert_eq!(capture.format, crate::capture_intake::CaptureFormat::Webm);
     assert_eq!(capture.size, body.len() as u64);
     assert_eq!(
-        std::fs::read(capture.path.to_path_buf()).expect("staged file is readable"),
+        std::fs::read(&capture.path).expect("staged file is readable"),
         body,
     );
     let decision = handoff.decision.take().expect("queue outcome channel");

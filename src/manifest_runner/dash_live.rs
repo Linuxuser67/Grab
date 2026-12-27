@@ -903,6 +903,17 @@ fn dash_live_segment_indices(
     indices
 }
 
+/// Whether a dynamic DASH capture already contains media that must be preserved
+/// when a refresh turns out to be unusable (segments, committed resources, or
+/// another rendition's bytes).
+fn dash_live_has_committed_media(
+    segments: &[DashLiveSegment],
+    committed_resource_count: usize,
+    other_rendition_bytes: u64,
+) -> bool {
+    !segments.is_empty() || committed_resource_count > 0 || other_rendition_bytes > 0
+}
+
 pub(super) async fn apply_dash_live_snapshot(
     transfer: &LiveManifestTransfer<'_>,
     plan: &DashRepresentationPlan,
@@ -914,7 +925,11 @@ pub(super) async fn apply_dash_live_snapshot(
     let connections = transfer.concurrency;
     let tx = transfer.tx;
     let downloaded = transfer.downloaded;
-    let has_committed_media = !track.state.segments.is_empty() || other_rendition_bytes > 0;
+    let has_committed_media = dash_live_has_committed_media(
+        &track.state.segments,
+        track.committed_resource_count,
+        other_rendition_bytes,
+    );
     if plan.representation.live_key != track.state.representation_key.as_str() {
         return Ok(DashLiveUpdateOutcome::ContinuityLost);
     }
@@ -966,7 +981,11 @@ pub(super) async fn apply_dash_live_snapshot(
                     continue;
                 }
                 if active_initialization.as_deref() != Some(resource.filename.as_str()) {
-                    if !candidate.segments.is_empty() || track.committed_resource_count > 0 {
+                    if dash_live_has_committed_media(
+                        &candidate.segments,
+                        track.committed_resource_count,
+                        other_rendition_bytes,
+                    ) {
                         tracing::warn!(
                             representation = %plan.representation.live_key,
                             "dynamic DASH initialization changed after media was captured; retiring the destination part"

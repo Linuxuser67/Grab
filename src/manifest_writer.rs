@@ -25,6 +25,20 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+static APPENDABLE_DESTINATION_WRITER_OPEN_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn reset_appendable_destination_writer_open_count() {
+    APPENDABLE_DESTINATION_WRITER_OPEN_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn appendable_destination_writer_open_count() -> usize {
+    APPENDABLE_DESTINATION_WRITER_OPEN_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[path = "manifest_writer_journal.rs"]
 mod journal;
 

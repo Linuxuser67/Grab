@@ -4365,7 +4365,6 @@ mod destination_part_tests {
         );
     }
 
-
     #[tokio::test]
     async fn incremental_live_hls_commits_valid_units_before_bad_unit_in_same_batch() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -4389,7 +4388,10 @@ mod destination_part_tests {
         let error_body = b"<!DOCTYPE html><html><body>502 Bad Gateway</body></html>".to_vec();
         let server = tokio::spawn(async move {
             for _ in 0..2 {
-                let (mut socket, _) = listener.accept().await.expect("accept HLS resource request");
+                let (mut socket, _) = listener
+                    .accept()
+                    .await
+                    .expect("accept HLS resource request");
                 let mut request = Vec::new();
                 loop {
                     let mut chunk = [0_u8; 1024];
@@ -4411,7 +4413,10 @@ mod destination_part_tests {
                 let body = if target.ends_with("/7.ts") {
                     first_body.as_slice()
                 } else {
-                    assert!(target.ends_with("/8.ts"), "unexpected HLS resource request: {target}");
+                    assert!(
+                        target.ends_with("/8.ts"),
+                        "unexpected HLS resource request: {target}"
+                    );
                     error_body.as_slice()
                 };
                 let headers = format!(
@@ -4422,7 +4427,10 @@ mod destination_part_tests {
                     .write_all(headers.as_bytes())
                     .await
                     .expect("write HLS response headers");
-                socket.write_all(body).await.expect("write HLS response body");
+                socket
+                    .write_all(body)
+                    .await
+                    .expect("write HLS response body");
             }
         });
 
@@ -4457,7 +4465,9 @@ mod destination_part_tests {
         };
 
         let outcome = apply_live_hls_snapshot(&transfer, &plan, &mut track, &mut abort, 0).await;
-        server.await.expect("resource server completes both requests");
+        server
+            .await
+            .expect("resource server completes both requests");
 
         assert_eq!(
             outcome.expect("a later bad unit should preserve an earlier valid prefix"),
@@ -4483,7 +4493,9 @@ mod destination_part_tests {
         )
         .expect("resolve visible destination part");
         assert_eq!(
-            tokio::fs::read(part).await.expect("read valid destination prefix"),
+            tokio::fs::read(part)
+                .await
+                .expect("read valid destination prefix"),
             expected_first_body
         );
     }

@@ -835,11 +835,8 @@ async fn apply_live_hls_snapshot_step(
     };
     let resources = hls_resources_from(&missing_resources);
     let unit_names = update.unit_resource_names();
-    let unit_resource_names: HashSet<&str> = unit_names
-        .iter()
-        .flatten()
-        .map(String::as_str)
-        .collect();
+    let unit_resource_names: HashSet<&str> =
+        unit_names.iter().flatten().map(String::as_str).collect();
     let incremental = track.destination_part.is_some()
         && !resources.is_empty()
         && !unit_names.is_empty()

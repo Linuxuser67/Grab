@@ -106,6 +106,47 @@ fn verify_destination_identity(path: &Path, expected: DestinationIdentity) -> st
     }
     Ok(())
 }
+/// Recheck the staged inode immediately before the same-device path rename.
+///
+/// `before_rename` lets the regression test reproduce a source-path swap in the
+/// otherwise narrow interval between identity validation and the rename.
+fn rename_source_if_identity_matches(
+    source: &Path,
+    destination: &Path,
+    expected: DestinationIdentity,
+    before_rename: impl FnOnce(),
+) -> std::io::Result<()> {
+    let actual = identity_from_path(source)?;
+    if actual != expected {
+        return Err(std::io::Error::other(
+            "The staged output was replaced before publication",
+        ));
+    }
+    before_rename();
+    crate::file_names::rename_noreplace_same_device(source, destination)?;
+
+    if let Err(error) = verify_destination_identity(destination, expected) {
+        // The source path may have been replaced after the pre-rename check.
+        // Restore the entry without clobbering a newly-created source path.
+        // Never delete an inode that this publication did not verify.
+        match crate::file_names::rename_noreplace_same_device(destination, source) {
+            Ok(()) => {}
+            Err(restore_error) if restore_error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(restore_error) => {
+                tracing::warn!(
+                    source = %source.display(),
+                    destination = %destination.display(),
+                    error = %error,
+                    restore_error = %restore_error,
+                    "could not restore a replaced staged source after publication identity mismatch"
+                );
+            }
+        }
+        return Err(error);
+    }
+
+    Ok(())
+}
 
 /// Open the staged source without occupying an async runtime worker.
 ///
@@ -515,19 +556,21 @@ pub(crate) async fn publish(
 
     let source_file = open_regular_file_no_follow_blocking(source).await?;
     let source_identity = identity_from_file(&source_file)?;
-    // Reduce the source swap window: the rename below is still path-based.
-    let source_path = source.to_path_buf();
-    let source_matches = tokio::task::spawn_blocking(move || {
-        identity_from_path(&source_path).map(|actual| actual == source_identity)
+    // Keep the final source-identity check and path-based rename in one blocking
+    // operation so an async scheduling gap cannot widen the replacement window.
+    let source_for_rename = source.to_path_buf();
+    let destination_for_rename = destination.to_path_buf();
+    let rename_result = tokio::task::spawn_blocking(move || {
+        rename_source_if_identity_matches(
+            &source_for_rename,
+            &destination_for_rename,
+            source_identity,
+            || {},
+        )
     })
     .await
-    .map_err(std::io::Error::other)??;
-    if !source_matches {
-        return Err(std::io::Error::other(
-            "The staged output was replaced before publication",
-        ));
-    }
-    match crate::file_names::rename_noreplace_same_device(source, destination) {
+    .map_err(std::io::Error::other)?;
+    match rename_result {
         Ok(()) => {
             let pending = PendingDestination::new(
                 destination,
@@ -705,6 +748,39 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"user data");
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn same_device_publication_rejects_a_source_swapped_after_identity_check() {
+        let directory = tempfile::tempdir().expect("create publication root");
+        let source = directory.path().join("source.part");
+        let displaced_original = directory.path().join("original.part");
+        let replacement = directory.path().join("replacement.part");
+        let destination = directory.path().join("final.mp4");
+        std::fs::write(&source, b"verified staged media").expect("write staged source");
+        std::fs::write(&replacement, b"foreign replacement").expect("write replacement");
+        let identity = identity_from_path(&source).expect("capture staged source identity");
+
+        let result = rename_source_if_identity_matches(&source, &destination, identity, || {
+            std::fs::rename(&source, &displaced_original).expect("displace original source");
+            std::fs::rename(&replacement, &source).expect("install replacement source");
+        });
+
+        assert!(result.is_err(), "a replacement inode must not be published");
+        assert!(
+            !destination.exists(),
+            "the replacement must be removed from the output name"
+        );
+        assert_eq!(
+            std::fs::read(&source).expect("read restored source entry"),
+            b"foreign replacement",
+            "the replacement file must be restored rather than deleted"
+        );
+        assert_eq!(
+            std::fs::read(&displaced_original).expect("read original source"),
+            b"verified staged media",
+            "the verified source inode must remain intact"
+        );
+    }
     #[tokio::test]
     async fn same_filesystem_publication_commits_the_renamed_output() {
         let directory = tempfile::tempdir().expect("create publication root");

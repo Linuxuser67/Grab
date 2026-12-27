@@ -738,18 +738,16 @@ mod tests {
         std::fs::write(&replacement, b"foreign replacement").expect("write replacement");
         let identity = identity_from_path(&source).expect("capture staged source identity");
 
-        let result = rename_source_if_identity_matches(
-            &source,
-            &destination,
-            identity,
-            || {
-                std::fs::rename(&source, &displaced_original).expect("displace original source");
-                std::fs::rename(&replacement, &source).expect("install replacement source");
-            },
-        );
+        let result = rename_source_if_identity_matches(&source, &destination, identity, || {
+            std::fs::rename(&source, &displaced_original).expect("displace original source");
+            std::fs::rename(&replacement, &source).expect("install replacement source");
+        });
 
         assert!(result.is_err(), "a replacement inode must not be published");
-        assert!(!destination.exists(), "the replacement must be removed from the output name");
+        assert!(
+            !destination.exists(),
+            "the replacement must be removed from the output name"
+        );
         assert_eq!(
             std::fs::read(&source).expect("read restored source entry"),
             b"foreign replacement",

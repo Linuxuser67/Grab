@@ -852,7 +852,7 @@ async fn apply_live_hls_snapshot_step(
             origin_context: transfer.origin_context,
         };
         let mut remaining = resources;
-        for names in unit_names {
+        for batch in unit_names.chunks(connections.max(1)) {
             if let Ok(intent) = abort.try_recv() {
                 if intent == crate::video::StopIntent::Finish {
                     recover_staged_live_hls_prefix(
@@ -875,7 +875,7 @@ async fn apply_live_hls_snapshot_step(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
             }
-            let wanted: HashSet<&str> = names.iter().map(String::as_str).collect();
+            let wanted: HashSet<&str> = batch.iter().flatten().map(String::as_str).collect();
             let (unit_resources, rest): (Vec<Resource>, Vec<Resource>) = remaining
                 .into_iter()
                 .partition(|resource| wanted.contains(resource.filename.as_str()));
@@ -929,7 +929,7 @@ async fn apply_live_hls_snapshot_step(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
             }
-            let Some(prefix_update) = update.take_unit_prefix(1) else {
+            let Some(prefix_update) = update.take_unit_prefix(batch.len()) else {
                 tracing::warn!(
                     playlist = %diagnostic_url(&playlist_url),
                     "live HLS prefix split failed; preserving captured media"

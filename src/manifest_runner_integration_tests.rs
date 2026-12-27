@@ -6512,9 +6512,11 @@ async fn live_hls_reuses_destination_writer_across_playlist_polls() {
         initial_body,
     )
     .expect("plan initial live HLS snapshot");
-    let mut next_plan =
-        crate::manifest::plan_hls_media_playlist("https://origin.example.test/live.m3u8", next_body)
-            .expect("plan overlapping live HLS snapshot");
+    let mut next_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        next_body,
+    )
+    .expect("plan overlapping live HLS snapshot");
     let paths = next_plan
         .resources
         .iter()

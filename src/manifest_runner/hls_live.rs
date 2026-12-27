@@ -4385,6 +4385,7 @@ mod destination_part_tests {
             .expect("bind live HLS resource server");
         let address = listener.local_addr().expect("read resource server address");
         let first_body = transport_stream(1);
+        let expected_first_body = first_body.clone();
         let error_body = b"<!DOCTYPE html><html><body>502 Bad Gateway</body></html>".to_vec();
         let server = tokio::spawn(async move {
             for _ in 0..2 {
@@ -4483,7 +4484,7 @@ mod destination_part_tests {
         .expect("resolve visible destination part");
         assert_eq!(
             tokio::fs::read(part).await.expect("read valid destination prefix"),
-            first_body
+            expected_first_body
         );
     }
 

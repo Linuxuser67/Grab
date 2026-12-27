@@ -6627,6 +6627,125 @@ async fn live_hls_resume_repairs_missing_overlap_before_appending_new_segments()
     assert_eq!(restored_track.accumulator.segment_count(), 4);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn incremental_live_hls_verifies_only_current_window_resources_between_full_scans() {
+    let root = TempRoot::new("live-hls-window-verification");
+    let video_dir = root.path().join("video");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create live HLS verification staging");
+
+    let make_segment = |seed: u8| {
+        let mut bytes = vec![seed; 188];
+        bytes[0] = 0x47;
+        bytes
+    };
+    let bodies = [make_segment(71), make_segment(72), make_segment(73)];
+    let initial_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n";
+    let next_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:701\n#EXTINF:4,\n701.ts\n#EXTINF:4,\n702.ts\n";
+    let mut initial_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        initial_body,
+    )
+    .expect("plan initial live HLS window");
+    let mut next_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        next_body,
+    )
+    .expect("plan overlapping live HLS window");
+
+    let mut files = HashMap::new();
+    for resource in initial_plan.resources.iter().chain(&next_plan.resources) {
+        let path = resource.url.path().to_string();
+        let body = if path.ends_with("/700.ts") {
+            bodies[0].clone()
+        } else if path.ends_with("/701.ts") {
+            bodies[1].clone()
+        } else {
+            bodies[2].clone()
+        };
+        files.entry(path).or_insert(body);
+    }
+    let expected_requests = files.len();
+    let (base_url, _release_tx, server) =
+        spawn_held_live_fixture(files, "", expected_requests).await;
+    localize_live_plan_resources(&mut initial_plan, &base_url);
+    localize_live_plan_resources(&mut next_plan, &base_url);
+
+    let (destination_part, visible_part, _destination_root) = install_live_video_destination(
+        &root,
+        "live-window-verification-output",
+        764,
+        crate::manifest_destination::TrackFileFormat::Ts,
+    );
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let transfer = LiveManifestTransfer {
+        client: &client,
+        resource_retry_client: None,
+        origin_context: None,
+        emulated: None,
+        concurrency: 2,
+        tx: &tx,
+        downloaded: &downloaded,
+    };
+    let mut track = load_live_hls_track(&initial_plan, &video_dir)
+        .await
+        .expect("load initial live HLS track");
+    track.destination_part = Some(destination_part);
+    let (_initial_stop_tx, mut initial_abort) = tokio::sync::oneshot::channel();
+    assert_eq!(
+        apply_live_hls_snapshot(&transfer, &initial_plan, &mut track, &mut initial_abort, 0)
+            .await
+            .expect("commit initial live HLS window"),
+        LiveHlsSnapshotOutcome::Committed
+    );
+
+    let expired_resource = initial_plan
+        .resources
+        .iter()
+        .find(|resource| resource.url.path().ends_with("/700.ts"))
+        .expect("oldest retained segment resource")
+        .filename
+        .clone();
+    let replacement = root.path().join("replacement.bin");
+    tokio::fs::write(&replacement, b"not a retained HLS segment")
+        .await
+        .expect("write external symlink target");
+    let old_resource_path = video_dir.join(&expired_resource);
+    tokio::fs::remove_file(&old_resource_path)
+        .await
+        .expect("remove the segment which slid out of the source window");
+    std::os::unix::fs::symlink(&replacement, &old_resource_path)
+        .expect("replace the out-of-window segment with a symlink");
+
+    // Keep the 60-second full-resource scan closed for this current-window poll.
+    track.last_full_resource_verification = Instant::now();
+    let (_next_stop_tx, mut next_abort) = tokio::sync::oneshot::channel();
+    let outcome = apply_live_hls_snapshot(&transfer, &next_plan, &mut track, &mut next_abort, 0)
+        .await
+        .expect("commit a snapshot which no longer references the symlinked old segment");
+    wait_for_fixture_server(server).await;
+
+    assert_eq!(
+        outcome,
+        LiveHlsSnapshotOutcome::Committed,
+        "an out-of-window retained file is checked by the periodic full scan, not every incremental poll"
+    );
+    assert_eq!(track.accumulator.segment_count(), 3);
+    let mut expected = bodies[0].clone();
+    expected.extend_from_slice(&bodies[1]);
+    expected.extend_from_slice(&bodies[2]);
+    assert_eq!(
+        tokio::fs::read(&visible_part)
+            .await
+            .expect("read appended live HLS destination part"),
+        expected
+    );
+}
+
 #[tokio::test]
 async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_completes() {
     let root = TempRoot::new("live-incremental-destination");

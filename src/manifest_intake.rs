@@ -4,7 +4,10 @@
 //! resources remain remote until the queue/fetch phase consumes the selected
 //! representation.
 
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -64,6 +67,11 @@ pub(crate) fn live_playlist_request_timeout(target_duration: u64, blocking: bool
         .max(MANIFEST_REQUEST_TIMEOUT)
 }
 const MANIFEST_PREVIEW_CACHE_CAPACITY: usize = 32;
+const MAX_MANIFEST_SIGNATURE_PREFIX_BYTES: usize = 16 * 1024;
+const MAX_MANIFEST_MULTIPART_PARTS: usize = 8;
+const MAX_MANIFEST_MULTIPART_BOUNDARY_BYTES: usize = 200;
+// Full Base64 needs 4/3 the decoded size; leave room for multipart headers.
+const MAX_MANIFEST_RESPONSE_BYTES: usize = ((MAX_MANIFEST_BYTES + 2) / 3) * 4 + 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ManifestPreviewCacheKey {
@@ -427,13 +435,11 @@ fn is_native_manifest_candidate(
                 || manifest_hint.is_some()))
 }
 
-/// Inspect only the bounded response body; arbitrary HTML pages never enter
-/// this path because the URL must already have a manifest hint or endpoint.
-fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> {
+/// Recognize a manifest only when its syntax signature is at the beginning
+/// of the supplied bytes. This remains the final authority after any wrapper
+/// or bounded-prefix normalization.
+fn sniff_manifest_kind_at_start(body: &[u8]) -> Option<crate::media_types::ManifestKind> {
     let mut body = std::str::from_utf8(body).ok()?;
-    // RFC 8216 Sections 4.1 and 4.3.1.1: EXTM3U MUST be the first line and
-    // playlists MUST NOT contain a BOM, so neither is tolerated here. The
-    // first-line test mirrors the planner validator exactly.
     if body
         .split('\n')
         .next()
@@ -444,9 +450,6 @@ fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> 
 
     // Tolerate a BOM before the DASH XML prolog only; HLS never reaches here.
     body = body.trim_start_matches('\u{feff}');
-
-    // Allow the ordinary XML declaration and comments before the MPD root,
-    // but do not classify HTML or arbitrary text containing an MPD fragment.
     loop {
         body = body.trim_start();
         if let Some(rest) = body.strip_prefix("<?xml") {
@@ -461,6 +464,206 @@ fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> 
         .then_some(crate::media_types::ManifestKind::Dash)
 }
 
+/// Whether a prefix before HLS is meaningful junk/binary data rather
+/// than only whitespace or a BOM (both remain invalid before an HLS header).
+fn hls_prefix_has_non_whitespace_data(prefix: &[u8]) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let Ok(text) = std::str::from_utf8(prefix) else {
+        return true;
+    };
+    !text
+        .trim_start_matches('\u{feff}')
+        .chars()
+        .all(char::is_whitespace)
+}
+
+/// Search only the first 16 KiB for a real HLS or DASH root signature.
+/// HTML documents are rejected before looking for embedded tag-like text.
+fn manifest_signature_offset(body: &[u8]) -> Option<(crate::media_types::ManifestKind, usize)> {
+    let prefix = &body[..body.len().min(MAX_MANIFEST_SIGNATURE_PREFIX_BYTES)];
+    let visible = String::from_utf8_lossy(prefix).to_ascii_lowercase();
+    if visible.contains("<!doctype html") || visible.contains("<html") {
+        return None;
+    }
+
+    const HLS_SIGNATURE: &[u8] = b"#EXTM3U";
+    if let Some(offset) = prefix
+        .windows(HLS_SIGNATURE.len())
+        .position(|window| window == HLS_SIGNATURE)
+    {
+        let next = prefix.get(offset + HLS_SIGNATURE.len()).copied();
+        let delimited = next.is_none_or(|byte| {
+            byte == b'\n' || byte == b'\r' || byte == b' ' || byte == b'\t'
+        });
+        if delimited && hls_prefix_has_non_whitespace_data(&prefix[..offset]) {
+            return Some((crate::media_types::ManifestKind::Hls, offset));
+        }
+    }
+
+    const DASH_SIGNATURE: &[u8] = b"<MPD";
+    if let Some(offset) = prefix
+        .windows(DASH_SIGNATURE.len())
+        .position(|window| window == DASH_SIGNATURE)
+    {
+        let next = prefix.get(offset + DASH_SIGNATURE.len()).copied();
+        let delimited = next.is_none_or(|byte| {
+            byte == b'>' || byte == b'/' || byte == b' ' ||
+                byte == b'\n' || byte == b'\r' || byte == b'\t'
+        });
+        if delimited &&
+            sniff_manifest_kind_at_start(&body[offset..]) ==
+                Some(crate::media_types::ManifestKind::Dash)
+        {
+            return Some((crate::media_types::ManifestKind::Dash, offset));
+        }
+    }
+    None
+}
+
+/// Return the body of each bounded MIME part in a simple multipart response.
+/// Every extracted body must independently pass HLS/DASH signature validation.
+fn multipart_manifest_parts(body: &[u8]) -> Vec<&[u8]> {
+    let Some(first_line_end) = body.iter().position(|byte| *byte == b'\n') else {
+        return Vec::new();
+    };
+    let mut first_line = &body[..first_line_end];
+    if first_line.last() == Some(&b'\r') {
+        first_line = &first_line[..first_line.len() - 1];
+    }
+    let Some(boundary) = first_line.strip_prefix(b"--") else {
+        return Vec::new();
+    };
+    if boundary.is_empty() || boundary.len() > MAX_MANIFEST_MULTIPART_BOUNDARY_BYTES ||
+        boundary.ends_with(b"--")
+    {
+        return Vec::new();
+    }
+    let mut marker = Vec::with_capacity(boundary.len() + 2);
+    marker.extend_from_slice(b"--");
+    marker.extend_from_slice(boundary);
+
+    let mut parts = Vec::new();
+    let mut cursor = first_line_end + 1;
+    while parts.len() < MAX_MANIFEST_MULTIPART_PARTS {
+        let Some(header_end) = (cursor..body.len()).find(|index| {
+            body.get(*index..*index + 4) == Some(&b"\r\n\r\n"[..]) ||
+                body.get(*index..*index + 2) == Some(&b"\n\n"[..])
+        }) else {
+            break;
+        };
+        let separator_len = if body.get(header_end..header_end + 4) == Some(&b"\r\n\r\n"[..]) {
+            4
+        } else {
+            2
+        };
+        let payload_start = header_end + separator_len;
+        let mut next_boundary = None;
+        for index in payload_start..body.len().saturating_sub(marker.len()).saturating_add(1) {
+            if body.get(index..index + marker.len()) == Some(marker.as_slice()) &&
+                (index == 0 || body[index - 1] == b'\n')
+            {
+                next_boundary = Some(index);
+                break;
+            }
+        }
+        let payload_end = next_boundary.unwrap_or(body.len());
+        let mut payload = &body[payload_start..payload_end];
+        while payload.last().is_some_and(|byte| *byte == b'\r' || *byte == b'\n') {
+            payload = &payload[..payload.len() - 1];
+        }
+        if !payload.is_empty() {
+            parts.push(payload);
+        }
+        let Some(next_boundary) = next_boundary else {
+            break;
+        };
+        let mut line_end = next_boundary + marker.len();
+        if body.get(line_end..line_end + 2) == Some(&b"--"[..]) {
+            break;
+        }
+        while line_end < body.len() && body[line_end] != b'\n' {
+            line_end += 1;
+        }
+        if line_end >= body.len() {
+            break;
+        }
+        cursor = line_end + 1;
+    }
+    parts
+}
+
+fn decode_base64_manifest(body: &[u8]) -> Option<Vec<u8>> {
+    if body.len() < 16 || body.len() > MAX_MANIFEST_RESPONSE_BYTES {
+        return None;
+    }
+    let mut encoded = Vec::with_capacity(body.len());
+    for byte in body.iter().copied() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte.is_ascii_alphanumeric() ||
+            matches!(byte, b'+' | b'/' | b'=' | b'-' | b'_')
+        {
+            encoded.push(byte);
+        } else {
+            return None;
+        }
+    }
+    if encoded.len() < 16 {
+        return None;
+    }
+    [
+        &STANDARD,
+        &STANDARD_NO_PAD,
+        &URL_SAFE,
+        &URL_SAFE_NO_PAD,
+    ]
+    .into_iter()
+    .find_map(|engine| {
+        engine
+            .decode(&encoded)
+            .ok()
+            .filter(|decoded| !decoded.is_empty() && decoded.len() <= MAX_MANIFEST_BYTES)
+    })
+}
+
+fn normalize_manifest_response_body<'a>(
+    body: &'a [u8],
+) -> Option<(crate::media_types::ManifestKind, Cow<'a, [u8]>)> {
+    normalize_manifest_response_body_at_depth(body, 0)
+}
+
+fn normalize_manifest_response_body_at_depth<'a>(
+    body: &'a [u8],
+    depth: usize,
+) -> Option<(crate::media_types::ManifestKind, Cow<'a, [u8]>)> {
+    if depth > 2 || body.is_empty() || body.len() > MAX_MANIFEST_RESPONSE_BYTES {
+        return None;
+    }
+    if let Some(kind) = sniff_manifest_kind_at_start(body) {
+        return Some((kind, Cow::Borrowed(body)));
+    }
+    for part in multipart_manifest_parts(body) {
+        if let Some(found) = normalize_manifest_response_body_at_depth(part, depth + 1) {
+            return Some(found);
+        }
+    }
+    if let Some((kind, offset)) = manifest_signature_offset(body) {
+        return Some((kind, Cow::Borrowed(&body[offset..])));
+    }
+    let decoded = decode_base64_manifest(body)?;
+    let (kind, normalized) =
+        normalize_manifest_response_body_at_depth(&decoded, depth + 1)?;
+    Some((kind, Cow::Owned(normalized.into_owned())))
+}
+
+/// Inspect only the bounded response body; MIME labels are not used as proof.
+fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> {
+    normalize_manifest_response_body(body).map(|(kind, _)| kind)
+}
+
 /// Choose the parser from URL hints and the bounded response signature.
 /// An extension hint is a stricter contract: HLS must be proven from the body.
 fn manifest_kind_for_response(
@@ -468,7 +671,7 @@ fn manifest_kind_for_response(
     body: &[u8],
     manifest_hint: Option<crate::extension_server::ManifestHint>,
 ) -> Result<crate::media_types::ManifestKind, ManifestIntakeError> {
-    let sniffed_kind = sniff_manifest_kind(body);
+    let sniffed_kind = sniff_manifest_kind_at_start(body);
     match manifest_hint {
         Some(crate::extension_server::ManifestHint::Hls) => {
             if sniffed_kind != Some(crate::media_types::ManifestKind::Hls) {
@@ -1138,7 +1341,7 @@ impl ManifestFetchOptions {
             request_timeout: MANIFEST_REQUEST_TIMEOUT,
             max_attempts: 1,
             mode: ManifestFetchMode::Download,
-            max_bytes: MAX_MANIFEST_BYTES,
+            max_bytes: MAX_MANIFEST_RESPONSE_BYTES,
         }
     }
 
@@ -1148,7 +1351,7 @@ impl ManifestFetchOptions {
             request_timeout: MANIFEST_PREVIEW_REQUEST_TIMEOUT,
             max_attempts: MAX_PREVIEW_MANIFEST_ATTEMPTS,
             mode: ManifestFetchMode::Preview,
-            max_bytes: MAX_MANIFEST_BYTES,
+            max_bytes: MAX_MANIFEST_RESPONSE_BYTES,
         }
     }
 }
@@ -1373,14 +1576,23 @@ async fn lookup_with_client_policy(
     };
     let playlist_received_at = Instant::now();
     let mut final_url = transport_policy.planning_url(final_url)?;
-    let kind = manifest_kind_for_response(manifest_kind_hint, &body, manifest_hint)?;
+    let normalized_body = normalize_manifest_response_body(&body);
+    let body = normalized_body
+        .as_ref()
+        .map_or(body.as_slice(), |(_, normalized)| normalized.as_ref());
+    if body.len() > MAX_MANIFEST_BYTES {
+        return Err(ManifestIntakeError::Unsupported(
+            "The normalized stream manifest exceeds its byte limit".to_string(),
+        ));
+    }
+    let kind = manifest_kind_for_response(manifest_kind_hint, body, manifest_hint)?;
     let manifest = match kind {
         crate::media_types::ManifestKind::Hls => {
             crate::manifest::inherit_query_parameters_same_origin_on_redirect(
                 &original_request_url,
                 &mut final_url,
             );
-            match crate::manifest::parse_hls_master_playlist(final_url.as_str(), &body) {
+            match crate::manifest::parse_hls_master_playlist(final_url.as_str(), body) {
                 Ok(mut master) => {
                     inherit_hls_master_query_parameters(&final_url, &mut master);
                     validate_hls_stable_track_ids(&master)?;
@@ -1388,7 +1600,7 @@ async fn lookup_with_client_policy(
                 }
                 Err(crate::manifest::ManifestError::ExpectedMasterPlaylist) => {
                     let mut plan =
-                        crate::manifest::plan_hls_media_playlist(final_url.as_str(), &body)
+                        crate::manifest::plan_hls_media_playlist(final_url.as_str(), body)
                             .map_err(|error| {
                                 ManifestIntakeError::Unsupported(format!(
                                     "The HLS media playlist is not supported: {error}"
@@ -1415,7 +1627,7 @@ async fn lookup_with_client_policy(
             }
         }
         crate::media_types::ManifestKind::Dash => {
-            let body = std::str::from_utf8(&body).map_err(|error| {
+            let body = std::str::from_utf8(body).map_err(|error| {
                 ManifestIntakeError::Unsupported(format!(
                     "The DASH manifest is not valid UTF-8: {error}"
                 ))
@@ -5036,10 +5248,27 @@ video.m3u8
         dash.extend_from_slice(
             br#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#,
         );
+        let (hls_kind, normalized_hls) =
+            normalize_manifest_response_body(&hls).expect("prefixed HLS should normalize");
+        assert_eq!(hls_kind, crate::media_types::ManifestKind::Hls);
+        assert_eq!(
+            normalized_hls.as_ref(),
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n",
+            "the downloader must receive the manifest bytes without the fake PNG header"
+        );
+
         assert_eq!(
             sniff_manifest_kind(&dash),
             Some(crate::media_types::ManifestKind::Dash),
             "a bounded binary prefix must not hide an otherwise valid DASH MPD"
+        );
+        let (dash_kind, normalized_dash) =
+            normalize_manifest_response_body(&dash).expect("prefixed DASH should normalize");
+        assert_eq!(dash_kind, crate::media_types::ManifestKind::Dash);
+        assert_eq!(
+            normalized_dash.as_ref(),
+            br#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#,
+            "the downloader must receive the MPD without the fake GIF header"
         );
     }
 
@@ -5060,6 +5289,10 @@ video.m3u8
             sniff_manifest_kind(encoded_dash.as_bytes()),
             Some(crate::media_types::ManifestKind::Dash)
         );
+        let (kind, normalized) = normalize_manifest_response_body(encoded_hls.as_bytes())
+            .expect("Base64 HLS should normalize");
+        assert_eq!(kind, crate::media_types::ManifestKind::Hls);
+        assert_eq!(normalized.as_ref(), hls);
     }
 
     #[test]
@@ -5069,6 +5302,14 @@ video.m3u8
             sniff_manifest_kind(body),
             Some(crate::media_types::ManifestKind::Hls),
             "multipart parts should be signature-checked independently"
+        );
+        let (kind, normalized) = normalize_manifest_response_body(body)
+            .expect("multipart HLS part should be extracted");
+        assert_eq!(kind, crate::media_types::ManifestKind::Hls);
+        assert_eq!(
+            normalized.as_ref(),
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:6",
+            "the downloader must receive only the HLS part, not MIME boundaries"
         );
     }
 

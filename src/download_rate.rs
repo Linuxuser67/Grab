@@ -119,7 +119,9 @@ impl PaceState {
             if wait <= 0.0 {
                 return;
             }
-            let slice = Duration::from_secs_f64(wait).min(PACE_SLICE);
+            // Clamp in f64 space: an absurd rate/byte ratio must not overflow
+            // Duration::from_secs_f64 before it is capped to the pace slice.
+            let slice = Duration::from_secs_f64(wait.min(PACE_SLICE.as_secs_f64()));
             tokio::time::sleep(slice).await;
             let current = live_rate_limit();
             if current != self.rate {

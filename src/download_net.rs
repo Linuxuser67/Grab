@@ -2048,7 +2048,9 @@ impl GuardedClient {
         source_page: Option<&str>,
         fallback: Option<&GuardedClient>,
     ) -> Result<reqwest::Response, GuardedRequestError> {
-        if self.default_source_headers && fallback.is_none() {
+        if self.default_source_headers
+            && fallback.is_none_or(|client| client.default_source_headers)
+        {
             // reqwest re-applies default headers on every execute. Without the
             // header-free fallback, a cross-origin redirect can leak the
             // original source Referer even after the request header is removed.

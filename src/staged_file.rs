@@ -32,7 +32,9 @@ pub(crate) async fn write_staged_file_atomic(
 
     let result = async {
         let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).create_new(true).mode(0o600);
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
         let mut file = options
             .open(&temporary)
             .await

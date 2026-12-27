@@ -126,13 +126,11 @@ pub(crate) enum EmulatedSendError {
     },
 }
 
-/// Shared retry state across all cloned clients in one manifest attempt.
-/// Reservations are made before connecting so concurrent callers cannot
-/// exceed the same handshake-failure allowance.
+/// Completed failed/rejected sends shared across all cloned clients in one
+/// manifest attempt. Concurrent requests are not failures until they finish.
 #[derive(Default)]
 struct EmulatedRetryBudget {
     failures: u32,
-    in_flight: u32,
 }
 
 struct EmulatedSendReservation {
@@ -149,7 +147,6 @@ impl EmulatedSendReservation {
         // A poisoned budget makes future reservations fail closed; Drop must
         // not panic while cleaning up a cancelled request.
         if let Ok(mut budget) = self.budget.lock() {
-            budget.in_flight = budget.in_flight.saturating_sub(1);
             if failed {
                 budget.failures = budget.failures.saturating_add(1);
             } else {
@@ -190,8 +187,8 @@ pub(crate) struct EmulatedClient {
     /// Shared through `Arc` so every clone of the attempt's client competes
     /// for the same one-shot budget.
     retry_spent: Arc<AtomicBool>,
-    /// Consecutive failed/rejected emulated sends and in-flight reservations.
-    /// Shared across every clone used by manifest resources.
+    /// Consecutive completed failed/rejected sends, shared across every clone
+    /// used by manifest resources. Concurrent in-flight sends are not counted.
     retry_budget: Arc<Mutex<EmulatedRetryBudget>>,
 }
 
@@ -353,13 +350,12 @@ impl EmulatedClient {
                 message: "The browser-emulated retry budget is unavailable".to_string(),
                 source: None,
             })?;
-        if budget.failures.saturating_add(budget.in_flight) >= MAX_CONSECUTIVE_EMULATED_FAILURES {
+        if budget.failures >= MAX_CONSECUTIVE_EMULATED_FAILURES {
             return Err(EmulatedSendError::Failed {
                 message: "The browser-emulated retry budget is spent".to_string(),
                 source: None,
             });
         }
-        budget.in_flight += 1;
         Ok(EmulatedSendReservation {
             budget: Arc::clone(&self.retry_budget),
             finished: false,

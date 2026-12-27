@@ -3720,3 +3720,162 @@ async fn unpaired_add_is_rate_limited_before_confirmation_slot() {
     );
     crate::extension_server::reset_add_rate_limiter();
 }
+
+
+/// POST a binary recording body without UTF-8 conversion.
+async fn request_binary_to(
+    port: u16,
+    target: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> String {
+    let mut request = format!("POST {target} HTTP/1.1\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    let mut stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response).await;
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+fn capture_token(timestamp_ms: u64, nonce: &str, mime_type: &str, sha256: &str) -> String {
+    let message = crate::capture_intake::capture_auth_message(
+        timestamp_ms,
+        nonce,
+        mime_type,
+        sha256,
+    )
+    .expect("valid test capture metadata");
+    let mac = Pairing::from_secret(TEST_SECRET)
+        .mac(crate::capture_intake::CAPTURE_CONTEXT, message.as_bytes())
+        .expect("HMAC accepts any key length");
+    hex_encode(&mac.finalize().into_bytes())
+}
+
+#[tokio::test]
+async fn paired_capture_upload_is_staged_and_waits_for_queue_acceptance() {
+    let _guard = exclusive().await;
+    let mut srv = start(4).await;
+    let host = format!("127.0.0.1:{}", srv.port);
+    let body = b"\x1a\x45\xdf\xa3\x93webm fixture";
+    let mime_type = "video/webm;codecs=vp9";
+    let timestamp_ms = unix_time_ms().expect("system clock");
+    let nonce = format!("{:032x}", fresh_test_nonce());
+    let sha256 = hex_encode(&Sha256::digest(body));
+    let token = capture_token(timestamp_ms, &nonce, mime_type, &sha256);
+    let headers = [
+        ("Host", host.as_str()),
+        ("Origin", "chrome-extension://grab-test"),
+        ("Content-Type", "application/octet-stream"),
+        ("X-Grab-Capture-Timestamp", &timestamp_ms.to_string()),
+        ("X-Grab-Capture-Nonce", nonce.as_str()),
+        ("X-Grab-Capture-Type", mime_type),
+        ("X-Grab-Capture-Sha256", sha256.as_str()),
+        ("X-Grab-Token", token.as_str()),
+    ];
+    let port = srv.port;
+    let task = tokio::spawn(async move {
+        request_binary_to(port, "/capture", &headers, body).await
+    });
+
+    let mut handoff = srv.rx.recv().await.expect("capture handoff");
+    assert!(handoff.authenticated);
+    assert!(handoff.url.is_empty(), "recordings use the file-intake path");
+    let capture = handoff.capture.take().expect("staged recording");
+    assert_eq!(capture.format, crate::capture_intake::CaptureFormat::Webm);
+    assert_eq!(capture.size, body.len() as u64);
+    assert_eq!(
+        std::fs::read(capture.path.as_ref()).expect("staged file is readable"),
+        body,
+    );
+    let decision = handoff.decision.take().expect("queue outcome channel");
+    decision
+        .send(HandoffOutcome::Queued)
+        .expect("HTTP handler still awaits queue acceptance");
+
+    let response = task.await.expect("capture HTTP request");
+    assert_eq!(status(&response), "200", "{response}");
+}
+
+#[tokio::test]
+async fn capture_upload_rejects_body_hash_mismatch_without_queueing() {
+    let _guard = exclusive().await;
+    let mut srv = start(4).await;
+    let host = format!("127.0.0.1:{}", srv.port);
+    let body = b"\x1a\x45\xdf\xa3\x93webm fixture";
+    let mime_type = "video/webm";
+    let timestamp_ms = unix_time_ms().expect("system clock");
+    let nonce = format!("{:032x}", fresh_test_nonce());
+    let wrong_hash = "00".repeat(32);
+    let token = capture_token(timestamp_ms, &nonce, mime_type, &wrong_hash);
+    let timestamp_text = timestamp_ms.to_string();
+    let headers = [
+        ("Host", host.as_str()),
+        ("Origin", "chrome-extension://grab-test"),
+        ("Content-Type", "application/octet-stream"),
+        ("X-Grab-Capture-Timestamp", timestamp_text.as_str()),
+        ("X-Grab-Capture-Nonce", nonce.as_str()),
+        ("X-Grab-Capture-Type", mime_type),
+        ("X-Grab-Capture-Sha256", wrong_hash.as_str()),
+        ("X-Grab-Token", token.as_str()),
+    ];
+
+    let response = request_binary_to(srv.port, "/capture", &headers, body).await;
+    assert_eq!(status(&response), "422", "{response}");
+    assert!(
+        srv.rx.try_recv().is_err(),
+        "a recording with an unauthenticated body hash never reaches the queue"
+    );
+}
+
+#[tokio::test]
+async fn capture_upload_rejects_replayed_nonces() {
+    let _guard = exclusive().await;
+    let mut srv = start(4).await;
+    let host = format!("127.0.0.1:{}", srv.port);
+    let body = b"\x1a\x45\xdf\xa3\x93webm fixture";
+    let mime_type = "video/webm";
+    let timestamp_ms = unix_time_ms().expect("system clock");
+    let nonce = format!("{:032x}", fresh_test_nonce());
+    let sha256 = hex_encode(&Sha256::digest(body));
+    let token = capture_token(timestamp_ms, &nonce, mime_type, &sha256);
+    let timestamp_text = timestamp_ms.to_string();
+    let headers = [
+        ("Host", host.as_str()),
+        ("Origin", "chrome-extension://grab-test"),
+        ("Content-Type", "application/octet-stream"),
+        ("X-Grab-Capture-Timestamp", timestamp_text.as_str()),
+        ("X-Grab-Capture-Nonce", nonce.as_str()),
+        ("X-Grab-Capture-Type", mime_type),
+        ("X-Grab-Capture-Sha256", sha256.as_str()),
+        ("X-Grab-Token", token.as_str()),
+    ];
+    let task = tokio::spawn({
+        let headers = headers;
+        async move { request_binary_to(srv.port, "/capture", &headers, body).await }
+    });
+    let mut handoff = srv.rx.recv().await.expect("first recording handoff");
+    let capture = handoff.capture.take().expect("first staged recording");
+    drop(capture);
+    handoff
+        .decision
+        .take()
+        .expect("queue outcome channel")
+        .send(HandoffOutcome::Queued)
+        .expect("first request is waiting");
+    let accepted = task.await.expect("first upload");
+    assert_eq!(status(&accepted), "200", "{accepted}");
+
+    let replay = request_binary_to(srv.port, "/capture", &headers, body).await;
+    assert_eq!(status(&replay), "403", "{replay}");
+    assert!(
+        srv.rx.try_recv().is_err(),
+        "a replayed recording must not create another handoff"
+    );
+}

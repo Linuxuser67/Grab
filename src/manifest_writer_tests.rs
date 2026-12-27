@@ -252,6 +252,90 @@ async fn appendable_destination_writer_resumes_after_the_resource_plan_grows() {
 }
 
 #[tokio::test]
+async fn appendable_destination_writer_extends_its_plan_without_reopening() {
+    let root = test_directory();
+    let staging = root.join("staging");
+    let track_directory = staging.join("video");
+    let destination = root.join("destination");
+    tokio::fs::create_dir_all(&track_directory)
+        .await
+        .expect("create track staging");
+    tokio::fs::create_dir_all(&destination)
+        .await
+        .expect("create destination");
+    let output = destination.join("recording.mp4");
+    crate::manifest_destination::ensure_plan(&staging, &output, 93, false, false)
+        .expect("create destination plan");
+
+    tokio::fs::write(track_directory.join("first.bin"), b"first")
+        .await
+        .expect("write first resource");
+    let first = vec!["first.bin".to_string()];
+    let expanded = vec!["first.bin".to_string(), "second.bin".to_string()];
+    let (_stop_tx, mut abort) = stop_channel();
+    let (Some(mut writer), _) =
+        OrderedTrackWriter::open_appendable_destination_part_retaining_sources(
+            first,
+            &track_directory,
+            &staging,
+            "video-track.mp4",
+            &output,
+            93,
+            crate::manifest_destination::TrackKind::Video,
+        )
+        .await
+        .expect("open initial appendable destination writer")
+    else {
+        panic!("a fresh destination part must return an active writer");
+    };
+
+    assert!(writer.append_next(&mut abort).await.expect("append first resource"));
+    tokio::fs::write(track_directory.join("second.bin"), b"second")
+        .await
+        .expect("write second resource");
+    writer
+        .extend_appendable_resources(&expanded)
+        .expect("extend the open writer's resource plan");
+    assert_eq!(writer.next_resource_index(), 1);
+    assert!(writer.append_next(&mut abort).await.expect("append second resource"));
+    writer.finish().await.expect("finish the extended destination part");
+
+    let part = crate::manifest_destination::part_path(
+        &staging,
+        &output,
+        93,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .expect("resolve destination part");
+    assert_eq!(
+        tokio::fs::read(&part).await.expect("read destination part"),
+        b"firstsecond"
+    );
+    for resource in &expanded {
+        assert!(
+            tokio::fs::symlink_metadata(track_directory.join(resource))
+                .await
+                .is_ok(),
+            "the retained-source writer must preserve {resource} for live-HLS recovery"
+        );
+    }
+    let checkpoint: WriterCheckpoint = serde_json::from_slice(
+        &tokio::fs::read(track_directory.join("video-track.mp4.checkpoint.json"))
+            .await
+            .expect("read append-only checkpoint"),
+    )
+    .expect("decode append-only checkpoint");
+    assert_eq!(
+        checkpoint.plan_fingerprint,
+        plan_fingerprint(&expanded).expect("fingerprint expanded plan")
+    );
+
+    tokio::fs::remove_dir_all(root)
+        .await
+        .expect("remove test directory");
+}
+
+#[tokio::test]
 async fn append_checkpoint_fingerprint_matches_prefix_after_each_commit() {
     // Correctness guard for the incremental prefix fingerprint: after
     // every commit the checkpoint fingerprint must equal the full

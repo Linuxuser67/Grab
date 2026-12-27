@@ -754,6 +754,20 @@ impl OrderedTrackWriter {
         self.next_resource_index
     }
 
+    /// Extend an append-only destination writer while preserving its open file and
+    /// already-verified checkpoint state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the writer is not append-only or the new plan does not
+    /// preserve its complete existing resource prefix.
+    pub(crate) fn extend_appendable_resources(
+        &mut self,
+        resources: &[String],
+    ) -> Result<(), String> {
+        Err("appendable resource-plan extension is not implemented".to_string())
+    }
+
     /// Transform each staged segment's bytes before they are hashed,
     /// written, and checkpointed. Checkpoint offsets then measure the
     /// transformed bytes; staged sources are retained for recovery.

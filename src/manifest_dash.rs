@@ -188,10 +188,45 @@ struct DashAuxiliaryRequestContext<'a> {
 }
 
 /// Why a bounded DASH auxiliary response fetch failed.
-#[derive(Debug)]
+///
+/// Transport and body-stream messages are scrubbed of their URL before being
+/// stored so a signed auxiliary URL never appears in diagnostics.
+#[derive(Debug, Error)]
 enum DashAuxiliaryFetchError {
-    Fetch,
+    #[error("DASH auxiliary request timed out")]
+    TimedOut,
+    #[error("DASH auxiliary request failed: {0}")]
+    Transport(String),
+    #[error("DASH auxiliary request was refused: {0}")]
+    Policy(String),
+    #[error("DASH auxiliary response body failed: {0}")]
+    Body(String),
+    #[error("DASH auxiliary response exceeded the byte limit")]
     TooLarge,
+}
+
+fn redacted_guarded_error(
+    error: crate::download_net::GuardedRequestError,
+) -> DashAuxiliaryFetchError {
+    use crate::download_net::GuardedRequestError;
+    match error {
+        GuardedRequestError::Transport(error) => {
+            DashAuxiliaryFetchError::Transport(error.without_url().to_string())
+        }
+        GuardedRequestError::Policy(message) => DashAuxiliaryFetchError::Policy(message),
+    }
+}
+
+fn redacted_body_error<E>(
+    error: crate::response_body::BoundedBodyError<E>,
+    redact: impl FnOnce(E) -> String,
+) -> DashAuxiliaryFetchError {
+    use crate::response_body::BoundedBodyError;
+    match error {
+        BoundedBodyError::TooLarge => DashAuxiliaryFetchError::TooLarge,
+        BoundedBodyError::DeadlineExceeded => DashAuxiliaryFetchError::TimedOut,
+        BoundedBodyError::Stream(error) => DashAuxiliaryFetchError::Body(redact(error)),
+    }
 }
 
 /// Fetch one DASH auxiliary resource with the guarded client and, when
@@ -212,8 +247,8 @@ async fn send_dash_auxiliary_request(
         ),
     )
     .await
-    .map_err(|_| DashAuxiliaryFetchError::Fetch)?
-    .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
+    .map_err(|_| DashAuxiliaryFetchError::TimedOut)?
+    .map_err(redacted_guarded_error)?;
     let status = response.status();
 
     if let Some(emulated) = request_context.emulated {
@@ -243,8 +278,15 @@ async fn send_dash_auxiliary_request(
                 emulated.send(retry, &plan.url, plan.remaining),
             )
             .await
-            .map_err(|_| DashAuxiliaryFetchError::Fetch)?
-            .map_err(|_| DashAuxiliaryFetchError::Fetch)?;
+            .map_err(|_| DashAuxiliaryFetchError::TimedOut)?
+            .map_err(|error| match error {
+                crate::download_emulation::EmulatedSendError::TimedOut => {
+                    DashAuxiliaryFetchError::TimedOut
+                }
+                crate::download_emulation::EmulatedSendError::Failed { message, .. } => {
+                    DashAuxiliaryFetchError::Transport(message)
+                }
+            })?;
             let status = response.status();
             if !status.is_success() {
                 return Ok((status, Vec::new()));
@@ -260,15 +302,7 @@ async fn send_dash_auxiliary_request(
                 plan.deadline,
             )
             .await
-            .map_err(|error| match error {
-                crate::response_body::BoundedBodyError::TooLarge => {
-                    DashAuxiliaryFetchError::TooLarge
-                }
-                crate::response_body::BoundedBodyError::DeadlineExceeded
-                | crate::response_body::BoundedBodyError::Stream(_) => {
-                    DashAuxiliaryFetchError::Fetch
-                }
-            })?;
+            .map_err(|error| redacted_body_error(error, |error| error.without_url().to_string()))?;
             return Ok((status, body));
         }
     }
@@ -288,12 +322,8 @@ async fn send_dash_auxiliary_request(
         ),
     )
     .await
-    .map_err(|_| DashAuxiliaryFetchError::Fetch)?
-    .map_err(|error| match error {
-        crate::response_body::BoundedBodyError::TooLarge => DashAuxiliaryFetchError::TooLarge,
-        crate::response_body::BoundedBodyError::DeadlineExceeded
-        | crate::response_body::BoundedBodyError::Stream(_) => DashAuxiliaryFetchError::Fetch,
-    })?;
+    .map_err(|_| DashAuxiliaryFetchError::TimedOut)?
+    .map_err(|error| redacted_body_error(error, |error| error.without_url().to_string()))?;
     Ok((status, body))
 }
 
@@ -1531,9 +1561,15 @@ async fn fetch_patch_document(
         MAX_MANIFEST_BYTES,
     )
     .await
-    .map_err(|error| match error {
-        DashAuxiliaryFetchError::TooLarge => DashError::LimitExceeded,
-        DashAuxiliaryFetchError::Fetch => DashError::PatchFetchFailed,
+    .map_err(|error| {
+        tracing::debug!(error = %error, "DASH patch auxiliary fetch failed");
+        match error {
+            DashAuxiliaryFetchError::TooLarge => DashError::LimitExceeded,
+            DashAuxiliaryFetchError::TimedOut
+            | DashAuxiliaryFetchError::Transport(_)
+            | DashAuxiliaryFetchError::Policy(_)
+            | DashAuxiliaryFetchError::Body(_) => DashError::PatchFetchFailed,
+        }
     })?;
     if !status.is_success() {
         return Err(DashError::PatchFetchFailed);
@@ -1801,9 +1837,15 @@ async fn fetch_xlink_document(
         MAX_MANIFEST_BYTES,
     )
     .await
-    .map_err(|error| match error {
-        DashAuxiliaryFetchError::TooLarge => DashError::LimitExceeded,
-        DashAuxiliaryFetchError::Fetch => DashError::UnsupportedAddressing,
+    .map_err(|error| {
+        tracing::debug!(error = %error, "DASH XLink auxiliary fetch failed");
+        match error {
+            DashAuxiliaryFetchError::TooLarge => DashError::LimitExceeded,
+            DashAuxiliaryFetchError::TimedOut
+            | DashAuxiliaryFetchError::Transport(_)
+            | DashAuxiliaryFetchError::Policy(_)
+            | DashAuxiliaryFetchError::Body(_) => DashError::UnsupportedAddressing,
+        }
     })?;
     if !status.is_success() {
         return Err(DashError::UnsupportedAddressing);
@@ -8134,6 +8176,126 @@ mod tests {
         assert!(
             parse_dash_manifest_at(BASE_URL, body, SystemTime::now()).is_ok(),
             "unpatched MPDs keep their existing behavior"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dash_auxiliary_timeout_keeps_a_typed_cause() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind timeout fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let _listener = listener;
+        let url = Url::parse(&format!("http://{address}/aux.xml?token=synthetic-secret"))
+            .expect("auxiliary URL");
+        let client = loopback_patch_client();
+        let request = client.get(url.clone()).build().expect("build request");
+        let error = send_dash_auxiliary_request(
+            DashAuxiliaryRequestContext {
+                client: &client,
+                origin_context: None,
+                emulated: None,
+                deadline: tokio::time::Instant::now() - Duration::from_secs(1),
+            },
+            &url,
+            request,
+            1024,
+        )
+        .await
+        .expect_err("an expired deadline times out the auxiliary fetch");
+
+        let diagnostic = format!("{error:?}");
+        assert!(
+            diagnostic.to_ascii_lowercase().contains("time"),
+            "timeout cause must stay typed: {diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains("synthetic-secret"),
+            "timeout diagnostics must not disclose signed URL queries: {diagnostic}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dash_auxiliary_transport_cause_is_redacted_and_retained() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("reserve local connection-refused port");
+        let address = listener.local_addr().expect("fixture address");
+        drop(listener);
+        let url = Url::parse(&format!("http://{address}/aux.xml?token=synthetic-secret"))
+            .expect("auxiliary URL");
+        let client = loopback_patch_client();
+        let request = client.get(url.clone()).build().expect("build request");
+        let error = send_dash_auxiliary_request(
+            DashAuxiliaryRequestContext {
+                client: &client,
+                origin_context: None,
+                emulated: None,
+                deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+            },
+            &url,
+            request,
+            1024,
+        )
+        .await
+        .expect_err("the reserved local port has no listener");
+
+        let diagnostic = format!("{error:?}");
+        assert!(
+            diagnostic.to_ascii_lowercase().contains("transport"),
+            "transport cause must survive: {diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains("synthetic-secret"),
+            "transport diagnostics must not disclose signed URL queries: {diagnostic}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dash_auxiliary_body_stream_cause_is_redacted_and_retained() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind truncated-body fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept body request");
+            read_loopback_request(&mut socket).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\npartial",
+                )
+                .await
+                .expect("write truncated response");
+        });
+        let url = Url::parse(&format!("http://{address}/aux.xml?token=synthetic-secret"))
+            .expect("auxiliary URL");
+        let client = loopback_patch_client();
+        let request = client.get(url.clone()).build().expect("build request");
+        let error = send_dash_auxiliary_request(
+            DashAuxiliaryRequestContext {
+                client: &client,
+                origin_context: None,
+                emulated: None,
+                deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+            },
+            &url,
+            request,
+            1024,
+        )
+        .await
+        .expect_err("a truncated body fails the auxiliary fetch");
+        server.await.expect("truncated-body fixture task");
+
+        let diagnostic = format!("{error:?}");
+        assert!(
+            diagnostic.to_ascii_lowercase().contains("body"),
+            "body stream cause must survive: {diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains("synthetic-secret"),
+            "body stream diagnostics must not disclose signed URL queries: {diagnostic}"
         );
     }
 

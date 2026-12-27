@@ -434,6 +434,58 @@ mod tests {
     const BASE: &str = "https://cdn.example.test/live/index.m3u8";
 
     #[test]
+    fn variable_parser_errors_do_not_echo_signed_playlist_values() {
+        let media = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-DEFINE:NAME="prefix",VALUE="media"
+#EXT-X-PART:DURATION=not-a-duration,URI="https://cdn.example/part?token=secret"
+#EXTINF:4,
+segment.ts
+"#;
+        let raw_media_error = MediaPlaylist::parse(
+            std::str::from_utf8(media).expect("media playlist is UTF-8"),
+            &BROADCAST_HLS_PARSE_LIMITS,
+        )
+        .expect_err("the malformed PART duration must fail the typed parser");
+        assert!(
+            raw_media_error.to_string().contains("token=secret"),
+            "fixture must exercise the upstream line-echoing diagnostic"
+        );
+        let media_error = expand_media_playlist_with_imports(BASE, media, &[])
+            .expect_err("malformed variable playlist must be rejected");
+        assert!(
+            !media_error.to_string().contains("token=secret"),
+            "variable parser errors must not expose signed URLs: {media_error}"
+        );
+
+        let definition = "#EXT-X-DEFINE:NAME=\\"token\\",VALUE=\\"https://cdn.example/segment?token=secret";
+        let synthetic_media = format!(
+            "#EXTM3U\\n#EXT-X-VERSION:8\\n#EXT-X-TARGETDURATION:1\\n{definition}\\n#EXTINF:1,\\nplaceholder.ts\\n#EXT-X-ENDLIST\\n"
+        );
+        let raw_master_error = MediaPlaylist::parse(
+            &synthetic_media,
+            &BROADCAST_HLS_PARSE_LIMITS,
+        )
+        .expect_err("malformed DEFINE must fail the typed parser");
+        assert!(
+            raw_master_error.to_string().contains("token=secret"),
+            "fixture must include the signed DEFINE value in the upstream diagnostic"
+        );
+        let master = format!(
+            "#EXTM3U\\n{definition}\\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\\nstream.m3u8\\n"
+        );
+        let master_error = expand_master_playlist_with_variables(
+            "https://cdn.example.test/master.m3u8",
+            master.as_bytes(),
+        )
+        .expect_err("malformed master variable declarations must be rejected");
+        assert!(
+            !master_error.to_string().contains("token=secret"),
+            "master variable parser errors must not expose signed values: {master_error}"
+        );
+    }
+
+    #[test]
     fn expands_master_variables_in_variant_and_rendition_uris() {
         let body = br#"#EXTM3U
 #EXT-X-DEFINE:NAME="base",VALUE="streams"

@@ -1512,25 +1512,25 @@ impl DownloadManager {
         .await
         .map_err(|error| format!("Recording destination worker failed: {error:?}"))??;
 
-        let crate::capture_intake::CapturedMedia {
-            path,
-            format,
-            size,
-        } = capture;
+        let crate::capture_intake::CapturedMedia { path, format, size } = capture;
         let requested_name = format!("Grab recording.{}", format.extension());
         let name = dedupe_filename(&requested_name, |candidate| {
             let destination = std::path::Path::new(&dir).join(candidate);
             self.dest_reserved(&destination)
-                || existing.iter().any(|existing_name| existing_name == candidate)
-                || self.items().any(|item| {
-                    item.dest_dir() == dir && item.filename() == candidate
-                })
+                || existing
+                    .iter()
+                    .any(|existing_name| existing_name == candidate)
+                || self
+                    .items()
+                    .any(|item| item.dest_dir() == dir && item.filename() == candidate)
         });
         let destination = std::path::Path::new(&dir).join(&name);
-        gio::spawn_blocking(move || crate::file_names::rename_noreplace(path.as_ref(), &destination))
-            .await
-            .map_err(|error| format!("Recording publication worker failed: {error:?}"))?
-            .map_err(|error| format!("Could not publish browser recording: {error}"))?;
+        gio::spawn_blocking(move || {
+            crate::file_names::rename_noreplace(path.as_ref(), &destination)
+        })
+        .await
+        .map_err(|error| format!("Recording publication worker failed: {error:?}"))?
+        .map_err(|error| format!("Could not publish browser recording: {error}"))?;
 
         let id = self.alloc_id_for_in(&existing);
         let row_url = format!("https://capture.grab.invalid/recording/{id}");

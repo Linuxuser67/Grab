@@ -116,6 +116,9 @@ pub(crate) struct SourceHeaders {
 pub(crate) enum EmulatedSendError {
     #[error("The emulated retry timed out")]
     TimedOut,
+    /// The attempt already spent its budget for browser-emulated retries.
+    #[error("The browser-emulated retry budget is spent")]
+    BudgetExhausted,
     /// The retry could not be sent. `message` is the user-facing text; the
     /// transport cause stays reachable through `source()`.
     #[error("{message}")]
@@ -351,10 +354,7 @@ impl EmulatedClient {
                 source: None,
             })?;
         if budget.failures >= MAX_CONSECUTIVE_EMULATED_FAILURES {
-            return Err(EmulatedSendError::Failed {
-                message: "The browser-emulated retry budget is spent".to_string(),
-                source: None,
-            });
+            return Err(EmulatedSendError::BudgetExhausted);
         }
         Ok(EmulatedSendReservation {
             budget: Arc::clone(&self.retry_budget),
@@ -850,8 +850,12 @@ mod tests {
             .await
             .expect_err("the fourth consecutive rejection must not start another handshake");
         assert!(
-            error.to_string().contains("budget"),
-            "expected the bounded retry budget to refuse another handshake: {error}"
+            matches!(&error, EmulatedSendError::BudgetExhausted),
+            "the spent retry budget must retain its policy-specific error variant"
+        );
+        assert_eq!(
+            error.to_string(),
+            "The browser-emulated retry budget is spent"
         );
         assert!(
             !resolution_hits

@@ -283,6 +283,11 @@ async fn send_dash_auxiliary_request(
                 crate::download_emulation::EmulatedSendError::TimedOut => {
                     DashAuxiliaryFetchError::TimedOut
                 }
+                crate::download_emulation::EmulatedSendError::BudgetExhausted => {
+                    DashAuxiliaryFetchError::Policy(
+                        "The browser-emulated retry budget is spent".to_string(),
+                    )
+                }
                 crate::download_emulation::EmulatedSendError::Failed { message, .. } => {
                     DashAuxiliaryFetchError::Transport(message)
                 }

@@ -6358,6 +6358,9 @@ async fn send_emulated_resource_request(
         crate::download_emulation::EmulatedSendError::TimedOut => {
             ManifestRunError::Retryable(timeout_message.to_string())
         }
+        crate::download_emulation::EmulatedSendError::BudgetExhausted => {
+            ManifestRunError::Failed("The browser-emulated retry budget is spent".to_string())
+        }
         crate::download_emulation::EmulatedSendError::Failed { message, .. } => {
             ManifestRunError::Failed(message)
         }

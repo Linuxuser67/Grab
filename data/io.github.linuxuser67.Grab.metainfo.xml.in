@@ -58,6 +58,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.3~beta.1" type="development" date="2026-12-27">
+      <description>
+        <ul>
+          <li>Security hardening from the full-repository review: signed URLs and short credentials are redacted from parser and transport errors, staged files, journals and checkpoints are created owner-only and never follow symlinks, recovery staging traversal and forwarded proxy headers are bounded, and manifest-wide SIDX, LL-HLS map/rendition-report and ENDLIST scans are budgeted and hoisted out of hot loops.</li>
+          <li>Capture robustness: DASH refresh failures preserve committed media, multi-Period subtitle timelines and namespace-prefixed DRM tags are validated, master START offsets are checked before parsing, and optional subtitles get a final drain after the media ends.</li>
+          <li>Network and emulation: emulated browser retries are bounded per attempt, source-header redirects require a header-free fallback, empty response chunks honor deadlines, and preview lookup shares its deadline with probing.</li>
+          <li>Publish and extension: Grab-owned publish temporaries are distinguished from user files, symlinked copy sources are refused, and unpaired Add handoffs are rate-limited.</li>
+          <li>CI: cargo builds are cached with rust-cache and tarball attestation is isolated from build jobs.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.2" date="2026-12-26">
       <description>
         <ul>

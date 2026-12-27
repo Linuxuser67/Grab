@@ -1489,7 +1489,12 @@ impl HlsLiveUpdate {
         {
             return None;
         }
-        let prefix_names: HashSet<String> = all_names.iter().take(unit_count).flatten().cloned().collect();
+        let prefix_names: HashSet<String> = all_names
+            .iter()
+            .take(unit_count)
+            .flatten()
+            .cloned()
+            .collect();
         let original_new_names: HashSet<String> = self.new_resource_names.iter().cloned().collect();
         let new_segments: Vec<MediaSegment> = self.new_segments.drain(..unit_count).collect();
         let new_segment_epochs: Vec<u64> = self.new_segment_epochs.drain(..unit_count).collect();
@@ -1526,11 +1531,19 @@ impl HlsLiveUpdate {
             .unit_resource_names()
             .into_iter()
             .flatten()
-            .chain(self.resources.iter().map(|resource| resource.filename.clone()))
+            .chain(
+                self.resources
+                    .iter()
+                    .map(|resource| resource.filename.clone()),
+            )
             .collect();
-        self.referenced_resources.retain(|name| rest_names.contains(name));
+        self.referenced_resources
+            .retain(|name| rest_names.contains(name));
         let mut prefix_referenced: Vec<String> = Vec::new();
-        for name in prefix_names.iter().chain(prefix_resources.iter().map(|r| &r.filename)) {
+        for name in prefix_names
+            .iter()
+            .chain(prefix_resources.iter().map(|r| &r.filename))
+        {
             if !prefix_referenced.contains(name) {
                 prefix_referenced.push(name.clone());
             }
@@ -1538,12 +1551,12 @@ impl HlsLiveUpdate {
         let rest_has_units = !self.new_segments.is_empty();
         let kind = match &self.kind {
             HlsLiveUpdateKind::Standard => HlsLiveUpdateKind::Standard,
-            HlsLiveUpdateKind::LowLatency { standard_segments, .. } => {
-                HlsLiveUpdateKind::LowLatency {
-                    new_unit_ids: prefix_unit_ids.unwrap_or_default(),
-                    standard_segments: *standard_segments,
-                }
-            }
+            HlsLiveUpdateKind::LowLatency {
+                standard_segments, ..
+            } => HlsLiveUpdateKind::LowLatency {
+                new_unit_ids: prefix_unit_ids.unwrap_or_default(),
+                standard_segments: *standard_segments,
+            },
         };
         let prefix = HlsLiveUpdate {
             resources: prefix_resources,
@@ -1559,7 +1572,10 @@ impl HlsLiveUpdate {
             media_sequence: self.media_sequence,
             target_duration: self.target_duration,
             init_map_encrypted: self.init_map_encrypted,
-            rebased_after_journal_gap: std::mem::replace(&mut self.rebased_after_journal_gap, false),
+            rebased_after_journal_gap: std::mem::replace(
+                &mut self.rebased_after_journal_gap,
+                false,
+            ),
             resume_epoch_mapping: self.resume_epoch_mapping.take(),
             kind,
         };

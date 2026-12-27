@@ -905,9 +905,7 @@ async fn apply_live_hls_snapshot_step(
                     {
                         if track.accumulator.segment_count() > 0 {
                             return Ok(LiveHlsApplyOutcome::Snapshot(
-                                LiveHlsSnapshotOutcome::Stopped(
-                                    crate::video::StopIntent::Finish,
-                                ),
+                                LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
                             ));
                         }
                         let layout = match destination.format {

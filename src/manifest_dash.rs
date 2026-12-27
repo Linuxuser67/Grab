@@ -8137,6 +8137,126 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn dash_auxiliary_timeout_keeps_a_typed_cause() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind timeout fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let _listener = listener;
+        let url = Url::parse(&format!("http://{address}/aux.xml?token=synthetic-secret"))
+            .expect("auxiliary URL");
+        let client = loopback_patch_client();
+        let request = client.get(url.clone()).build().expect("build request");
+        let error = send_dash_auxiliary_request(
+            DashAuxiliaryRequestContext {
+                client: &client,
+                origin_context: None,
+                emulated: None,
+                deadline: tokio::time::Instant::now() - Duration::from_secs(1),
+            },
+            &url,
+            request,
+            1024,
+        )
+        .await
+        .expect_err("an expired deadline times out the auxiliary fetch");
+
+        let diagnostic = format!("{error:?}");
+        assert!(
+            diagnostic.to_ascii_lowercase().contains("time"),
+            "timeout cause must stay typed: {diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains("synthetic-secret"),
+            "timeout diagnostics must not disclose signed URL queries: {diagnostic}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dash_auxiliary_transport_cause_is_redacted_and_retained() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("reserve local connection-refused port");
+        let address = listener.local_addr().expect("fixture address");
+        drop(listener);
+        let url = Url::parse(&format!("http://{address}/aux.xml?token=synthetic-secret"))
+            .expect("auxiliary URL");
+        let client = loopback_patch_client();
+        let request = client.get(url.clone()).build().expect("build request");
+        let error = send_dash_auxiliary_request(
+            DashAuxiliaryRequestContext {
+                client: &client,
+                origin_context: None,
+                emulated: None,
+                deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+            },
+            &url,
+            request,
+            1024,
+        )
+        .await
+        .expect_err("the reserved local port has no listener");
+
+        let diagnostic = format!("{error:?}");
+        assert!(
+            diagnostic.to_ascii_lowercase().contains("transport"),
+            "transport cause must survive: {diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains("synthetic-secret"),
+            "transport diagnostics must not disclose signed URL queries: {diagnostic}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dash_auxiliary_body_stream_cause_is_redacted_and_retained() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind truncated-body fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept body request");
+            read_loopback_request(&mut socket).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\npartial",
+                )
+                .await
+                .expect("write truncated response");
+        });
+        let url = Url::parse(&format!("http://{address}/aux.xml?token=synthetic-secret"))
+            .expect("auxiliary URL");
+        let client = loopback_patch_client();
+        let request = client.get(url.clone()).build().expect("build request");
+        let error = send_dash_auxiliary_request(
+            DashAuxiliaryRequestContext {
+                client: &client,
+                origin_context: None,
+                emulated: None,
+                deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+            },
+            &url,
+            request,
+            1024,
+        )
+        .await
+        .expect_err("a truncated body fails the auxiliary fetch");
+        server.await.expect("truncated-body fixture task");
+
+        let diagnostic = format!("{error:?}");
+        assert!(
+            diagnostic.to_ascii_lowercase().contains("body"),
+            "body stream cause must survive: {diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains("synthetic-secret"),
+            "body stream diagnostics must not disclose signed URL queries: {diagnostic}"
+        );
+    }
+
     #[test]
     fn unpatched_patch_location_mpd_still_falls_back() {
         let body = patched_source_mpd("cdn.example.test");

@@ -2026,7 +2026,7 @@ async fn append_single_live_hls_destination_part_with_writers(
         }
     }
 
-    writers.insert(destination.part_index, writer);
+    writers.open.insert(destination.part_index, writer);
     Ok(None)
 }
 

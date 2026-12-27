@@ -21,6 +21,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: 1.100.1
+          components: rustfmt
       - name: Resolve dependencies and format test-first changes
         env:
           CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow

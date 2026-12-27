@@ -104,7 +104,7 @@ tempfile = "3.27.0"
 pretty_assertions = "1"
 proptest = "1"
 # `start_paused` keeps the bounded-drain test off the wall clock.
-tokio = { version = "~1.54.1", default-features = false, features = ["test-util"] }
+tokio = { version = "~1.55.0", default-features = false, features = ["test-util"] }
 
 [profile.release]
 opt-level = 3

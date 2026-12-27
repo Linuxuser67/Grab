@@ -3779,7 +3779,11 @@ mod destination_part_tests {
         let mut track = live_track_from_plan(&first, accumulator);
         track.directory = video_dir.path().to_path_buf();
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let downloaded = Arc::new(AtomicU64::new(0));
         let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
@@ -4434,10 +4438,21 @@ mod destination_part_tests {
             }
         });
 
-        let playlist_url = format!("http://127.0.0.1:{}/live.m3u8", address.port());
+        let request_url = Url::parse(&format!(
+            "http://cdn.example.test:{}/live.m3u8",
+            address.port()
+        ))
+        .expect("build fixture playlist URL");
+        let mut fixture_plan_url = request_url.clone();
+        fixture_plan_url
+            .set_scheme("https")
+            .expect("convert fixture URL to planning scheme");
         let playlist_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:4,\n7.ts\n#EXTINF:4,\n8.ts\n";
-        let plan = crate::manifest::plan_hls_media_playlist(&playlist_url, playlist_body)
-            .expect("plan two-segment live HLS batch");
+        let plan = crate::manifest::plan_hls_media_playlist(
+            fixture_plan_url.as_str(),
+            playlist_body,
+        )
+        .expect("plan two-segment live HLS batch");
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
         track.directory = video_dir.clone();
         track.destination_part = Some(LiveHlsDestination {

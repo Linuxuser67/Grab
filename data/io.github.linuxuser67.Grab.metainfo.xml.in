@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.3~beta.3" type="development" date="2026-12-27">
+      <description>
+        <ul>
+          <li>Live HLS: visible recordings now commit in connection-sized batches with a persistent destination writer. Resume reconciliation preserves epochs and repairs missing overlap resources, while per-batch verification, final completion checks and notifications remain consistent.</li>
+          <li>Safety and reliability: digest journals and staged output use private permissions, same-device publication rejects a swapped source, browser-emulation retry failures retain typed causes, and signed credentials and unsafe remux metadata are handled more safely.</li>
+          <li>DASH capture now distinguishes media committed to the destination from track metadata, preventing refresh decisions from confusing an observed track with saved media.</li>
+          <li>Network and parser updates: browser-emulated retries use Chrome 159, DASH and TTML XML readers cap namespace bindings, and compatible networking, XML, archive and runtime dependencies are refreshed.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.3~beta.2" type="development" date="2026-12-27">
       <description>
         <ul>

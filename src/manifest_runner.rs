@@ -917,6 +917,7 @@ struct LiveHlsTrack {
     target_duration: u64,
     low_latency: Option<crate::manifest::HlsLowLatencyPlan>,
     destination_part: Option<LiveHlsDestination>,
+    destination_writers: hls_live::LiveHlsDestinationPartWriters,
 }
 
 impl LiveHlsTrack {

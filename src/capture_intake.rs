@@ -136,6 +136,9 @@ mod tests {
         let digest = "ab".repeat(32);
         assert!(capture_auth_message(1, "short", "video/webm", &digest).is_none());
         assert!(capture_auth_message(1, &"ab".repeat(16), "video/webm", "xyz").is_none());
-        assert!(capture_auth_message(1, &"ab".repeat(16), "application/octet-stream", &digest).is_none());
+        assert!(
+            capture_auth_message(1, &"ab".repeat(16), "application/octet-stream", &digest)
+                .is_none()
+        );
     }
 }

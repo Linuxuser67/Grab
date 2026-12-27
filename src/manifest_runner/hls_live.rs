@@ -6619,3 +6619,87 @@ mod live_subtitle_tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod live_hls_shared_commit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shared_commit_flow_persists_successive_live_hls_snapshots() {
+        let directory = tempfile::tempdir().expect("create live HLS commit staging");
+        let first_plan = crate::manifest::plan_hls_media_playlist(
+            "https://origin.example.test/live.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n",
+        )
+        .expect("plan first live HLS snapshot");
+        let next_plan = crate::manifest::plan_hls_media_playlist(
+            "https://origin.example.test/live.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n",
+        )
+        .expect("plan next live HLS snapshot");
+        let mut track = load_live_hls_track(&first_plan, directory.path())
+            .await
+            .expect("load initial live HLS track");
+
+        let first_update = track
+            .accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare first live HLS snapshot");
+        assert_eq!(
+            commit_live_hls_update(
+                &mut track,
+                first_update,
+                188,
+                0,
+                &first_plan.playlist_url,
+            )
+            .await
+            .expect("commit first live HLS snapshot"),
+            LiveHlsCommitOutcome::Committed
+        );
+
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("prepare next live HLS snapshot");
+        assert_eq!(
+            commit_live_hls_update(
+                &mut track,
+                next_update,
+                188,
+                0,
+                &next_plan.playlist_url,
+            )
+            .await
+            .expect("commit next live HLS snapshot"),
+            LiveHlsCommitOutcome::Committed
+        );
+        assert_eq!(track.accumulator.segment_count(), 2);
+        assert!(
+            tokio::fs::metadata(directory.path().join("local.m3u8"))
+                .await
+                .is_ok(),
+            "each shared commit must persist the updated local playlist"
+        );
+    }
+}
+
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveHlsCommitOutcome {
+    Committed,
+    ContinuityLost,
+}
+
+#[cfg(test)]
+async fn commit_live_hls_update(
+    _track: &mut LiveHlsTrack,
+    _update: crate::manifest::HlsLiveUpdate,
+    _added_resource_bytes: u64,
+    _other_rendition_bytes: u64,
+    _playlist_url: &Url,
+) -> Result<LiveHlsCommitOutcome, ManifestRunError> {
+    Ok(LiveHlsCommitOutcome::ContinuityLost)
+}

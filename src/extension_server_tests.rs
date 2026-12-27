@@ -3721,7 +3721,6 @@ async fn unpaired_add_is_rate_limited_before_confirmation_slot() {
     crate::extension_server::reset_add_rate_limiter();
 }
 
-
 /// POST a binary recording body without UTF-8 conversion.
 async fn request_binary_to(
     port: u16,
@@ -3745,13 +3744,9 @@ async fn request_binary_to(
 }
 
 fn capture_token(timestamp_ms: u64, nonce: &str, mime_type: &str, sha256: &str) -> String {
-    let message = crate::capture_intake::capture_auth_message(
-        timestamp_ms,
-        nonce,
-        mime_type,
-        sha256,
-    )
-    .expect("valid test capture metadata");
+    let message =
+        crate::capture_intake::capture_auth_message(timestamp_ms, nonce, mime_type, sha256)
+            .expect("valid test capture metadata");
     let mac = Pairing::from_secret(TEST_SECRET)
         .mac(crate::capture_intake::CAPTURE_CONTEXT, message.as_bytes())
         .expect("HMAC accepts any key length");
@@ -3791,7 +3786,10 @@ async fn paired_capture_upload_is_staged_and_waits_for_queue_acceptance() {
 
     let mut handoff = srv.rx.recv().await.expect("capture handoff");
     assert!(handoff.authenticated);
-    assert!(handoff.url.is_empty(), "recordings use the file-intake path");
+    assert!(
+        handoff.url.is_empty(),
+        "recordings use the file-intake path"
+    );
     let capture = handoff.capture.take().expect("staged recording");
     assert_eq!(capture.format, crate::capture_intake::CaptureFormat::Webm);
     assert_eq!(capture.size, body.len() as u64);

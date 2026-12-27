@@ -343,7 +343,7 @@ impl EmulatedClient {
     }
 
     fn reserve_emulated_send(&self) -> Result<EmulatedSendReservation, EmulatedSendError> {
-        let mut budget = self
+        let budget = self
             .retry_budget
             .lock()
             .map_err(|_| EmulatedSendError::Failed {

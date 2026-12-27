@@ -2945,7 +2945,9 @@ async fn handle_capture(
     if st.tx.capacity() == 0 {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    if let Err(status) = reserve_handoff_nonce(Some(timestamp_ms), Some(nonce)) {
+    // The signed message uses lowercase hex, so replay reservation must use the same canonical nonce.
+    let nonce_key = nonce.to_ascii_lowercase();
+    if let Err(status) = reserve_handoff_nonce(Some(timestamp_ms), Some(&nonce_key)) {
         return status.into_response();
     }
 

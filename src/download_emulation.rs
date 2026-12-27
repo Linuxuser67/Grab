@@ -126,13 +126,11 @@ pub(crate) enum EmulatedSendError {
     },
 }
 
-/// Shared retry state across all cloned clients in one manifest attempt.
-/// Reservations are made before connecting so concurrent callers cannot
-/// exceed the same handshake-failure allowance.
+/// Completed failed/rejected sends shared across all cloned clients in one
+/// manifest attempt. Concurrent requests are not failures until they finish.
 #[derive(Default)]
 struct EmulatedRetryBudget {
     failures: u32,
-    in_flight: u32,
 }
 
 struct EmulatedSendReservation {
@@ -149,7 +147,6 @@ impl EmulatedSendReservation {
         // A poisoned budget makes future reservations fail closed; Drop must
         // not panic while cleaning up a cancelled request.
         if let Ok(mut budget) = self.budget.lock() {
-            budget.in_flight = budget.in_flight.saturating_sub(1);
             if failed {
                 budget.failures = budget.failures.saturating_add(1);
             } else {
@@ -190,8 +187,8 @@ pub(crate) struct EmulatedClient {
     /// Shared through `Arc` so every clone of the attempt's client competes
     /// for the same one-shot budget.
     retry_spent: Arc<AtomicBool>,
-    /// Consecutive failed/rejected emulated sends and in-flight reservations.
-    /// Shared across every clone used by manifest resources.
+    /// Consecutive completed failed/rejected sends, shared across every clone
+    /// used by manifest resources. Concurrent in-flight sends are not counted.
     retry_budget: Arc<Mutex<EmulatedRetryBudget>>,
 }
 
@@ -346,20 +343,19 @@ impl EmulatedClient {
     }
 
     fn reserve_emulated_send(&self) -> Result<EmulatedSendReservation, EmulatedSendError> {
-        let mut budget = self
+        let budget = self
             .retry_budget
             .lock()
             .map_err(|_| EmulatedSendError::Failed {
                 message: "The browser-emulated retry budget is unavailable".to_string(),
                 source: None,
             })?;
-        if budget.failures.saturating_add(budget.in_flight) >= MAX_CONSECUTIVE_EMULATED_FAILURES {
+        if budget.failures >= MAX_CONSECUTIVE_EMULATED_FAILURES {
             return Err(EmulatedSendError::Failed {
                 message: "The browser-emulated retry budget is spent".to_string(),
                 source: None,
             });
         }
-        budget.in_flight += 1;
         Ok(EmulatedSendReservation {
             budget: Arc::clone(&self.retry_budget),
             finished: false,
@@ -889,11 +885,11 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let mut sockets = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut socket, _) =
                     tokio::time::timeout(Duration::from_secs(5), listener.accept())
                         .await
-                        .expect("three in-budget requests must connect")
+                        .expect("four healthy concurrent requests must connect")
                         .expect("accept emulated proxy request");
                 let mut request = Vec::new();
                 loop {
@@ -923,7 +919,7 @@ mod tests {
             let extra_request = tokio::time::timeout(Duration::from_secs(1), listener.accept())
                 .await
                 .is_ok_and(|accepted| accepted.is_ok());
-            if extra_request { 4 } else { 3 }
+            if extra_request { 5 } else { 4 }
         });
 
         let client = EmulatedClient::new_with_test_resolver(Some(&proxy), resolver)
@@ -941,8 +937,8 @@ mod tests {
 
         assert_eq!(
             results.iter().filter(|result| result.is_ok()).count(),
-            3,
-            "at most three concurrent rejected handshakes may be in flight"
+            4,
+            "all four healthy requests must be allowed before failures are observed"
         );
         assert_eq!(
             results
@@ -954,13 +950,25 @@ mod tests {
                         .is_some_and(|error| error.to_string().contains("budget"))
                 })
                 .count(),
-            1,
-            "the excess concurrent request must be refused by the shared budget"
+            0,
+            "no healthy request may be rejected because other requests are in flight"
+        );
+        let next_request = client
+            .send(
+                client.request(&target, false),
+                &target,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("the observed failures must spend the shared retry budget");
+        assert!(
+            next_request.to_string().contains("budget"),
+            "the next request must be refused after failures are recorded: {next_request}"
         );
         assert_eq!(
             server.await.expect("concurrent emulation proxy task"),
-            3,
-            "only the three reserved requests may reach the proxy"
+            4,
+            "the failure budget must not count healthy in-flight requests as failures"
         );
     }
 

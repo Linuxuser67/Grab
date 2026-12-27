@@ -718,7 +718,10 @@ pub(crate) fn plan_hls_media_playlist(
         hls_discontinuity_tag_counts(body)?;
     let playlist = LlMediaPlaylist::parse(parse_text.as_ref(), &BROADCAST_HLS_PARSE_LIMITS)
         .map_err(|error| {
-            ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
+            ManifestError::Parse(format!(
+                "could not parse LL-HLS playlist: {}",
+                super::hls_parser_diagnostic(&error)
+            ))
         })?;
     build_plan(
         manifest_url,

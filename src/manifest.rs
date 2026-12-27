@@ -1577,7 +1577,7 @@ impl HlsLiveUpdate {
                 &mut self.rebased_after_journal_gap,
                 false,
             ),
-            resume_epoch_mapping: self.resume_epoch_mapping.take(),
+            resume_epoch_mapping: self.resume_epoch_mapping,
             kind,
         };
         Some(prefix)

@@ -458,7 +458,8 @@ segment.ts
             "variable parser errors must not expose signed URLs: {media_error}"
         );
 
-        let definition = r#"#EXT-X-DEFINE:NAME="token",VALUE="https://cdn.example/segment?token=secret"#;
+        let definition =
+            r#"#EXT-X-DEFINE:NAME="token",VALUE="https://cdn.example/segment?token=secret"#;
         let synthetic_media = format!(
             r#"#EXTM3U
 #EXT-X-VERSION:8
@@ -469,11 +470,8 @@ placeholder.ts
 #EXT-X-ENDLIST
 "#
         );
-        let raw_master_error = MediaPlaylist::parse(
-            &synthetic_media,
-            &BROADCAST_HLS_PARSE_LIMITS,
-        )
-        .expect_err("malformed DEFINE must fail the typed parser");
+        let raw_master_error = MediaPlaylist::parse(&synthetic_media, &BROADCAST_HLS_PARSE_LIMITS)
+            .expect_err("malformed DEFINE must fail the typed parser");
         assert!(
             raw_master_error.to_string().contains("token=secret"),
             "fixture must include the signed DEFINE value in the upstream diagnostic"

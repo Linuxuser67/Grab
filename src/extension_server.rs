@@ -2940,8 +2940,8 @@ async fn handle_capture(State(st): State<AppState>, headers: HeaderMap, body: Bo
     }
     // The signed message uses lowercase hex, so replay reservation must use the same canonical nonce.
     let nonce_key = nonce.to_ascii_lowercase();
-    if let Err(status) = reserve_handoff_nonce(Some(timestamp_ms), Some(&nonce_key)) {
-        return status.into_response();
+    if let Err(error) = reserve_handoff_nonce(Some(timestamp_ms), Some(&nonce_key)) {
+        return error.status_code().into_response();
     }
 
     let bytes = match tokio::time::timeout(

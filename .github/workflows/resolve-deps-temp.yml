@@ -1,0 +1,40 @@
+name: Temporary dependency resolution
+
+# One-off maintainer workflow: refresh Cargo.lock and the Flatpak source manifest
+# on this PR branch, then remove this workflow before the PR is ready to merge.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+
+jobs:
+  resolve:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor == 'Linuxuser67'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.100.1
+      - name: Resolve the updated dependency graph
+        run: cargo update
+      - name: Regenerate offline Flatpak sources
+        run: python3 build-aux/gen-cargo-sources.py
+      - name: Commit resolved lockfile and source manifest
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock build-aux/cargo-sources.json
+          if git diff --cached --quiet; then
+            echo "Cargo.lock and cargo-sources.json already match the manifest"
+          else
+            git commit -m "chore(deps): resolve updated dependency graph"
+            git push origin "HEAD:${BRANCH}"
+          fi

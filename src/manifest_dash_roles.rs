@@ -672,4 +672,31 @@ mod tests {
         );
         assert_eq!(representation_metadata(nested.as_bytes(), 1), None);
     }
+
+    fn mpd_with_namespace_prefixes(extra_prefixes: usize) -> String {
+        let declarations = (0..extra_prefixes)
+            .map(|index| format!("xmlns:p{index}=\"urn:p{index}\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            r#"<MPD xmlns="{}" {declarations}><Period><AdaptationSet><Representation id="main"/></AdaptationSet></Period></MPD>"#,
+            super::DASH_MPD_NAMESPACE
+        )
+    }
+
+    #[test]
+    fn metadata_scan_rejects_excessive_namespace_bindings() {
+        let at_limit = mpd_with_namespace_prefixes(63);
+        assert!(
+            representation_metadata(at_limit.as_bytes(), 1).is_some(),
+            "the configured namespace limit includes the default DASH namespace"
+        );
+
+        let over_limit = mpd_with_namespace_prefixes(64);
+        assert!(
+            representation_metadata(over_limit.as_bytes(), 1).is_none(),
+            "the metadata pass must reject more than 64 in-scope namespace bindings"
+        );
+    }
+
 }

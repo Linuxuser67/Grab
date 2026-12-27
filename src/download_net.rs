@@ -708,6 +708,10 @@ mod browser_referer_tests {
                 .then_some(value.trim())
         });
         assert_eq!(user_agent, Some(DEFAULT_USER_AGENT));
+        assert!(
+            DEFAULT_USER_AGENT.contains("Chrome/159.0.0.0"),
+            "the native browser user agent must match the primp Chrome 159 profile"
+        );
     }
 
     #[tokio::test]

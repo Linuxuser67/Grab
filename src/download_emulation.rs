@@ -2035,3 +2035,15 @@ mod transport_error_redaction_tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod browser_profile_tests {
+    #[test]
+    fn browser_emulation_uses_chrome_159_profile() {
+        assert!(matches!(
+            super::IMPERSONATE,
+            primp::Impersonate::ChromeV159
+        ));
+    }
+}

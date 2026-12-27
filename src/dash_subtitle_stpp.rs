@@ -1366,4 +1366,28 @@ mod tests {
         assert_eq!(format_timestamp(3_723_004), "01:02:03.004");
         assert_eq!(format_timestamp(100 * 3_600_000), "100:00:00.000");
     }
+
+    fn ttml_with_namespace_prefixes(extra_prefixes: usize) -> String {
+        let declarations = (0..extra_prefixes)
+            .map(|index| format!("xmlns:p{index}=\"urn:p{index}\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(r#"<tt xmlns="{TTML_NAMESPACE}" {declarations}/>"#)
+    }
+
+    #[test]
+    fn ttml_parser_rejects_excessive_namespace_bindings() {
+        let at_limit = ttml_with_namespace_prefixes(63);
+        assert!(
+            parse_ttml_document(at_limit.as_bytes(), 0, 1_000).is_ok(),
+            "the configured namespace limit includes the default TTML namespace"
+        );
+
+        let over_limit = ttml_with_namespace_prefixes(64);
+        assert!(
+            parse_ttml_document(over_limit.as_bytes(), 0, 1_000).is_err(),
+            "the TTML parser must reject more than 64 in-scope namespace bindings"
+        );
+    }
+
 }

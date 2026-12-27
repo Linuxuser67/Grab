@@ -1509,7 +1509,8 @@ impl HlsLiveUpdate {
             HlsLiveUpdateKind::Standard => None,
         };
         let mut prefix_resources = Vec::new();
-        for resource in self.resources.drain(..) {
+        let resources = std::mem::take(&mut self.resources);
+        for resource in resources {
             if prefix_names.contains(resource.filename.as_str()) {
                 prefix_resources.push(resource);
             } else {

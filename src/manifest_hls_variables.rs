@@ -458,9 +458,16 @@ segment.ts
             "variable parser errors must not expose signed URLs: {media_error}"
         );
 
-        let definition = "#EXT-X-DEFINE:NAME=\\"token\\",VALUE=\\"https://cdn.example/segment?token=secret";
+        let definition = r#"#EXT-X-DEFINE:NAME="token",VALUE="https://cdn.example/segment?token=secret"#;
         let synthetic_media = format!(
-            "#EXTM3U\\n#EXT-X-VERSION:8\\n#EXT-X-TARGETDURATION:1\\n{definition}\\n#EXTINF:1,\\nplaceholder.ts\\n#EXT-X-ENDLIST\\n"
+            r#"#EXTM3U
+#EXT-X-VERSION:8
+#EXT-X-TARGETDURATION:1
+{definition}
+#EXTINF:1,
+placeholder.ts
+#EXT-X-ENDLIST
+"#
         );
         let raw_master_error = MediaPlaylist::parse(
             &synthetic_media,
@@ -472,7 +479,11 @@ segment.ts
             "fixture must include the signed DEFINE value in the upstream diagnostic"
         );
         let master = format!(
-            "#EXTM3U\\n{definition}\\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\\nstream.m3u8\\n"
+            r#"#EXTM3U
+{definition}
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+stream.m3u8
+"#
         );
         let master_error = expand_master_playlist_with_variables(
             "https://cdn.example.test/master.m3u8",

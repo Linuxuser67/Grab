@@ -43,6 +43,8 @@ const MAX_SELECTOR_STEPS: usize = 16;
 const MAX_SELECTOR_PREDICATES: usize = 8;
 /// Maximum XML nesting retained while patching.
 const MAX_PATCH_XML_DEPTH: usize = 64;
+/// Maximum untrusted XML namespace bindings held in scope at once.
+const MAX_XML_NAMESPACE_BINDINGS: usize = 64;
 /// Maximum XML elements retained while patching.
 const MAX_PATCH_XML_ELEMENTS: usize = 200_000;
 /// Maximum XML attributes retained while patching.
@@ -623,6 +625,9 @@ struct TreeBudget {
 
 fn parse_document(body: &[u8], mode: NamespaceMode) -> Result<PatchElement, DashError> {
     let mut reader = NsReader::from_reader(body);
+    reader
+        .resolver_mut()
+        .set_max_namespace_bindings(MAX_XML_NAMESPACE_BINDINGS);
     let mut buffer = Vec::new();
     let mut stack: Vec<PatchElement> = Vec::new();
     let mut root: Option<PatchElement> = None;

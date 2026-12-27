@@ -14,7 +14,7 @@ use url::Url;
 
 /// Browser profile sent by the retry. Profiles are TLS/H2 presets; the media
 /// itself is unchanged. Fixed rather than random so a failure is reproducible.
-const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV158;
+const IMPERSONATE: primp::Impersonate = primp::Impersonate::ChromeV159;
 
 /// primp always has a total request deadline (30 s by default) and offers no
 /// way to unset it, but the retry streams media bodies that legitimately

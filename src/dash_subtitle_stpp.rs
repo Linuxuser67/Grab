@@ -33,6 +33,8 @@ const TTML1_PARAMETER_NAMESPACE: &str = "http://www.w3.org/2006/10/ttaf1#paramet
 
 const MAX_SAMPLE_ENTRY_TEXT_BYTES: usize = 16 * 1024;
 const MAX_XML_DEPTH: usize = 32;
+/// Maximum untrusted XML namespace bindings held in scope at once.
+const MAX_XML_NAMESPACE_BINDINGS: usize = 64;
 const MAX_XML_ELEMENTS: usize = 20_000;
 const LINE_BREAK_MARKER: char = '\u{e000}';
 
@@ -466,6 +468,9 @@ fn parse_ttml_document_with_namespace(
         .map_err(|_| DashSubtitleError::Unsupported("A DASH TTML sample is not valid UTF-8"))?;
 
     let mut reader = NsReader::from_reader(bytes);
+    reader
+        .resolver_mut()
+        .set_max_namespace_bindings(MAX_XML_NAMESPACE_BINDINGS);
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
     let mut stack = Vec::new();

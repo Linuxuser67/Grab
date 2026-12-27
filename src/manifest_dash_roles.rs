@@ -12,6 +12,8 @@ use quick_xml::reader::NsReader;
 const DASH_MPD_NAMESPACE: &str = "urn:mpeg:dash:schema:mpd:2011";
 /// Maximum XML nesting accepted by this small metadata pass.
 const MAX_ELEMENT_DEPTH: usize = 32;
+/// Maximum untrusted XML namespace bindings held in scope at once.
+const MAX_XML_NAMESPACE_BINDINGS: usize = 64;
 /// Bound period metadata retained from an untrusted MPD.
 pub(super) const MAX_PERIODS: usize = 32;
 /// Role scheme used to identify the main audio or subtitle representation.
@@ -77,6 +79,9 @@ pub(super) fn representation_metadata(
     max_representations: usize,
 ) -> Option<RepresentationMetadata> {
     let mut reader = NsReader::from_reader(body);
+    reader
+        .resolver_mut()
+        .set_max_namespace_bindings(MAX_XML_NAMESPACE_BINDINGS);
     let mut buffer = Vec::new();
     let mut stack = Vec::new();
     let mut periods: Vec<PeriodRepresentationMetadata> = Vec::new();

@@ -11,9 +11,7 @@ use broadcast_hls::{Define, MediaPlaylist};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
-use super::{
-    BROADCAST_HLS_PARSE_LIMITS, MAX_MANIFEST_BYTES, ManifestError, hls_parser_diagnostic,
-};
+use super::{BROADCAST_HLS_PARSE_LIMITS, MAX_MANIFEST_BYTES, ManifestError, hls_parser_diagnostic};
 
 const MAX_VARIABLES: usize = 128;
 

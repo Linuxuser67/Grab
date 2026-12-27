@@ -835,10 +835,15 @@ async fn apply_live_hls_snapshot_step(
     };
     let resources = hls_resources_from(&missing_resources);
     let unit_names = update.unit_resource_names();
+    let unit_resource_names: HashSet<&str> =
+        unit_names.iter().flatten().map(String::as_str).collect();
     let incremental = track.destination_part.is_some()
         && !resources.is_empty()
         && !unit_names.is_empty()
-        && unit_names.iter().all(|names| !names.is_empty());
+        && unit_names.iter().all(|names| !names.is_empty())
+        && resources
+            .iter()
+            .all(|resource| unit_resource_names.contains(resource.filename.as_str()));
     if incremental {
         let clients = super::ManifestResourceClients {
             primary: client,

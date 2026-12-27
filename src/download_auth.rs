@@ -1260,10 +1260,7 @@ mod tests {
 
     #[test]
     fn replace_delimited_redacts_every_eligible_occurrence() {
-        assert_eq!(
-            replace_delimited("cat!cat", "cat"),
-            "(redacted)!(redacted)"
-        );
+        assert_eq!(replace_delimited("cat!cat", "cat"), "(redacted)!(redacted)");
         assert_eq!(replace_delimited("(cat)(cat)", "cat"), "((redacted))((redacted))");
     }
 

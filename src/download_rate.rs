@@ -92,10 +92,14 @@ pub(crate) struct PaceState {
 
 impl PaceState {
     pub(crate) fn new() -> Self {
+        Self::with_rate(live_rate_limit())
+    }
+
+    fn with_rate(rate: Option<u64>) -> Self {
         Self {
             paced: 0,
             start: Instant::now(),
-            rate: live_rate_limit(),
+            rate,
         }
     }
 
@@ -109,7 +113,17 @@ impl PaceState {
 
     /// Throttle one chunk against the current live limit.
     pub(crate) async fn pace(&mut self, n: usize) {
-        self.sync_rate(live_rate_limit());
+        self.pace_with_rate(n, live_rate_limit).await;
+    }
+
+    /// Pace against a supplied rate source so the timing logic can be tested
+    /// without mutating the process-wide settings atomic.
+    async fn pace_with_rate(
+        &mut self,
+        n: usize,
+        current_rate: impl Fn() -> Option<u64>,
+    ) {
+        self.sync_rate(current_rate());
         let Some(rate) = self.rate else {
             return;
         };
@@ -123,7 +137,7 @@ impl PaceState {
             // Duration::from_secs_f64 before it is capped to the pace slice.
             let slice = Duration::from_secs_f64(wait.min(PACE_SLICE.as_secs_f64()));
             tokio::time::sleep(slice).await;
-            let current = live_rate_limit();
+            let current = current_rate();
             if current != self.rate {
                 self.sync_rate(current);
                 return;
@@ -160,30 +174,30 @@ pub(crate) fn fmt_eta(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{LIVE_RATE_LIMIT, PaceState, live_rate_limit, parse_rate};
-    use std::sync::atomic::Ordering;
+    use super::{PaceState, parse_rate};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
-
-    struct RateGuard(Option<u64>);
-
-    impl Drop for RateGuard {
-        fn drop(&mut self) {
-            LIVE_RATE_LIMIT.store(self.0.unwrap_or(0), Ordering::Relaxed);
-        }
-    }
 
     #[tokio::test(start_paused = true)]
     async fn pace_wakes_when_speed_limit_is_removed() {
-        let _guard = RateGuard(live_rate_limit());
-        LIVE_RATE_LIMIT.store(5, Ordering::Relaxed);
-        let mut pace = PaceState::new();
+        let rate_limit = Arc::new(AtomicU64::new(5));
+        let rate_for_pacing = Arc::clone(&rate_limit);
+        let mut pace = PaceState::with_rate(Some(5));
 
-        let remove_limit = async {
+        let rate_for_removal = Arc::clone(&rate_limit);
+        let remove_limit = async move {
             tokio::time::sleep(Duration::from_millis(10)).await;
-            LIVE_RATE_LIMIT.store(0, Ordering::Relaxed);
+            rate_for_removal.store(0, Ordering::Relaxed);
         };
         let outcome = tokio::time::timeout(Duration::from_secs(1), async {
-            tokio::join!(remove_limit, pace.pace(16 * 1024));
+            tokio::join!(
+                remove_limit,
+                pace.pace_with_rate(16 * 1024, move || match rate_for_pacing.load(Ordering::Relaxed) {
+                    0 => None,
+                    rate => Some(rate),
+                })
+            );
         })
         .await;
         assert!(

@@ -1,6 +1,6 @@
 //! HLS live-capture staging, polling, and recovery.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gettextrs::ngettext;
 
@@ -857,6 +857,7 @@ async fn apply_live_hls_snapshot_step(
             origin_context: transfer.origin_context,
         };
         let mut remaining = resources;
+        let mut destination_writers = HashMap::new();
         for batch in unit_names.chunks(connections.max(1)) {
             if let Ok(intent) = abort.try_recv() {
                 if intent == crate::video::StopIntent::Finish {
@@ -869,13 +870,14 @@ async fn apply_live_hls_snapshot_step(
                     .await?;
                     let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
                     let append_outcome =
-                        append_live_hls_destination_part(track, &mut append_abort).await?;
+                        append_live_hls_destination_part_with_writers(track, &mut destination_writers, &mut append_abort).await?;
                     if let Some(append_intent) = append_outcome {
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::Stopped(append_intent),
                         ));
                     }
                 }
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers)).await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
@@ -923,13 +925,14 @@ async fn apply_live_hls_snapshot_step(
                     .await?;
                     let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
                     let append_outcome =
-                        append_live_hls_destination_part(track, &mut append_abort).await?;
+                        append_live_hls_destination_part_with_writers(track, &mut destination_writers, &mut append_abort).await?;
                     if let Some(append_intent) = append_outcome {
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::Stopped(append_intent),
                         ));
                     }
                 }
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers)).await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
@@ -1037,12 +1040,14 @@ async fn apply_live_hls_snapshot_step(
             write_live_playlist(&track.directory, &track.accumulator)
                 .await
                 .map_err(ManifestRunError::Failed)?;
-            if let Some(intent) = append_live_hls_destination_part(track, abort).await? {
+            if let Some(intent) = append_live_hls_destination_part_with_writers(track, &mut destination_writers, abort).await? {
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers)).await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
             }
         }
+        finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers)).await?;
         // Check the current window every poll; scan retained history only when due.
         let full_resource_verification_due = end_list
             || track.last_full_resource_verification.elapsed()

@@ -869,15 +869,20 @@ async fn apply_live_hls_snapshot_step(
                     )
                     .await?;
                     let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
-                    let append_outcome =
-                        append_live_hls_destination_part_with_writers(track, &mut destination_writers, &mut append_abort).await?;
+                    let append_outcome = append_live_hls_destination_part_with_writers(
+                        track,
+                        &mut destination_writers,
+                        &mut append_abort,
+                    )
+                    .await?;
                     if let Some(append_intent) = append_outcome {
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::Stopped(append_intent),
                         ));
                     }
                 }
-                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers)).await?;
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
+                    .await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
@@ -924,15 +929,20 @@ async fn apply_live_hls_snapshot_step(
                     )
                     .await?;
                     let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
-                    let append_outcome =
-                        append_live_hls_destination_part_with_writers(track, &mut destination_writers, &mut append_abort).await?;
+                    let append_outcome = append_live_hls_destination_part_with_writers(
+                        track,
+                        &mut destination_writers,
+                        &mut append_abort,
+                    )
+                    .await?;
                     if let Some(append_intent) = append_outcome {
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::Stopped(append_intent),
                         ));
                     }
                 }
-                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers)).await?;
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
+                    .await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
@@ -1041,7 +1051,8 @@ async fn apply_live_hls_snapshot_step(
                 .await
                 .map_err(ManifestRunError::Failed)?;
             if let Some(intent) = append_live_hls_destination_part_with_writers(track, &mut destination_writers, abort).await? {
-                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers)).await?;
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
+                    .await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
@@ -1659,8 +1670,7 @@ fn aes128_segment_transform(
     ))
 }
 
-type LiveHlsDestinationPartWriters =
-    HashMap<u32, crate::manifest_writer::OrderedTrackWriter>;
+type LiveHlsDestinationPartWriters = HashMap<u32, crate::manifest_writer::OrderedTrackWriter>;
 
 async fn open_or_extend_live_hls_destination_writer(
     writers: &mut LiveHlsDestinationPartWriters,
@@ -1754,7 +1764,8 @@ async fn append_standard_live_hls_destination_parts_with_writers(
             },
         )
         .await
-        .map_err(ManifestRunError::Failed)? else {
+        .map_err(ManifestRunError::Failed)?
+        else {
             continue;
         };
 
@@ -1813,8 +1824,7 @@ async fn append_live_hls_destination_part(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
     let mut writers = HashMap::new();
-    let outcome =
-        append_live_hls_destination_part_with_writers(track, &mut writers, abort).await?;
+    let outcome = append_live_hls_destination_part_with_writers(track, &mut writers, abort).await?;
     if outcome.is_none() {
         finish_live_hls_destination_part_writers(writers).await?;
     }

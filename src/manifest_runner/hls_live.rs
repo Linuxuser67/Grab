@@ -4365,6 +4365,128 @@ mod destination_part_tests {
         );
     }
 
+
+    #[tokio::test]
+    async fn incremental_live_hls_commits_valid_units_before_bad_unit_in_same_batch() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let staging = tempfile::tempdir().expect("create live HLS staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir)
+            .await
+            .expect("create live HLS video directory");
+        let destination_dir = tempfile::tempdir().expect("create live HLS destination");
+        let destination = destination_dir.path().join("recording.ts");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 108, false, false)
+            .expect("persist live HLS destination plan");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind live HLS resource server");
+        let address = listener.local_addr().expect("read resource server address");
+        let first_body = transport_stream(1);
+        let error_body = b"<!DOCTYPE html><html><body>502 Bad Gateway</body></html>".to_vec();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept HLS resource request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let read = socket.read(&mut chunk).await.expect("read HLS request");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let target = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("HTTP request target");
+                let body = if target.ends_with("/7.ts") {
+                    first_body.as_slice()
+                } else {
+                    assert!(target.ends_with("/8.ts"), "unexpected HLS resource request: {target}");
+                    error_body.as_slice()
+                };
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket
+                    .write_all(headers.as_bytes())
+                    .await
+                    .expect("write HLS response headers");
+                socket.write_all(body).await.expect("write HLS response body");
+            }
+        });
+
+        let playlist_url = format!("http://127.0.0.1:{}/live.m3u8", address.port());
+        let playlist_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:4,\n7.ts\n#EXTINF:4,\n8.ts\n";
+        let plan = crate::manifest::plan_hls_media_playlist(&playlist_url, playlist_body)
+            .expect("plan two-segment live HLS batch");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = video_dir.clone();
+        track.destination_part = Some(LiveHlsDestination {
+            staging: staging.path().to_path_buf(),
+            destination: destination.clone(),
+            item_id: 108,
+            track: TrackKind::Video,
+            part_index: 0,
+            format: TrackFileFormat::Ts,
+            filename: "video-track.ts",
+        });
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let transfer = LiveManifestTransfer {
+            client: &client,
+            resource_retry_client: None,
+            origin_context: None,
+            emulated: None,
+            concurrency: 2,
+            tx: &tx,
+            downloaded: &downloaded,
+        };
+
+        let outcome = apply_live_hls_snapshot(&transfer, &plan, &mut track, &mut abort, 0).await;
+        server.await.expect("resource server completes both requests");
+
+        assert_eq!(
+            outcome.expect("a later bad unit should preserve an earlier valid prefix"),
+            LiveHlsSnapshotOutcome::ContinuityLost
+        );
+        assert_eq!(
+            track.accumulator.segment_count(),
+            1,
+            "the valid first segment must be committed before the second segment is rejected"
+        );
+        let local = tokio::fs::read(video_dir.join("local.m3u8"))
+            .await
+            .expect("persist the valid local playlist prefix");
+        let local = String::from_utf8(local).expect("local playlist is UTF-8");
+        assert!(local.contains("7.ts"));
+        assert!(!local.contains("8.ts"));
+
+        let part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            108,
+            TrackKind::Video,
+        )
+        .expect("resolve visible destination part");
+        assert_eq!(
+            tokio::fs::read(part).await.expect("read valid destination prefix"),
+            first_body
+        );
+    }
+
     #[tokio::test]
     async fn destination_part_rejects_a_text_error_body_before_commit() {
         let staging = tempfile::tempdir().expect("create live HLS staging");

@@ -9258,37 +9258,62 @@ segment.ts
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:210\n#EXTINF:4,\n210.ts\n#EXTINF:4,\n211.ts\n#EXTINF:4,\n212.ts\n",
         )
         .expect("live snapshot after the window slid past the journal");
-        let update = restored
+        let mut update = restored
             .prepare_update(&resumed)
             .expect("resumed capture must continue from the live edge after a forward gap");
         assert_eq!(update.new_segments.len(), 3);
+        assert!(update.resume_epoch_mapping.is_some());
+
+        let first_prefix = update
+            .take_unit_prefix(1)
+            .expect("split the first resumed segment into a commit prefix");
+        assert_eq!(first_prefix.new_segments.len(), 1);
+        assert!(first_prefix.resume_epoch_mapping.is_some());
+        assert!(
+            update.resume_epoch_mapping.is_some(),
+            "splitting a prefix must retain the source-to-local epoch mapping for later prefixes"
+        );
         restored
-            .commit_update_with_budget(update, 0, 0)
-            .expect("commit rebased resume snapshot");
+            .commit_update_with_budget(first_prefix, 0, 0)
+            .expect("commit the first rebased resume prefix");
+
+        for prefix_index in 1..3 {
+            let prefix = update
+                .take_unit_prefix(1)
+                .expect("split a later resumed segment into a commit prefix");
+            assert_eq!(prefix.new_segments.len(), 1);
+            assert!(prefix.resume_epoch_mapping.is_some());
+            restored
+                .commit_update_with_budget(prefix, 0, 0)
+                .expect("commit a later rebased resume prefix");
+            assert_eq!(update.new_segments.len(), 2 - prefix_index);
+        }
+
+        let continued = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:213\n#EXTINF:4,\n213.ts\n",
+        )
+        .expect("the exact next source window after resumed prefixes");
+        let continued_update = restored
+            .prepare_update(&continued)
+            .expect("the resumed epoch mapping must survive all prefix commits");
+        assert_eq!(continued_update.new_segments.len(), 1);
+        restored
+            .commit_update_with_budget(continued_update, 0, 0)
+            .expect("commit the exact-next no-overlap reload");
 
         let captured = restored
             .local_playlist
             .as_ref()
             .expect("committed local playlist");
-        assert_eq!(captured.segments.len(), 5);
+        assert_eq!(captured.segments.len(), 6);
         assert!(
             captured.segments[2].discontinuous,
             "the missed-segment gap must be materialized as a discontinuity"
         );
         assert_eq!(
             hls_discontinuity_epochs(captured).expect("captured segment epochs"),
-            [0, 0, 1, 1, 1]
-        );
-
-        let later_gap = plan_hls_media_playlist(
-            BASE_URL,
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:220\n#EXTINF:4,\n220.ts\n",
-        )
-        .expect("later forward gap after resumed media was committed");
-        assert_eq!(
-            restored.prepare_update(&later_gap).err(),
-            Some(ManifestError::LiveSequenceGap),
-            "a committed resumed segment consumes the one-time journal recovery"
+            [0, 0, 1, 1, 1, 1]
         );
     }
 

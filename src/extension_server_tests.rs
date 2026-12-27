@@ -2364,6 +2364,9 @@ async fn wrong_or_unverifiable_token_falls_back_to_confirmation() {
             .send(HandoffOutcome::Queued)
             .unwrap();
         assert_eq!(status(&task.await.unwrap()), "200");
+        // Each invalid-token variant is an independent fallback case. Do not
+        // let earlier cases consume the process-wide Add burst for the next one.
+        crate::extension_server::reset_add_rate_limiter();
     }
 
     // Without a pairing secret, even a correctly signed body is still

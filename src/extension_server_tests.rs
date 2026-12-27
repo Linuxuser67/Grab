@@ -3715,4 +3715,5 @@ async fn unpaired_add_is_rate_limited_before_confirmation_slot() {
         srv.rx.try_recv().is_err(),
         "a rate-limited request must not enter the handoff queue"
     );
+    crate::extension_server::reset_add_rate_limiter();
 }

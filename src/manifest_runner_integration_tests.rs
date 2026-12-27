@@ -6211,6 +6211,199 @@ async fn live_hls_snapshot_appends_fetched_mpegts_fragments_to_visible_destinati
 }
 
 #[tokio::test]
+async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_completes() {
+    use tokio::io::AsyncWriteExt as _;
+
+    let root = TempRoot::new("live-incremental-destination");
+    let video_dir = root.path().join("video");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create live HLS video staging");
+    let destination_root = TempRoot::new("live-incremental-output");
+    let destination = destination_root.path().join("recording.mp4");
+    crate::manifest_destination::ensure_plan(root.path(), &destination, 732, false, false)
+        .expect("persist live HLS destination plan");
+
+    let make_transport_stream = |seed: u8| {
+        let mut bytes = vec![0xff; 188 * 3];
+        for (index, packet) in bytes.as_chunks_mut::<188>().0.iter_mut().enumerate() {
+            packet[0] = 0x47;
+            packet[1] = 0;
+            packet[2] = 0;
+            packet[3] = 0x10 | (seed.wrapping_add(index as u8) & 0x0f);
+        }
+        bytes[4] = seed;
+        bytes
+    };
+    let first_body = make_transport_stream(11);
+    let second_body = make_transport_stream(22);
+    let initial_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n";
+    let mut initial_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        initial_body,
+    )
+    .expect("plan initial live HLS snapshot");
+    let filenames = initial_plan
+        .resources
+        .iter()
+        .map(|resource| {
+            resource
+                .url
+                .path()
+                .rsplit('/')
+                .next()
+                .expect("planned segment has a filename")
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    let [first_name, second_name] = filenames.as_slice() else {
+        panic!("expected two planned initial segments");
+    };
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind live segment fixture server");
+    let address = listener
+        .local_addr()
+        .expect("read live segment fixture address");
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+    let first_path = format!("/{first_name}");
+    let second_path = format!("/{second_name}");
+    let server = tokio::spawn(async move {
+        let mut handlers = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .expect("accept live segment request");
+            let request_path = read_fixture_request_path(&mut socket).await;
+            let first_path = first_path.clone();
+            let second_path = second_path.clone();
+            let first_body = first_body.clone();
+            let second_body = second_body.clone();
+            let mut release_rx = release_rx.clone();
+            handlers.push(tokio::spawn(async move {
+                let body = if request_path == first_path {
+                    first_body
+                } else {
+                    assert_eq!(request_path, second_path, "unexpected fixture request path");
+                    while !*release_rx.borrow() {
+                        release_rx
+                            .changed()
+                            .await
+                            .expect("wait for permission to finish the second segment");
+                    }
+                    second_body
+                };
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                response.extend_from_slice(&body);
+                socket
+                    .write_all(&response)
+                    .await
+                    .expect("write live segment response");
+            }));
+        }
+        for handler in handlers {
+            handler.await.expect("live segment handler completes");
+        }
+    });
+    let base_url = Url::parse(&format!("http://{address}/")).expect("build fixture server URL");
+    localize_live_plan_resources(&mut initial_plan, &base_url);
+
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let mut track = load_live_hls_track(&initial_plan, &video_dir)
+        .await
+        .expect("load new live HLS track");
+    track.destination_part = Some(LiveHlsDestination {
+        staging: root.path().to_path_buf(),
+        destination: destination.clone(),
+        item_id: 732,
+        track: crate::manifest_destination::TrackKind::Video,
+        part_index: 0,
+        format: crate::manifest_destination::TrackFileFormat::Ts,
+        filename: "video-track.ts",
+    });
+    let visible_part = crate::manifest_destination::part_path(
+        root.path(),
+        &destination,
+        732,
+        crate::manifest_destination::TrackKind::Video,
+    )
+    .expect("resolve visible HLS destination part");
+
+    let apply = apply_live_hls_snapshot(
+        &LiveManifestTransfer {
+            client: &client,
+            resource_retry_client: None,
+            origin_context: None,
+            emulated: None,
+            concurrency: 2,
+            tx: &tx,
+            downloaded: &downloaded,
+        },
+        &initial_plan,
+        &mut track,
+        &mut abort,
+        0,
+    );
+    let first_part_visible = async {
+        loop {
+            match tokio::fs::read(&visible_part).await {
+                Ok(bytes) if bytes == first_body => return,
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
+    let observe_first_part = tokio::time::timeout(Duration::from_secs(5), first_part_visible);
+    tokio::pin!(apply);
+    tokio::pin!(observe_first_part);
+    let mut apply_result = None;
+    let mut observed = false;
+    while !observed && apply_result.is_none() {
+        tokio::select! {
+            result = &mut apply, if apply_result.is_none() => apply_result = Some(result),
+            result = &mut observe_first_part, if !observed => observed = result.is_ok(),
+        }
+    }
+    assert!(
+        observed,
+        "the visible destination part must grow after the first consecutive live HLS segment completes, before the rest of the window is delivered"
+    );
+    release_tx.send(true).expect("release the held second segment");
+    let outcome = match apply_result {
+        Some(result) => result,
+        None => (&mut apply).await,
+    }
+    .expect("capture and append the initial live HLS window");
+    assert_eq!(outcome, LiveHlsSnapshotOutcome::Committed);
+    tokio::time::timeout(FIXTURE_TIMEOUT, server)
+        .await
+        .expect("live segment server timed out")
+        .expect("live segment server task failed");
+
+    let mut expected = first_body;
+    expected.extend_from_slice(&second_body);
+    assert_eq!(
+        tokio::fs::read(&visible_part)
+            .await
+            .expect("read completed live HLS destination part"),
+        expected,
+        "incremental appends must preserve the final destination bytes"
+    );
+    assert_eq!(
+        downloaded.load(std::sync::atomic::Ordering::Relaxed),
+        expected.len() as u64
+    );
+}
+
+#[tokio::test]
 async fn hls_cue_markers_do_not_remove_media_segments() {
     let root = TempRoot::new("hls-cue-markers");
     let fixture_dir = root.path().join("fixture");

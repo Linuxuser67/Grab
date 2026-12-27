@@ -787,10 +787,14 @@ impl OrderedTrackWriter {
         resources: Vec<String>,
     ) -> Result<(), String> {
         if !self.append_only {
-            return Err("Only append-only manifest writers can extend their resource plan".to_string());
+            return Err(
+                "Only append-only manifest writers can extend their resource plan".to_string(),
+            );
         }
         if self.pending_resource_bytes != 0 {
-            return Err("Cannot extend a manifest resource plan with an uncommitted resource".to_string());
+            return Err(
+                "Cannot extend a manifest resource plan with an uncommitted resource".to_string(),
+            );
         }
         if resources.len() < self.next_resource_index || !resources.starts_with(&self.resources) {
             return Err(

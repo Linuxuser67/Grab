@@ -6,8 +6,6 @@ pub(crate) enum CaptureFormat {
     Mp4,
 }
 
-pub(crate) const MAX_CAPTURE_BYTES: usize = 128 * 1024 * 1024;
-
 /// Match the declared browser recording MIME with its container signature.
 pub(crate) fn detect_capture_format(_mime_type: &str, _prefix: &[u8]) -> Option<CaptureFormat> {
     None

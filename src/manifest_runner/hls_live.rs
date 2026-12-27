@@ -4664,7 +4664,11 @@ mod destination_part_tests {
             .expect("persist the valid local playlist prefix");
         let local = String::from_utf8(local).expect("local playlist is UTF-8");
         let local_segments = plan.local_playlist().segments.as_slice();
-        assert_eq!(local_segments.len(), 2, "the source plan contains both units");
+        assert_eq!(
+            local_segments.len(),
+            2,
+            "the source plan contains both units"
+        );
         assert!(
             local.contains(&local_segments[0].uri),
             "the valid first segment must remain in the local playlist"

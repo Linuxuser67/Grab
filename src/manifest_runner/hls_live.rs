@@ -1055,10 +1055,8 @@ async fn apply_live_hls_snapshot_step_inner(
                             ));
                         }
                     }
-                    finish_live_hls_destination_part_writers(std::mem::take(
-                        destination_writers,
-                    ))
-                    .await?;
+                    finish_live_hls_destination_part_writers(std::mem::take(destination_writers))
+                        .await?;
                     return Ok(LiveHlsApplyOutcome::Snapshot(
                         LiveHlsSnapshotOutcome::Stopped(intent),
                     ));
@@ -1196,10 +1194,8 @@ async fn apply_live_hls_snapshot_step_inner(
 
             if valid_prefix_units > 0 {
                 let Some(prefix_update) = update.take_unit_prefix(valid_prefix_units) else {
-                    finish_live_hls_destination_part_writers(std::mem::take(
-                        destination_writers,
-                    ))
-                    .await?;
+                    finish_live_hls_destination_part_writers(std::mem::take(destination_writers))
+                        .await?;
                     tracing::warn!(
                         playlist = %diagnostic_url(&playlist_url),
                         "live HLS prefix split failed; preserving captured media"
@@ -2111,8 +2107,7 @@ async fn append_live_hls_destination_part(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
     let mut writers = std::mem::take(&mut track.destination_writers);
-    let outcome =
-        append_live_hls_destination_part_with_writers(track, &mut writers, abort).await;
+    let outcome = append_live_hls_destination_part_with_writers(track, &mut writers, abort).await;
     track.destination_writers = writers;
     outcome
 }
@@ -3024,13 +3019,16 @@ pub(super) async fn run_live_hls_tracks(
             );
         }
         LiveHlsSnapshotOutcome::ContinuityLost => {
-            return_live_hls_capture_result!(finish_after_live_hls_continuity_loss(
-                &video,
-                staging_dir,
-                downloaded,
-                tx,
-                live_capture_output(&video, audio.as_ref()),
-            ).await?);
+            return_live_hls_capture_result!(
+                finish_after_live_hls_continuity_loss(
+                    &video,
+                    staging_dir,
+                    downloaded,
+                    tx,
+                    live_capture_output(&video, audio.as_ref()),
+                )
+                .await?
+            );
         }
     }
     if let (Some(plan), Some(track)) = (audio_plan, audio.as_mut()) {
@@ -3216,13 +3214,16 @@ pub(super) async fn run_live_hls_tracks(
                     );
                 }
                 LiveHlsSnapshotOutcome::ContinuityLost => {
-                    return_live_hls_capture_result!(finish_after_live_hls_continuity_loss(
-                        &video,
-                        staging_dir,
-                        downloaded,
-                        tx,
-                        live_capture_output(&video, audio.as_ref()),
-                    ).await?);
+                    return_live_hls_capture_result!(
+                        finish_after_live_hls_continuity_loss(
+                            &video,
+                            staging_dir,
+                            downloaded,
+                            tx,
+                            live_capture_output(&video, audio.as_ref()),
+                        )
+                        .await?
+                    );
                 }
             }
             if let Some(audio_track) = audio.as_mut() {

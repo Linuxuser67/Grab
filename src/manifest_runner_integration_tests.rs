@@ -6280,6 +6280,7 @@ async fn spawn_held_live_fixture(
     (base_url, release_tx, server)
 }
 
+#[expect(clippy::too_many_arguments)]
 async fn apply_live_hls_and_observe_growing_part(
     transfer: &LiveManifestTransfer<'_>,
     plan: &HlsPlan,
@@ -6390,8 +6391,7 @@ async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_com
         (segment_paths[0].clone(), first_body.clone()),
         (segment_paths[1].clone(), second_body.clone()),
     ]);
-    let (base_url, release_tx, server) =
-        spawn_held_live_fixture(files, &segment_paths[1], 2).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &segment_paths[1], 2).await;
     localize_live_plan_resources(&mut initial_plan, &base_url);
 
     let (destination_part, visible_part) = install_live_video_destination(
@@ -6480,11 +6480,7 @@ async fn live_hls_delta_reload_grows_visible_destination_before_full_fetch_compl
         b"live-delta-segment-704".to_vec(),
     ];
     let mut files = HashMap::new();
-    for (resource, body) in initial_plan
-        .resources
-        .iter()
-        .zip(initial_bodies.iter())
-    {
+    for (resource, body) in initial_plan.resources.iter().zip(initial_bodies.iter()) {
         files.insert(resource.url.path().to_string(), body.clone());
     }
     let mut held_path = String::new();
@@ -6499,8 +6495,7 @@ async fn live_hls_delta_reload_grows_visible_destination_before_full_fetch_compl
         !held_path.is_empty(),
         "delta fixture must hold the second new segment"
     );
-    let (base_url, release_tx, server) =
-        spawn_held_live_fixture(files, &held_path, 5).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 5).await;
     localize_live_plan_resources(&mut initial_plan, &base_url);
     localize_live_plan_resources(&mut delta_plan, &base_url);
 
@@ -6591,11 +6586,9 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
 #EXT-X-PART:DURATION=0.5,URI="5.0.ts",INDEPENDENT=YES
 #EXT-X-PART:DURATION=0.5,URI="5.1.ts"
 "#;
-    let mut plan = crate::manifest::plan_hls_media_playlist(
-        "https://origin.example.test/live.m3u8",
-        body,
-    )
-    .expect("plan live LL-HLS parts");
+    let mut plan =
+        crate::manifest::plan_hls_media_playlist("https://origin.example.test/live.m3u8", body)
+            .expect("plan live LL-HLS parts");
     let part_paths = plan
         .resources
         .iter()
@@ -6605,8 +6598,7 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         (part_paths[0].clone(), first_body.clone()),
         (part_paths[1].clone(), second_body.clone()),
     ]);
-    let (base_url, release_tx, server) =
-        spawn_held_live_fixture(files, &part_paths[1], 2).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &part_paths[1], 2).await;
     localize_live_plan_resources(&mut plan, &base_url);
 
     let (destination_part, visible_part) = install_live_video_destination(
@@ -6671,11 +6663,9 @@ async fn live_fmp4_grows_visible_destination_before_full_fetch_completes() {
     let first_body = vec![0x11; 32];
     let second_body = vec![0x22; 48];
     let body = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n700.m4s\n#EXTINF:4,\n701.m4s\n";
-    let mut plan = crate::manifest::plan_hls_media_playlist(
-        "https://origin.example.test/live.m3u8",
-        body,
-    )
-    .expect("plan live fMP4 snapshot");
+    let mut plan =
+        crate::manifest::plan_hls_media_playlist("https://origin.example.test/live.m3u8", body)
+            .expect("plan live fMP4 snapshot");
     let mut files = HashMap::new();
     let mut held_path = String::new();
     for resource in &plan.resources {
@@ -6694,8 +6684,7 @@ async fn live_fmp4_grows_visible_destination_before_full_fetch_completes() {
         !held_path.is_empty(),
         "fMP4 fixture must hold the second media segment"
     );
-    let (base_url, release_tx, server) =
-        spawn_held_live_fixture(files, &held_path, 3).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 3).await;
     localize_live_plan_resources(&mut plan, &base_url);
 
     let (destination_part, visible_part) = install_live_video_destination(
@@ -6772,8 +6761,8 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
     }
 
     const KEY: [u8; 16] = [
-        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
-        0x1e, 0x1f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
+        0x1f,
     ];
     const IV: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7];
     let first_plaintext = b"live-aes128-first-segment";
@@ -6787,11 +6776,9 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
         .await
         .expect("create live AES-128 video staging");
     let body = b"#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000007\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n";
-    let mut plan = crate::manifest::plan_hls_media_playlist(
-        "https://origin.example.test/live.m3u8",
-        body,
-    )
-    .expect("plan live AES-128 MPEG-TS snapshot");
+    let mut plan =
+        crate::manifest::plan_hls_media_playlist("https://origin.example.test/live.m3u8", body)
+            .expect("plan live AES-128 MPEG-TS snapshot");
     let mut files = HashMap::new();
     let mut held_path = String::new();
     for resource in &plan.resources {
@@ -6810,8 +6797,7 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
         !held_path.is_empty(),
         "AES-128 fixture must hold the second encrypted segment"
     );
-    let (base_url, release_tx, server) =
-        spawn_held_live_fixture(files, &held_path, 3).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 3).await;
     localize_live_plan_resources(&mut plan, &base_url);
 
     let (destination_part, visible_part) = install_live_video_destination(

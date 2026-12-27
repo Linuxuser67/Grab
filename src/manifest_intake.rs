@@ -1341,12 +1341,10 @@ async fn lookup_with_client_policy(
     let manifest_kind_hint = manifest_kind_for_transport(&requested_url, transport_policy);
     let original_request_url = requested_url.clone();
     let lookup_deadline = match fetch_mode {
-        ManifestFetchMode::Preview => Some(
-            outer_preview_deadline.map_or_else(
-                || Instant::now() + MANIFEST_LOOKUP_BUDGET,
-                |deadline| deadline.0.into_std(),
-            ),
-        ),
+        ManifestFetchMode::Preview => Some(outer_preview_deadline.map_or_else(
+            || Instant::now() + MANIFEST_LOOKUP_BUDGET,
+            |deadline| deadline.0.into_std(),
+        )),
         ManifestFetchMode::Download => None,
     };
     let (final_url, body, server_now) = match fetch_mode {

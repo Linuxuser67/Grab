@@ -678,6 +678,27 @@ async fn recover_staged_live_hls_prefix(
     Ok(())
 }
 
+/// Tell the row that the source window advanced past the last local segment.
+fn notify_missed_source_segments(
+    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
+    playlist_url: &Url,
+    missed_segments: u64,
+) {
+    tracing::warn!(
+        playlist = %diagnostic_url(playlist_url),
+        missed_source_segments = missed_segments,
+        "live HLS capture resumed after the source window advanced"
+    );
+    let count = u32::try_from(missed_segments).unwrap_or(u32::MAX);
+    let detail = ngettext(
+        "Missed {n} source segment while the live capture was paused",
+        "Missed {n} source segments while the live capture was paused",
+        count,
+    )
+    .replace("{n}", &missed_segments.to_string());
+    tx.send(EngineMsg::Phase(detail)).ok();
+}
+
 async fn apply_live_hls_snapshot_step(
     transfer: &LiveManifestTransfer<'_>,
     plan: &HlsPlan,
@@ -904,7 +925,13 @@ async fn apply_live_hls_snapshot_step(
                 ));
             }
             let Some(prefix_update) = update.take_unit_prefix(1) else {
-                break;
+                tracing::warn!(
+                    playlist = %diagnostic_url(&playlist_url),
+                    "live HLS prefix split failed; preserving captured media"
+                );
+                return Ok(LiveHlsApplyOutcome::Snapshot(
+                    LiveHlsSnapshotOutcome::ContinuityLost,
+                ));
             };
             let prefix_new_names: HashSet<&str> = prefix_update.new_resource_names().collect();
             let prefix_newly_accounted: Vec<HlsResource> = prefix_update
@@ -1005,6 +1032,41 @@ async fn apply_live_hls_snapshot_step(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
             }
+        }
+        // The whole-window path verifies the staged set after committing; the
+        // incremental path must do the same before reporting the snapshot.
+        let full_resource_verification_due = end_list
+            || track.last_full_resource_verification.elapsed()
+                >= LIVE_HLS_FULL_RESOURCE_VERIFY_INTERVAL;
+        let verification_names = track
+            .accumulator
+            .resource_names()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let verification = verify_live_hls_resource_files(
+            &track.directory,
+            verification_names.iter().map(String::as_str),
+            track.accumulator.segment_count() > 0,
+        )
+        .await;
+        if let Err(ManifestRunError::Unsupported(error)) = &verification
+            && track.accumulator.segment_count() > 0
+        {
+            tracing::warn!(
+                playlist = %diagnostic_url(&playlist_url),
+                error = %error,
+                "a staged live HLS resource became unavailable; preserving captured media"
+            );
+            return Ok(LiveHlsApplyOutcome::Snapshot(
+                LiveHlsSnapshotOutcome::ContinuityLost,
+            ));
+        }
+        verification?;
+        if full_resource_verification_due {
+            track.last_full_resource_verification = Instant::now();
+        }
+        if let Some(missed_segments) = missed_source_segments {
+            notify_missed_source_segments(tx, &playlist_url, missed_segments);
         }
         track.last_successful_playlist_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
         if track.destination_part.is_some() && track.accumulator.has_retained_gap_segment() {
@@ -1225,19 +1287,7 @@ async fn apply_live_hls_snapshot_step(
         ));
     }
     if let Some(missed_segments) = missed_source_segments {
-        tracing::warn!(
-            playlist = %diagnostic_url(&playlist_url),
-            missed_source_segments = missed_segments,
-            "live HLS capture resumed after the source window advanced"
-        );
-        let count = u32::try_from(missed_segments).unwrap_or(u32::MAX);
-        let detail = ngettext(
-            "Missed {n} source segment while the live capture was paused",
-            "Missed {n} source segments while the live capture was paused",
-            count,
-        )
-        .replace("{n}", &missed_segments.to_string());
-        tx.send(EngineMsg::Phase(detail)).ok();
+        notify_missed_source_segments(tx, &playlist_url, missed_segments);
     }
     track.playlist_url = playlist_url;
     track.ended = end_list;

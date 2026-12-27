@@ -943,9 +943,7 @@ mod tests {
             .map(|index| format!("xmlns:p{index}=\"urn:p{index}\""))
             .collect::<Vec<_>>()
             .join(" ");
-        format!(
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" {declarations}/>"#
-        )
+        format!(r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" {declarations}/>"#)
     }
 
     #[test]
@@ -962,5 +960,4 @@ mod tests {
             "the patch parser must reject more than 64 in-scope namespace bindings"
         );
     }
-
 }

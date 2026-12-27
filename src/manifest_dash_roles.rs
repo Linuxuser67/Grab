@@ -698,5 +698,4 @@ mod tests {
             "the metadata pass must reject more than 64 in-scope namespace bindings"
         );
     }
-
 }

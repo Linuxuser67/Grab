@@ -28,19 +28,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/alloc-no-stdlib/alloc-no-stdlib-2.0.4.crate",
-        "sha256": "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3",
-        "dest": "cargo/alloc-no-stdlib-2.0.4"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3\", \"files\": {}}",
-        "dest": "cargo/alloc-no-stdlib-2.0.4",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/alloc-no-stdlib/alloc-no-stdlib-3.0.0.crate",
         "sha256": "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a",
         "dest": "cargo/alloc-no-stdlib-3.0.0"
@@ -49,19 +36,6 @@
         "type": "inline",
         "contents": "{\"package\": \"c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a\", \"files\": {}}",
         "dest": "cargo/alloc-no-stdlib-3.0.0",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/alloc-stdlib/alloc-stdlib-0.2.4.crate",
-        "sha256": "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195",
-        "dest": "cargo/alloc-stdlib-0.2.4"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195\", \"files\": {}}",
-        "dest": "cargo/alloc-stdlib-0.2.4",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -158,14 +132,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/async-compression/async-compression-0.4.54.crate",
-        "sha256": "0c31224bd2c09447484a1143f2fc1d871eb405789859c8e5470a3e7f95f40a18",
-        "dest": "cargo/async-compression-0.4.54"
+        "url": "https://static.crates.io/crates/async-compression/async-compression-0.4.55.crate",
+        "sha256": "3f5ec8acf5788853e6c93500e39eb1e2b92d86ea059aa070827f37eca6878f84",
+        "dest": "cargo/async-compression-0.4.55"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"0c31224bd2c09447484a1143f2fc1d871eb405789859c8e5470a3e7f95f40a18\", \"files\": {}}",
-        "dest": "cargo/async-compression-0.4.54",
+        "contents": "{\"package\": \"3f5ec8acf5788853e6c93500e39eb1e2b92d86ea059aa070827f37eca6878f84\", \"files\": {}}",
+        "dest": "cargo/async-compression-0.4.55",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -210,14 +184,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/async-trait/async-trait-0.1.92.crate",
-        "sha256": "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667",
-        "dest": "cargo/async-trait-0.1.92"
+        "url": "https://static.crates.io/crates/async-trait/async-trait-0.1.95.crate",
+        "sha256": "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9",
+        "dest": "cargo/async-trait-0.1.95"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667\", \"files\": {}}",
-        "dest": "cargo/async-trait-0.1.92",
+        "contents": "{\"package\": \"1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9\", \"files\": {}}",
+        "dest": "cargo/async-trait-0.1.95",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -314,14 +288,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/axum-extra/axum-extra-0.12.6.crate",
-        "sha256": "be44683b41ccb9ab2d23a5230015c9c3c55be97a25e4428366de8873103f7970",
-        "dest": "cargo/axum-extra-0.12.6"
+        "url": "https://static.crates.io/crates/axum-extra/axum-extra-0.12.7.crate",
+        "sha256": "baa5040ae5d1583b2cf3896d51ee508347f57441c3ac507e5eaa67674d026d0f",
+        "dest": "cargo/axum-extra-0.12.7"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"be44683b41ccb9ab2d23a5230015c9c3c55be97a25e4428366de8873103f7970\", \"files\": {}}",
-        "dest": "cargo/axum-extra-0.12.6",
+        "contents": "{\"package\": \"baa5040ae5d1583b2cf3896d51ee508347f57441c3ac507e5eaa67674d026d0f\", \"files\": {}}",
+        "dest": "cargo/axum-extra-0.12.7",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -509,19 +483,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/brotli/brotli-8.0.4.crate",
-        "sha256": "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3",
-        "dest": "cargo/brotli-8.0.4"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3\", \"files\": {}}",
-        "dest": "cargo/brotli-8.0.4",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/brotli/brotli-9.1.6.crate",
         "sha256": "3f0a0059e8bade81e72d4f7f1c4a13f23b8463f325e2c847b0eb144fd795d8d2",
         "dest": "cargo/brotli-9.1.6"
@@ -530,19 +491,6 @@
         "type": "inline",
         "contents": "{\"package\": \"3f0a0059e8bade81e72d4f7f1c4a13f23b8463f325e2c847b0eb144fd795d8d2\", \"files\": {}}",
         "dest": "cargo/brotli-9.1.6",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/brotli-decompressor/brotli-decompressor-5.0.3.crate",
-        "sha256": "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583",
-        "dest": "cargo/brotli-decompressor-5.0.3"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583\", \"files\": {}}",
-        "dest": "cargo/brotli-decompressor-5.0.3",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -652,14 +600,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cc/cc-1.15.0.crate",
-        "sha256": "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915",
-        "dest": "cargo/cc-1.15.0"
+        "url": "https://static.crates.io/crates/cc/cc-1.16.0.crate",
+        "sha256": "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4",
+        "dest": "cargo/cc-1.16.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915\", \"files\": {}}",
-        "dest": "cargo/cc-1.15.0",
+        "contents": "{\"package\": \"7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4\", \"files\": {}}",
+        "dest": "cargo/cc-1.16.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -769,14 +717,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/compression-codecs/compression-codecs-0.4.49.crate",
-        "sha256": "f938fc0d88fbe2c8d6f0e1ba96ba1165d89ff698e98468cd019d92cff2ecd367",
-        "dest": "cargo/compression-codecs-0.4.49"
+        "url": "https://static.crates.io/crates/compression-codecs/compression-codecs-0.4.50.crate",
+        "sha256": "ea223e3b7f359ac9545b6735b8440b0e870a1ce7ea92febf1a3f488c133d0f39",
+        "dest": "cargo/compression-codecs-0.4.50"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"f938fc0d88fbe2c8d6f0e1ba96ba1165d89ff698e98468cd019d92cff2ecd367\", \"files\": {}}",
-        "dest": "cargo/compression-codecs-0.4.49",
+        "contents": "{\"package\": \"ea223e3b7f359ac9545b6735b8440b0e870a1ce7ea92febf1a3f488c133d0f39\", \"files\": {}}",
+        "dest": "cargo/compression-codecs-0.4.50",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -2576,14 +2524,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/js-sys/js-sys-0.3.107.crate",
-        "sha256": "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a",
-        "dest": "cargo/js-sys-0.3.107"
+        "url": "https://static.crates.io/crates/js-sys/js-sys-0.3.108.crate",
+        "sha256": "33915f1f0a132c7128a9498205a2a52446ad796544e3e3b95dda059c48b7a849",
+        "dest": "cargo/js-sys-0.3.108"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a\", \"files\": {}}",
-        "dest": "cargo/js-sys-0.3.107",
+        "contents": "{\"package\": \"33915f1f0a132c7128a9498205a2a52446ad796544e3e3b95dda059c48b7a849\", \"files\": {}}",
+        "dest": "cargo/js-sys-0.3.108",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -2641,14 +2589,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/libc/libc-0.2.191.crate",
-        "sha256": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
-        "dest": "cargo/libc-0.2.191"
+        "url": "https://static.crates.io/crates/libc/libc-0.2.192.crate",
+        "sha256": "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308",
+        "dest": "cargo/libc-0.2.192"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a\", \"files\": {}}",
-        "dest": "cargo/libc-0.2.191",
+        "contents": "{\"package\": \"8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308\", \"files\": {}}",
+        "dest": "cargo/libc-0.2.192",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -3226,6 +3174,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/nix/nix-0.32.0.crate",
+        "sha256": "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc",
+        "dest": "cargo/nix-0.32.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc\", \"files\": {}}",
+        "dest": "cargo/nix-0.32.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/nonzero_ext/nonzero_ext-0.3.0.crate",
         "sha256": "38bf9645c8b145698bb0b18a4637dcacbc421ea49bef2317e4fd8065a387cf21",
         "dest": "cargo/nonzero_ext-0.3.0"
@@ -3668,14 +3629,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/primp/primp-2.0.2.crate",
-        "sha256": "cd470da7bb358fe89f79861cb118bfdc276d5bf38151d36436be26a30f9a867a",
-        "dest": "cargo/primp-2.0.2"
+        "url": "https://static.crates.io/crates/primp/primp-2.0.3.crate",
+        "sha256": "6cbba9b71e5aae5b0d8f109e8d0200b8c205cd0e232e184b602964231cdf2b6a",
+        "dest": "cargo/primp-2.0.3"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"cd470da7bb358fe89f79861cb118bfdc276d5bf38151d36436be26a30f9a867a\", \"files\": {}}",
-        "dest": "cargo/primp-2.0.2",
+        "contents": "{\"package\": \"6cbba9b71e5aae5b0d8f109e8d0200b8c205cd0e232e184b602964231cdf2b6a\", \"files\": {}}",
+        "dest": "cargo/primp-2.0.3",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -3694,14 +3655,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/primp-rustls/primp-rustls-0.23.47.crate",
-        "sha256": "070ba49f4ad7cb9d0236030dcd29392e04991e816433f9797bb34c268d4cb64e",
-        "dest": "cargo/primp-rustls-0.23.47"
+        "url": "https://static.crates.io/crates/primp-rustls/primp-rustls-0.23.49.crate",
+        "sha256": "353b5cad1665a098ce6c7234ce4ef49793bc3dd3defee846adcb1cf329de0754",
+        "dest": "cargo/primp-rustls-0.23.49"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"070ba49f4ad7cb9d0236030dcd29392e04991e816433f9797bb34c268d4cb64e\", \"files\": {}}",
-        "dest": "cargo/primp-rustls-0.23.47",
+        "contents": "{\"package\": \"353b5cad1665a098ce6c7234ce4ef49793bc3dd3defee846adcb1cf329de0754\", \"files\": {}}",
+        "dest": "cargo/primp-rustls-0.23.49",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -3720,14 +3681,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
-        "sha256": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
-        "dest": "cargo/proc-macro2-1.0.107"
+        "url": "https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.112.crate",
+        "sha256": "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263",
+        "dest": "cargo/proc-macro2-1.0.112"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9\", \"files\": {}}",
-        "dest": "cargo/proc-macro2-1.0.107",
+        "contents": "{\"package\": \"98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263\", \"files\": {}}",
+        "dest": "cargo/proc-macro2-1.0.112",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -3832,6 +3793,19 @@
         "type": "inline",
         "contents": "{\"package\": \"41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b\", \"files\": {}}",
         "dest": "cargo/quick-xml-0.42.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/quick-xml/quick-xml-0.43.0.crate",
+        "sha256": "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7",
+        "dest": "cargo/quick-xml-0.43.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7\", \"files\": {}}",
+        "dest": "cargo/quick-xml-0.43.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -4266,14 +4240,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/rustix/rustix-1.1.6.crate",
-        "sha256": "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa",
-        "dest": "cargo/rustix-1.1.6"
+        "url": "https://static.crates.io/crates/rustix/rustix-1.1.7.crate",
+        "sha256": "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51",
+        "dest": "cargo/rustix-1.1.7"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa\", \"files\": {}}",
-        "dest": "cargo/rustix-1.1.6",
+        "contents": "{\"package\": \"78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51\", \"files\": {}}",
+        "dest": "cargo/rustix-1.1.7",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -4747,14 +4721,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/smallvec/smallvec-1.16.6.crate",
-        "sha256": "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59",
-        "dest": "cargo/smallvec-1.16.6"
+        "url": "https://static.crates.io/crates/smallvec/smallvec-1.16.7.crate",
+        "sha256": "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b",
+        "dest": "cargo/smallvec-1.16.7"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59\", \"files\": {}}",
-        "dest": "cargo/smallvec-1.16.6",
+        "contents": "{\"package\": \"a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b\", \"files\": {}}",
+        "dest": "cargo/smallvec-1.16.7",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -4838,14 +4812,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/syn/syn-3.0.10.crate",
-        "sha256": "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79",
-        "dest": "cargo/syn-3.0.10"
+        "url": "https://static.crates.io/crates/syn/syn-3.0.11.crate",
+        "sha256": "5a94fe7f87ab77057b1672484e386eb8645b0b9b59db4ee8caca9ee41997aef2",
+        "dest": "cargo/syn-3.0.11"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79\", \"files\": {}}",
-        "dest": "cargo/syn-3.0.10",
+        "contents": "{\"package\": \"5a94fe7f87ab77057b1672484e386eb8645b0b9b59db4ee8caca9ee41997aef2\", \"files\": {}}",
+        "dest": "cargo/syn-3.0.11",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -4994,14 +4968,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.21.crate",
-        "sha256": "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e",
-        "dest": "cargo/thiserror-2.0.21"
+        "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.24.crate",
+        "sha256": "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6",
+        "dest": "cargo/thiserror-2.0.24"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e\", \"files\": {}}",
-        "dest": "cargo/thiserror-2.0.21",
+        "contents": "{\"package\": \"c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6\", \"files\": {}}",
+        "dest": "cargo/thiserror-2.0.24",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -5020,14 +4994,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.21.crate",
-        "sha256": "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524",
-        "dest": "cargo/thiserror-impl-2.0.21"
+        "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.24.crate",
+        "sha256": "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1",
+        "dest": "cargo/thiserror-impl-2.0.24"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524\", \"files\": {}}",
-        "dest": "cargo/thiserror-impl-2.0.21",
+        "contents": "{\"package\": \"a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1\", \"files\": {}}",
+        "dest": "cargo/thiserror-impl-2.0.24",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -5111,14 +5085,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/tokio/tokio-1.54.2.crate",
-        "sha256": "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312",
-        "dest": "cargo/tokio-1.54.2"
+        "url": "https://static.crates.io/crates/tokio/tokio-1.55.0.crate",
+        "sha256": "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e",
+        "dest": "cargo/tokio-1.55.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312\", \"files\": {}}",
-        "dest": "cargo/tokio-1.54.2",
+        "contents": "{\"package\": \"ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e\", \"files\": {}}",
+        "dest": "cargo/tokio-1.55.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -5397,27 +5371,27 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/typed-builder/typed-builder-0.24.0.crate",
-        "sha256": "141038ce12f2a949c5272e841828f21de9033ad0016b72c8543c0e0e066a67b8",
-        "dest": "cargo/typed-builder-0.24.0"
+        "url": "https://static.crates.io/crates/typed-builder/typed-builder-0.24.1.crate",
+        "sha256": "5e6619d85bf6e929bd602f18127b6101df6f9aa6d03104d4d2a74da6ebfd649c",
+        "dest": "cargo/typed-builder-0.24.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"141038ce12f2a949c5272e841828f21de9033ad0016b72c8543c0e0e066a67b8\", \"files\": {}}",
-        "dest": "cargo/typed-builder-0.24.0",
+        "contents": "{\"package\": \"5e6619d85bf6e929bd602f18127b6101df6f9aa6d03104d4d2a74da6ebfd649c\", \"files\": {}}",
+        "dest": "cargo/typed-builder-0.24.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/typed-builder-macro/typed-builder-macro-0.24.0.crate",
-        "sha256": "2eab989f9f1753d8988eb697cff80ab58dae2d28a0dfd27cfc9b5fbad8023b01",
-        "dest": "cargo/typed-builder-macro-0.24.0"
+        "url": "https://static.crates.io/crates/typed-builder-macro/typed-builder-macro-0.24.1.crate",
+        "sha256": "b6bcdf80cc87e234c4bfd68f577af7c0fa6950ce70545e58c9a9dee6d694a203",
+        "dest": "cargo/typed-builder-macro-0.24.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"2eab989f9f1753d8988eb697cff80ab58dae2d28a0dfd27cfc9b5fbad8023b01\", \"files\": {}}",
-        "dest": "cargo/typed-builder-macro-0.24.0",
+        "contents": "{\"package\": \"b6bcdf80cc87e234c4bfd68f577af7c0fa6950ce70545e58c9a9dee6d694a203\", \"files\": {}}",
+        "dest": "cargo/typed-builder-macro-0.24.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -5618,14 +5592,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/uuid/uuid-1.29.3.crate",
-        "sha256": "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64",
-        "dest": "cargo/uuid-1.29.3"
+        "url": "https://static.crates.io/crates/uuid/uuid-1.30.0.crate",
+        "sha256": "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b",
+        "dest": "cargo/uuid-1.30.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64\", \"files\": {}}",
-        "dest": "cargo/uuid-1.29.3",
+        "contents": "{\"package\": \"22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b\", \"files\": {}}",
+        "dest": "cargo/uuid-1.30.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -5735,66 +5709,66 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasm-bindgen/wasm-bindgen-0.2.130.crate",
-        "sha256": "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c",
-        "dest": "cargo/wasm-bindgen-0.2.130"
+        "url": "https://static.crates.io/crates/wasm-bindgen/wasm-bindgen-0.2.131.crate",
+        "sha256": "18e5f814917065b8ddd19846d13f505774b4a5467eecb0bbe8d4b09212855868",
+        "dest": "cargo/wasm-bindgen-0.2.131"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c\", \"files\": {}}",
-        "dest": "cargo/wasm-bindgen-0.2.130",
+        "contents": "{\"package\": \"18e5f814917065b8ddd19846d13f505774b4a5467eecb0bbe8d4b09212855868\", \"files\": {}}",
+        "dest": "cargo/wasm-bindgen-0.2.131",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasm-bindgen-futures/wasm-bindgen-futures-0.4.80.crate",
-        "sha256": "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501",
-        "dest": "cargo/wasm-bindgen-futures-0.4.80"
+        "url": "https://static.crates.io/crates/wasm-bindgen-futures/wasm-bindgen-futures-0.4.81.crate",
+        "sha256": "251b574f4957d9436b8af2536b4a26570593b4d752187881b07d9e231d5e608c",
+        "dest": "cargo/wasm-bindgen-futures-0.4.81"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501\", \"files\": {}}",
-        "dest": "cargo/wasm-bindgen-futures-0.4.80",
+        "contents": "{\"package\": \"251b574f4957d9436b8af2536b4a26570593b4d752187881b07d9e231d5e608c\", \"files\": {}}",
+        "dest": "cargo/wasm-bindgen-futures-0.4.81",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasm-bindgen-macro/wasm-bindgen-macro-0.2.130.crate",
-        "sha256": "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9",
-        "dest": "cargo/wasm-bindgen-macro-0.2.130"
+        "url": "https://static.crates.io/crates/wasm-bindgen-macro/wasm-bindgen-macro-0.2.131.crate",
+        "sha256": "d872aa2e0562d356030319721e531a8ed7d9a5993665fdbec34164f39b91b1a8",
+        "dest": "cargo/wasm-bindgen-macro-0.2.131"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9\", \"files\": {}}",
-        "dest": "cargo/wasm-bindgen-macro-0.2.130",
+        "contents": "{\"package\": \"d872aa2e0562d356030319721e531a8ed7d9a5993665fdbec34164f39b91b1a8\", \"files\": {}}",
+        "dest": "cargo/wasm-bindgen-macro-0.2.131",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasm-bindgen-macro-support/wasm-bindgen-macro-support-0.2.130.crate",
-        "sha256": "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a",
-        "dest": "cargo/wasm-bindgen-macro-support-0.2.130"
+        "url": "https://static.crates.io/crates/wasm-bindgen-macro-support/wasm-bindgen-macro-support-0.2.131.crate",
+        "sha256": "7ee02243e690d838d8614750216a99a50c90d06273916bfe0fc863c708b95fe1",
+        "dest": "cargo/wasm-bindgen-macro-support-0.2.131"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a\", \"files\": {}}",
-        "dest": "cargo/wasm-bindgen-macro-support-0.2.130",
+        "contents": "{\"package\": \"7ee02243e690d838d8614750216a99a50c90d06273916bfe0fc863c708b95fe1\", \"files\": {}}",
+        "dest": "cargo/wasm-bindgen-macro-support-0.2.131",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasm-bindgen-shared/wasm-bindgen-shared-0.2.130.crate",
-        "sha256": "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e",
-        "dest": "cargo/wasm-bindgen-shared-0.2.130"
+        "url": "https://static.crates.io/crates/wasm-bindgen-shared/wasm-bindgen-shared-0.2.131.crate",
+        "sha256": "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4",
+        "dest": "cargo/wasm-bindgen-shared-0.2.131"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e\", \"files\": {}}",
-        "dest": "cargo/wasm-bindgen-shared-0.2.130",
+        "contents": "{\"package\": \"dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4\", \"files\": {}}",
+        "dest": "cargo/wasm-bindgen-shared-0.2.131",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -5813,14 +5787,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/web-sys/web-sys-0.3.107.crate",
-        "sha256": "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88",
-        "dest": "cargo/web-sys-0.3.107"
+        "url": "https://static.crates.io/crates/web-sys/web-sys-0.3.108.crate",
+        "sha256": "9c9d4be7b2cd23cc3846041f92aad9858065ac34a8c384770c82e5f6a5a2f937",
+        "dest": "cargo/web-sys-0.3.108"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88\", \"files\": {}}",
-        "dest": "cargo/web-sys-0.3.107",
+        "contents": "{\"package\": \"9c9d4be7b2cd23cc3846041f92aad9858065ac34a8c384770c82e5f6a5a2f937\", \"files\": {}}",
+        "dest": "cargo/web-sys-0.3.108",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -6359,14 +6333,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/yt-dlp/yt-dlp-2.11.1.crate",
-        "sha256": "55e9c57932209274e22592c415478b7df835e8b1cc25036a56331d52e79f6072",
-        "dest": "cargo/yt-dlp-2.11.1"
+        "url": "https://static.crates.io/crates/yt-dlp/yt-dlp-2.11.2.crate",
+        "sha256": "d6be8d529bdff7521c5abe064f53e25c2cc8de484f98f39b5893c05eec617de5",
+        "dest": "cargo/yt-dlp-2.11.2"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"55e9c57932209274e22592c415478b7df835e8b1cc25036a56331d52e79f6072\", \"files\": {}}",
-        "dest": "cargo/yt-dlp-2.11.1",
+        "contents": "{\"package\": \"d6be8d529bdff7521c5abe064f53e25c2cc8de484f98f39b5893c05eec617de5\", \"files\": {}}",
+        "dest": "cargo/yt-dlp-2.11.2",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -6489,14 +6463,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/zip/zip-9.10.0.crate",
-        "sha256": "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304",
-        "dest": "cargo/zip-9.10.0"
+        "url": "https://static.crates.io/crates/zip/zip-9.10.1.crate",
+        "sha256": "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611",
+        "dest": "cargo/zip-9.10.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304\", \"files\": {}}",
-        "dest": "cargo/zip-9.10.0",
+        "contents": "{\"package\": \"2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611\", \"files\": {}}",
+        "dest": "cargo/zip-9.10.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -6541,40 +6515,40 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/zstd/zstd-0.14.5.crate",
-        "sha256": "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80",
-        "dest": "cargo/zstd-0.14.5"
+        "url": "https://static.crates.io/crates/zstd/zstd-0.14.6.crate",
+        "sha256": "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f",
+        "dest": "cargo/zstd-0.14.6"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80\", \"files\": {}}",
-        "dest": "cargo/zstd-0.14.5",
+        "contents": "{\"package\": \"d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f\", \"files\": {}}",
+        "dest": "cargo/zstd-0.14.6",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/zstd-safe/zstd-safe-8.4.0.crate",
-        "sha256": "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793",
-        "dest": "cargo/zstd-safe-8.4.0"
+        "url": "https://static.crates.io/crates/zstd-safe/zstd-safe-8.5.0.crate",
+        "sha256": "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc",
+        "dest": "cargo/zstd-safe-8.5.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793\", \"files\": {}}",
-        "dest": "cargo/zstd-safe-8.4.0",
+        "contents": "{\"package\": \"0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc\", \"files\": {}}",
+        "dest": "cargo/zstd-safe-8.5.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/zstd-sys/zstd-sys-2.2.0+zstd.1.6.0.crate",
-        "sha256": "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160",
-        "dest": "cargo/zstd-sys-2.2.0+zstd.1.6.0"
+        "url": "https://static.crates.io/crates/zstd-sys/zstd-sys-2.2.1+zstd.1.6.0.crate",
+        "sha256": "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127",
+        "dest": "cargo/zstd-sys-2.2.1+zstd.1.6.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160\", \"files\": {}}",
-        "dest": "cargo/zstd-sys-2.2.0+zstd.1.6.0",
+        "contents": "{\"package\": \"f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127\", \"files\": {}}",
+        "dest": "cargo/zstd-sys-2.2.1+zstd.1.6.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {

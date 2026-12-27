@@ -17,7 +17,7 @@ fn parse_local_playlist(bytes: &[u8]) -> broadcast_hls::MediaPlaylist {
     .expect("parse local playlist")
 }
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -6219,6 +6219,22 @@ async fn spawn_held_live_fixture(
     tokio::sync::watch::Sender<bool>,
     tokio::task::JoinHandle<()>,
 ) {
+    let held_paths = [held_path.to_string()];
+    let (base_url, release_tx, _requests, server) =
+        spawn_held_live_fixture_with_paths(files, &held_paths, expected_requests).await;
+    (base_url, release_tx, server)
+}
+
+async fn spawn_held_live_fixture_with_paths(
+    files: HashMap<String, Vec<u8>>,
+    held_paths: &[String],
+    expected_requests: usize,
+) -> (
+    Url,
+    tokio::sync::watch::Sender<bool>,
+    Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
     use tokio::io::AsyncWriteExt as _;
 
     assert!(
@@ -6229,14 +6245,16 @@ async fn spawn_held_live_fixture(
         expected_requests >= files.len(),
         "live fixture request count cannot be smaller than its resource set"
     );
-    let held_path = held_path.to_string();
+    let held_paths: HashSet<String> = held_paths.iter().cloned().collect();
     let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("bind live fixture server");
     let address = listener
         .local_addr()
         .expect("read live fixture server address");
+    let server_requests = Arc::clone(&requests);
     let server = tokio::spawn(async move {
         let mut handlers = Vec::with_capacity(expected_requests);
         for _ in 0..expected_requests {
@@ -6245,11 +6263,12 @@ async fn spawn_held_live_fixture(
                 .await
                 .expect("accept live fixture request");
             let request_path = read_fixture_request_path(&mut socket).await;
+            server_requests.fetch_add(1, std::sync::atomic::Ordering::Release);
             let body = files
                 .get(&request_path)
                 .unwrap_or_else(|| panic!("unexpected live fixture path: {request_path}"))
                 .clone();
-            let held = request_path == held_path;
+            let held = held_paths.contains(&request_path);
             let mut release_rx = release_rx.clone();
             handlers.push(tokio::spawn(async move {
                 if held {
@@ -6277,7 +6296,7 @@ async fn spawn_held_live_fixture(
     });
     let base_url =
         Url::parse(&format!("http://{address}/")).expect("build live fixture server URL");
-    (base_url, release_tx, server)
+    (base_url, release_tx, requests, server)
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -6322,7 +6341,7 @@ async fn apply_live_hls_and_observe_growing_part(
     }
     assert!(
         observed,
-        "the visible destination part must grow after the first completed live HLS unit, before the rest of the window is delivered"
+        "the visible destination part must grow after the first completed connection-sized batch, before the remaining window resources are delivered"
     );
     release
         .send(true)
@@ -6360,6 +6379,111 @@ fn install_live_video_destination(
         filename: crate::manifest_destination::TrackKind::Video.part_filename(format),
     };
     (destination_part, part, destination_root)
+}
+
+
+#[tokio::test]
+async fn live_hls_fetches_a_connection_sized_batch_concurrently() {
+    let root = TempRoot::new("live-hls-batched-fetch");
+    let video_dir = root.path().join("video");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create live HLS video staging");
+
+    let make_segment = |seed: u8| {
+        let mut bytes = vec![seed; 188];
+        bytes[0] = 0x47;
+        bytes
+    };
+    let bodies = [make_segment(11), make_segment(22), make_segment(33)];
+    let body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n#EXTINF:4,\n702.ts\n";
+    let mut plan =
+        crate::manifest::plan_hls_media_playlist("https://origin.example.test/live.m3u8", body)
+            .expect("plan three-unit live HLS snapshot");
+    let paths = plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.path().to_string())
+        .collect::<Vec<_>>();
+    let files = paths
+        .iter()
+        .cloned()
+        .zip(bodies.iter().cloned())
+        .collect::<HashMap<_, _>>();
+    let (base_url, release_tx, requests, server) =
+        spawn_held_live_fixture_with_paths(files, &paths[..2], 3).await;
+    localize_live_plan_resources(&mut plan, &base_url);
+
+    let (destination_part, visible_part, _destination_root) = install_live_video_destination(
+        &root,
+        "live-batched-output",
+        762,
+        crate::manifest_destination::TrackFileFormat::Ts,
+    );
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let mut track = load_live_hls_track(&plan, &video_dir)
+        .await
+        .expect("load batched live HLS track");
+    track.destination_part = Some(destination_part);
+    let transfer = LiveManifestTransfer {
+        client: &client,
+        resource_retry_client: None,
+        origin_context: None,
+        emulated: None,
+        concurrency: 2,
+        tx: &tx,
+        downloaded: &downloaded,
+    };
+
+    let apply = apply_live_hls_snapshot(&transfer, &plan, &mut track, &mut abort, 0);
+    tokio::pin!(apply);
+    let mut apply_result = None;
+    let second_request_started = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            tokio::select! {
+                result = &mut apply, if apply_result.is_none() => {
+                    apply_result = Some(result);
+                    return false;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    if requests.load(std::sync::atomic::Ordering::Acquire) >= 2 {
+                        return true;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    let _ = release_tx.send(true);
+    let outcome = match apply_result {
+        Some(result) => result.expect("apply the batched live HLS snapshot"),
+        None => apply.await.expect("apply the batched live HLS snapshot"),
+    };
+    tokio::time::timeout(FIXTURE_TIMEOUT, server)
+        .await
+        .expect("batched live fixture server timed out")
+        .expect("batched live fixture server task failed");
+
+    assert!(
+        second_request_started,
+        "both first-batch requests must start before either response is released"
+    );
+    assert_eq!(requests.load(std::sync::atomic::Ordering::Acquire), 3);
+    assert_eq!(outcome, LiveHlsSnapshotOutcome::Committed);
+    let mut expected = Vec::new();
+    for segment in &bodies {
+        expected.extend_from_slice(segment);
+    }
+    assert_eq!(
+        tokio::fs::read(&visible_part)
+            .await
+            .expect("read batched live HLS destination part"),
+        expected
+    );
 }
 
 #[tokio::test]
@@ -6525,7 +6649,8 @@ async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_com
     };
     let first_body = make_transport_stream(11);
     let second_body = make_transport_stream(22);
-    let initial_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n";
+    let third_body = make_transport_stream(33);
+    let initial_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n#EXTINF:4,\n702.ts\n";
     let mut initial_plan = crate::manifest::plan_hls_media_playlist(
         "https://origin.example.test/live.m3u8",
         initial_body,
@@ -6539,8 +6664,9 @@ async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_com
     let files = HashMap::from([
         (segment_paths[0].clone(), first_body.clone()),
         (segment_paths[1].clone(), second_body.clone()),
+        (segment_paths[2].clone(), third_body.clone()),
     ]);
-    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &segment_paths[1], 2).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &segment_paths[2], 3).await;
     localize_live_plan_resources(&mut initial_plan, &base_url);
 
     let (destination_part, visible_part, _destination_root) = install_live_video_destination(
@@ -6566,6 +6692,8 @@ async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_com
         tx: &tx,
         downloaded: &downloaded,
     };
+    let mut first_batch = first_body.clone();
+    first_batch.extend_from_slice(&second_body);
     let outcome = apply_live_hls_and_observe_growing_part(
         &transfer,
         &initial_plan,
@@ -6573,11 +6701,11 @@ async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_com
         &mut abort,
         0,
         &visible_part,
-        &first_body,
+        &first_batch,
         &release_tx,
     )
     .await
-    .expect("capture and append the initial live HLS window");
+    .expect("capture and append the first live HLS batch");
     assert_eq!(outcome, LiveHlsSnapshotOutcome::Committed);
     tokio::time::timeout(FIXTURE_TIMEOUT, server)
         .await
@@ -6586,6 +6714,7 @@ async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_com
 
     let mut expected = first_body;
     expected.extend_from_slice(&second_body);
+    expected.extend_from_slice(&third_body);
     assert_eq!(
         tokio::fs::read(&visible_part)
             .await
@@ -6608,7 +6737,7 @@ async fn live_hls_delta_reload_grows_visible_destination_before_full_fetch_compl
         .expect("create live delta video staging");
 
     let initial_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:2,\n700.ts\n#EXTINF:2,\n701.ts\n#EXTINF:2,\n702.ts\n";
-    let delta_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:2,\n703.ts\n#EXTINF:2,\n704.ts\n";
+    let delta_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.0\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:2,\n703.ts\n#EXTINF:2,\n704.ts\n#EXTINF:2,\n705.ts\n";
     let mut initial_plan = crate::manifest::plan_hls_media_playlist(
         "https://origin.example.test/live.m3u8",
         initial_body,
@@ -6627,6 +6756,7 @@ async fn live_hls_delta_reload_grows_visible_destination_before_full_fetch_compl
     let delta_bodies = [
         b"live-delta-segment-703".to_vec(),
         b"live-delta-segment-704".to_vec(),
+        b"live-delta-segment-705".to_vec(),
     ];
     let mut files = HashMap::new();
     for (resource, body) in initial_plan.resources.iter().zip(initial_bodies.iter()) {
@@ -6635,16 +6765,16 @@ async fn live_hls_delta_reload_grows_visible_destination_before_full_fetch_compl
     let mut held_path = String::new();
     for (resource, body) in delta_plan.resources.iter().zip(delta_bodies.iter()) {
         let path = resource.url.path().to_string();
-        if path.ends_with("/704.ts") {
+        if path.ends_with("/705.ts") {
             held_path = path.clone();
         }
         files.insert(path, body.clone());
     }
     assert!(
         !held_path.is_empty(),
-        "delta fixture must hold the second new segment"
+        "delta fixture must hold the third new segment"
     );
-    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 5).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 6).await;
     localize_live_plan_resources(&mut initial_plan, &base_url);
     localize_live_plan_resources(&mut delta_plan, &base_url);
 
@@ -6689,6 +6819,7 @@ async fn live_hls_delta_reload_grows_visible_destination_before_full_fetch_compl
     );
     let mut delta_prefix = initial_expected.clone();
     delta_prefix.extend_from_slice(&delta_bodies[0]);
+    delta_prefix.extend_from_slice(&delta_bodies[1]);
     let outcome = apply_live_hls_and_observe_growing_part(
         &transfer,
         &delta_plan,
@@ -6707,14 +6838,14 @@ async fn live_hls_delta_reload_grows_visible_destination_before_full_fetch_compl
         .expect("live delta fixture server timed out")
         .expect("live delta fixture server task failed");
     let mut expected = delta_prefix;
-    expected.extend_from_slice(&delta_bodies[1]);
+    expected.extend_from_slice(&delta_bodies[2]);
     assert_eq!(
         tokio::fs::read(&visible_part)
             .await
             .expect("read completed live delta destination part"),
         expected
     );
-    assert_eq!(track.accumulator.segment_count(), 5);
+    assert_eq!(track.accumulator.segment_count(), 6);
 }
 
 #[tokio::test]
@@ -6726,6 +6857,7 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         .expect("create live LL-HLS part staging");
     let first_body = b"live-ll-part-five-zero".to_vec();
     let second_body = b"live-ll-part-five-one".to_vec();
+    let third_body = b"live-ll-part-five-two".to_vec();
     let body = br#"#EXTM3U
 #EXT-X-VERSION:9
 #EXT-X-TARGETDURATION:2
@@ -6734,6 +6866,7 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
 #EXT-X-PART-INF:PART-TARGET=0.5
 #EXT-X-PART:DURATION=0.5,URI="5.0.ts",INDEPENDENT=YES
 #EXT-X-PART:DURATION=0.5,URI="5.1.ts"
+#EXT-X-PART:DURATION=0.5,URI="5.2.ts"
 "#;
     let mut plan =
         crate::manifest::plan_hls_media_playlist("https://origin.example.test/live.m3u8", body)
@@ -6746,8 +6879,9 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
     let files = HashMap::from([
         (part_paths[0].clone(), first_body.clone()),
         (part_paths[1].clone(), second_body.clone()),
+        (part_paths[2].clone(), third_body.clone()),
     ]);
-    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &part_paths[1], 2).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &part_paths[2], 3).await;
     localize_live_plan_resources(&mut plan, &base_url);
 
     let (destination_part, visible_part, _destination_root) = install_live_video_destination(
@@ -6773,6 +6907,8 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         tx: &tx,
         downloaded: &downloaded,
     };
+    let mut first_batch = first_body.clone();
+    first_batch.extend_from_slice(&second_body);
     let outcome = apply_live_hls_and_observe_growing_part(
         &transfer,
         &plan,
@@ -6780,11 +6916,11 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         &mut abort,
         0,
         &visible_part,
-        &first_body,
+        &first_batch,
         &release_tx,
     )
     .await
-    .expect("stage and append live LL-HLS parts");
+    .expect("stage and append the first LL-HLS part batch");
     assert_eq!(outcome, LiveHlsSnapshotOutcome::Committed);
     tokio::time::timeout(FIXTURE_TIMEOUT, server)
         .await
@@ -6792,13 +6928,14 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         .expect("live LL-HLS part server task failed");
     let mut expected = first_body;
     expected.extend_from_slice(&second_body);
+    expected.extend_from_slice(&third_body);
     assert_eq!(
         tokio::fs::read(&visible_part)
             .await
             .expect("read completed live LL-HLS destination part"),
         expected
     );
-    assert_eq!(track.accumulator.segment_count(), 2);
+    assert_eq!(track.accumulator.segment_count(), 3);
 }
 
 #[tokio::test]
@@ -6811,7 +6948,8 @@ async fn live_fmp4_grows_visible_destination_before_full_fetch_completes() {
     let init_body = vec![0x00; 16];
     let first_body = vec![0x11; 32];
     let second_body = vec![0x22; 48];
-    let body = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n700.m4s\n#EXTINF:4,\n701.m4s\n";
+    let third_body = vec![0x33; 56];
+    let body = b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n700.m4s\n#EXTINF:4,\n701.m4s\n#EXTINF:4,\n702.m4s\n";
     let mut plan =
         crate::manifest::plan_hls_media_playlist("https://origin.example.test/live.m3u8", body)
             .expect("plan live fMP4 snapshot");
@@ -6821,8 +6959,10 @@ async fn live_fmp4_grows_visible_destination_before_full_fetch_completes() {
         let path = resource.url.path().to_string();
         let body = if resource.kind == HlsResourceKind::InitMap {
             init_body.clone()
-        } else if path.ends_with("/701.m4s") {
+        } else if path.ends_with("/702.m4s") {
             held_path = path.clone();
+            third_body.clone()
+        } else if path.ends_with("/701.m4s") {
             second_body.clone()
         } else {
             first_body.clone()
@@ -6831,9 +6971,9 @@ async fn live_fmp4_grows_visible_destination_before_full_fetch_completes() {
     }
     assert!(
         !held_path.is_empty(),
-        "fMP4 fixture must hold the second media segment"
+        "fMP4 fixture must hold the third media segment"
     );
-    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 3).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 4).await;
     localize_live_plan_resources(&mut plan, &base_url);
 
     let (destination_part, visible_part, _destination_root) = install_live_video_destination(
@@ -6855,12 +6995,13 @@ async fn live_fmp4_grows_visible_destination_before_full_fetch_completes() {
         resource_retry_client: None,
         origin_context: None,
         emulated: None,
-        concurrency: 3,
+        concurrency: 2,
         tx: &tx,
         downloaded: &downloaded,
     };
     let mut first_expected = init_body;
     first_expected.extend_from_slice(&first_body);
+    first_expected.extend_from_slice(&second_body);
     let outcome = apply_live_hls_and_observe_growing_part(
         &transfer,
         &plan,
@@ -6872,14 +7013,14 @@ async fn live_fmp4_grows_visible_destination_before_full_fetch_completes() {
         &release_tx,
     )
     .await
-    .expect("append the live fMP4 init and first segment");
+    .expect("append the live fMP4 init and first batch");
     assert_eq!(outcome, LiveHlsSnapshotOutcome::Committed);
     tokio::time::timeout(FIXTURE_TIMEOUT, server)
         .await
         .expect("live fMP4 fixture server timed out")
         .expect("live fMP4 fixture server task failed");
     let mut expected = first_expected;
-    expected.extend_from_slice(&second_body);
+    expected.extend_from_slice(&third_body);
     assert_eq!(
         tokio::fs::read(&visible_part)
             .await
@@ -6916,15 +7057,17 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
     const IV: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7];
     let first_plaintext = b"live-aes128-first-segment";
     let second_plaintext = b"live-aes128-second-segment";
+    let third_plaintext = b"live-aes128-third-segment";
     let first_ciphertext = encrypt_segment(&KEY, &IV, first_plaintext);
     let second_ciphertext = encrypt_segment(&KEY, &IV, second_plaintext);
+    let third_ciphertext = encrypt_segment(&KEY, &IV, third_plaintext);
 
     let root = TempRoot::new("live-aes128-incremental");
     let video_dir = root.path().join("video");
     tokio::fs::create_dir_all(&video_dir)
         .await
         .expect("create live AES-128 video staging");
-    let body = b"#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000007\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n";
+    let body = b"#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000007\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n#EXTINF:4,\n702.ts\n";
     let mut plan =
         crate::manifest::plan_hls_media_playlist("https://origin.example.test/live.m3u8", body)
             .expect("plan live AES-128 MPEG-TS snapshot");
@@ -6934,8 +7077,10 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
         let path = resource.url.path().to_string();
         let body = if resource.kind == HlsResourceKind::Key {
             KEY.to_vec()
-        } else if path.ends_with("/701.ts") {
+        } else if path.ends_with("/702.ts") {
             held_path = path.clone();
+            third_ciphertext.clone()
+        } else if path.ends_with("/701.ts") {
             second_ciphertext.clone()
         } else {
             first_ciphertext.clone()
@@ -6944,9 +7089,9 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
     }
     assert!(
         !held_path.is_empty(),
-        "AES-128 fixture must hold the second encrypted segment"
+        "AES-128 fixture must hold the third encrypted segment"
     );
-    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 3).await;
+    let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 4).await;
     localize_live_plan_resources(&mut plan, &base_url);
 
     let (destination_part, visible_part, _destination_root) = install_live_video_destination(
@@ -6968,10 +7113,12 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
         resource_retry_client: None,
         origin_context: None,
         emulated: None,
-        concurrency: 3,
+        concurrency: 2,
         tx: &tx,
         downloaded: &downloaded,
     };
+    let mut first_batch_plaintext = first_plaintext.to_vec();
+    first_batch_plaintext.extend_from_slice(second_plaintext);
     let outcome = apply_live_hls_and_observe_growing_part(
         &transfer,
         &plan,
@@ -6979,11 +7126,11 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
         &mut abort,
         0,
         &visible_part,
-        first_plaintext,
+        &first_batch_plaintext,
         &release_tx,
     )
     .await
-    .expect("decrypt and append the first live AES-128 segment");
+    .expect("decrypt and append the first live AES-128 batch");
     assert_eq!(outcome, LiveHlsSnapshotOutcome::Committed);
     tokio::time::timeout(FIXTURE_TIMEOUT, server)
         .await
@@ -6991,6 +7138,7 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
         .expect("live AES-128 fixture server task failed");
     let mut expected = first_plaintext.to_vec();
     expected.extend_from_slice(second_plaintext);
+    expected.extend_from_slice(third_plaintext);
     assert_eq!(
         tokio::fs::read(&visible_part)
             .await
@@ -6999,7 +7147,10 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
     );
     assert_eq!(
         downloaded.load(std::sync::atomic::Ordering::Relaxed),
-        (KEY.len() + first_ciphertext.len() + second_ciphertext.len()) as u64
+        (KEY.len()
+            + first_ciphertext.len()
+            + second_ciphertext.len()
+            + third_ciphertext.len()) as u64
     );
 }
 

@@ -850,9 +850,10 @@ mod tests {
             .await
             .expect_err("the fourth consecutive rejection must not start another handshake");
         assert!(
-            error.to_string().contains("budget"),
-            "expected the bounded retry budget to refuse another handshake: {error}"
+            matches!(&error, EmulatedSendError::BudgetExhausted),
+            "the spent retry budget must retain its policy-specific error variant"
         );
+        assert_eq!(error.to_string(), "The browser-emulated retry budget is spent");
         assert!(
             !resolution_hits
                 .lock()

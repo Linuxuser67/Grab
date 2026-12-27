@@ -430,6 +430,11 @@ impl OrderedTrackWriter {
         if !safe_filename(filename) || resources.iter().any(|name| !safe_filename(name)) {
             return Err("The manifest track contains an unsafe staging filename".to_string());
         }
+        #[cfg(test)]
+        if append_only && destination_part.is_some() {
+            APPENDABLE_DESTINATION_WRITER_OPEN_COUNT
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut unique = std::collections::HashSet::with_capacity(resources.len());
         if resources.iter().any(|name| !unique.insert(name)) {
             return Err("The manifest track contains duplicate resource identities".to_string());

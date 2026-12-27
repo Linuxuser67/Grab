@@ -813,6 +813,7 @@ async fn hls_inspection_rejects_dns_answers_that_rebind_to_loopback() {
 
 #[tokio::test]
 async fn accepts_loopback_host_without_origin() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     // Unauthenticated: waits for the user's confirmation.
@@ -833,6 +834,7 @@ async fn accepts_loopback_host_without_origin() {
 
 #[tokio::test]
 async fn accepts_localhost_name_and_extension_origins() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("localhost:{}", srv.port);
     for origin in [
@@ -1806,6 +1808,7 @@ async fn cookieless_handoff_blocks_same_host_fallback_until_new_jar() {
 
 #[tokio::test]
 async fn pending_confirmation_cap_rejects_a_dialog_flood() {
+    let _guard = exclusive().await;
     let mut srv = start_with_cap(4, test_pairing(), Duration::from_secs(5), 1).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let task = tokio::spawn({
@@ -2619,11 +2622,13 @@ async fn invalid_replay_metadata_falls_back_to_confirmation() {
             .send(HandoffOutcome::Queued)
             .unwrap();
         assert_eq!(status(&task.await.unwrap()), "200");
+        crate::extension_server::reset_add_rate_limiter();
     }
 }
 
 #[tokio::test]
 async fn authenticated_handoff_replay_requires_confirmation() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let mut nonce_bytes = [0u8; 16];
@@ -2680,6 +2685,7 @@ async fn authenticated_handoff_replay_requires_confirmation() {
 
 #[tokio::test]
 async fn authenticated_nonce_stays_reserved_after_queue_full_requires_confirmation_on_replay() {
+    let _guard = exclusive().await;
     let mut srv = start(1).await;
     let host = format!("127.0.0.1:{}", srv.port);
 
@@ -2874,6 +2880,7 @@ fn add_confirming(port: u16) -> tokio::task::JoinHandle<String> {
 
 #[tokio::test]
 async fn confirm_waits_for_the_answer_and_reports_approval() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let task = add_confirming(srv.port);
     let handoff = srv.rx.recv().await.expect("handoff");
@@ -2950,6 +2957,7 @@ async fn confirm_failed_returns_conflict_and_drops_cookies() {
 
 #[tokio::test]
 async fn unauthenticated_handoff_waits_for_confirmation() {
+    let _guard = exclusive().await;
     // No token, no ?confirm=1: must still wait for the user's answer.
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
@@ -2975,6 +2983,7 @@ async fn unauthenticated_handoff_waits_for_confirmation() {
 
 #[tokio::test]
 async fn unauthenticated_handoff_decline_returns_conflict() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let task = tokio::spawn(async move {
@@ -3105,6 +3114,7 @@ async fn unauthenticated_decline_and_approval_preserve_the_staged_entry() {
 
 #[tokio::test]
 async fn confirm_treats_an_unanswered_decision_as_declined() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let task = add_confirming(srv.port);
     drop(srv.rx.recv().await.expect("handoff").decision);
@@ -3211,6 +3221,7 @@ async fn connection_timeout_closes_a_stalled_request_body() {
 
 #[tokio::test]
 async fn confirm_times_out_when_nobody_answers() {
+    let _guard = exclusive().await;
     let mut srv = start_with(4, test_pairing(), Duration::from_millis(50)).await;
     let task = add_confirming(srv.port);
     let _pending = srv.rx.recv().await.expect("handoff");
@@ -3219,6 +3230,7 @@ async fn confirm_times_out_when_nobody_answers() {
 
 #[tokio::test]
 async fn confirm_timeout_releases_the_pending_slot() {
+    let _guard = exclusive().await;
     let mut srv = start_with_cap(4, test_pairing(), Duration::from_millis(50), 1).await;
     let first = add_confirming(srv.port);
     let _pending = srv.rx.recv().await.expect("handoff");
@@ -3328,6 +3340,7 @@ fn old_add_body_without_captions_still_parses() {
 
 #[tokio::test]
 async fn unpaired_manifest_hint_is_dropped_before_handoff_routing() {
+    let _guard = exclusive().await;
     let mut srv = start(4).await;
     let host = format!("127.0.0.1:{}", srv.port);
     let body = r#"{"url":"https://example.com/hls/playlist.txt","manifest_hint":"hls"}"#;

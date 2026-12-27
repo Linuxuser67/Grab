@@ -9302,6 +9302,17 @@ segment.ts
             .commit_update_with_budget(continued_update, 0, 0)
             .expect("commit the exact-next no-overlap reload");
 
+        let later_gap = plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:220\n#EXTINF:4,\n220.ts\n",
+        )
+        .expect("later forward gap after resumed media was committed");
+        assert_eq!(
+            restored.prepare_update(&later_gap).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a committed resumed segment consumes the one-time journal recovery"
+        );
+
         let captured = restored
             .local_playlist
             .as_ref()

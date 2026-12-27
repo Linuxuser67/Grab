@@ -576,6 +576,54 @@ fn preserve_captured_or_fail_apply(
         .map(LiveHlsApplyOutcome::Snapshot)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveHlsCommitOutcome {
+    Committed,
+    ContinuityLost,
+}
+
+/// Commit an accepted snapshot and persist the authoritative local playlist.
+///
+/// The incremental and whole-window paths intentionally keep their distinct
+/// fetching, resource validation, stop/recovery, and destination-append order.
+/// Only their durable accumulator commit and playlist persistence are shared.
+async fn commit_live_hls_update(
+    track: &mut LiveHlsTrack,
+    update: crate::manifest::HlsLiveUpdate,
+    added_resource_bytes: u64,
+    other_rendition_bytes: u64,
+    playlist_url: &Url,
+) -> Result<LiveHlsCommitOutcome, ManifestRunError> {
+    match track.accumulator.commit_update_with_budget(
+        update,
+        added_resource_bytes,
+        other_rendition_bytes,
+    ) {
+        Ok(()) => {}
+        Err(crate::manifest::ManifestError::LiveCaptureLimit) => {
+            tracing::warn!(
+                playlist = %diagnostic_url(playlist_url),
+                "live HLS capture reached a configured resource limit; preserving captured media"
+            );
+            return Ok(LiveHlsCommitOutcome::ContinuityLost);
+        }
+        Err(error) if track.accumulator.segment_count() > 0 => {
+            tracing::warn!(
+                playlist = %diagnostic_url(playlist_url),
+                error = %error,
+                "live HLS commit is no longer supported; preserving captured media"
+            );
+            return Ok(LiveHlsCommitOutcome::ContinuityLost);
+        }
+        Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
+    }
+
+    write_live_playlist(&track.directory, &track.accumulator)
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    Ok(LiveHlsCommitOutcome::Committed)
+}
+
 async fn recover_staged_live_hls_prefix(
     track: &mut LiveHlsTrack,
     mut update: crate::manifest::HlsLiveUpdate,
@@ -1020,36 +1068,22 @@ async fn apply_live_hls_snapshot_step(
                     }
                     Err(error) => return Err(error),
                 };
-            match track.accumulator.commit_update_with_budget(
+            match commit_live_hls_update(
+                track,
                 prefix_update,
                 added_resource_bytes,
                 other_rendition_bytes,
-            ) {
-                Ok(()) => {}
-                Err(crate::manifest::ManifestError::LiveCaptureLimit) => {
-                    tracing::warn!(
-                        playlist = %diagnostic_url(&playlist_url),
-                        "live HLS capture reached a configured resource limit; preserving captured media"
-                    );
+                &playlist_url,
+            )
+            .await?
+            {
+                LiveHlsCommitOutcome::Committed => {}
+                LiveHlsCommitOutcome::ContinuityLost => {
                     return Ok(LiveHlsApplyOutcome::Snapshot(
                         LiveHlsSnapshotOutcome::ContinuityLost,
                     ));
                 }
-                Err(error) if track.accumulator.segment_count() > 0 => {
-                    tracing::warn!(
-                        playlist = %diagnostic_url(&playlist_url),
-                        error = %error,
-                        "live HLS commit is no longer supported; preserving captured media"
-                    );
-                    return Ok(LiveHlsApplyOutcome::Snapshot(
-                        LiveHlsSnapshotOutcome::ContinuityLost,
-                    ));
-                }
-                Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
             }
-            write_live_playlist(&track.directory, &track.accumulator)
-                .await
-                .map_err(ManifestRunError::Failed)?;
             if let Some(intent) = append_live_hls_destination_part_with_writers(
                 track,
                 &mut destination_writers,
@@ -1272,36 +1306,22 @@ async fn apply_live_hls_snapshot_step(
             }
         }
     }
-    match track.accumulator.commit_update_with_budget(
+    match commit_live_hls_update(
+        track,
         update,
         added_resource_bytes,
         other_rendition_bytes,
-    ) {
-        Ok(()) => {}
-        Err(crate::manifest::ManifestError::LiveCaptureLimit) => {
-            tracing::warn!(
-                playlist = %diagnostic_url(&playlist_url),
-                "live HLS capture reached a configured resource limit; preserving captured media"
-            );
+        &playlist_url,
+    )
+    .await?
+    {
+        LiveHlsCommitOutcome::Committed => {}
+        LiveHlsCommitOutcome::ContinuityLost => {
             return Ok(LiveHlsApplyOutcome::Snapshot(
                 LiveHlsSnapshotOutcome::ContinuityLost,
             ));
         }
-        Err(error) if track.accumulator.segment_count() > 0 => {
-            tracing::warn!(
-                playlist = %diagnostic_url(&playlist_url),
-                error = %error,
-                "live HLS commit is no longer supported; preserving captured media"
-            );
-            return Ok(LiveHlsApplyOutcome::Snapshot(
-                LiveHlsSnapshotOutcome::ContinuityLost,
-            ));
-        }
-        Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
     }
-    write_live_playlist(&track.directory, &track.accumulator)
-        .await
-        .map_err(ManifestRunError::Failed)?;
     // Delta-skip eligibility and the reload-stall grace are based on durable
     // local state, not on an HTTP response that may not have been committed.
     track.last_successful_playlist_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
@@ -6764,6 +6784,58 @@ mod live_subtitle_tests {
             fields.last().copied(),
             Some("1"),
             "the journal must seal the kept prefix: {journal:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod live_hls_shared_commit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shared_commit_flow_persists_successive_live_hls_snapshots() {
+        let directory = tempfile::tempdir().expect("create live HLS commit staging");
+        let first_plan = crate::manifest::plan_hls_media_playlist(
+            "https://origin.example.test/live.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n",
+        )
+        .expect("plan first live HLS snapshot");
+        let next_plan = crate::manifest::plan_hls_media_playlist(
+            "https://origin.example.test/live.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n",
+        )
+        .expect("plan next live HLS snapshot");
+        let mut track = load_live_hls_track(&first_plan, directory.path())
+            .await
+            .expect("load initial live HLS track");
+
+        let first_update = track
+            .accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare first live HLS snapshot");
+        assert_eq!(
+            commit_live_hls_update(&mut track, first_update, 188, 0, &first_plan.playlist_url,)
+                .await
+                .expect("commit first live HLS snapshot"),
+            LiveHlsCommitOutcome::Committed
+        );
+
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("prepare next live HLS snapshot");
+        assert_eq!(
+            commit_live_hls_update(&mut track, next_update, 188, 0, &next_plan.playlist_url,)
+                .await
+                .expect("commit next live HLS snapshot"),
+            LiveHlsCommitOutcome::Committed
+        );
+        assert_eq!(track.accumulator.segment_count(), 2);
+        assert!(
+            tokio::fs::metadata(directory.path().join("local.m3u8"))
+                .await
+                .is_ok(),
+            "each shared commit must persist the updated local playlist"
         );
     }
 }

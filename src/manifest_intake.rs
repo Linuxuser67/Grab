@@ -5024,15 +5024,15 @@ video.m3u8
 
     #[test]
     fn manifest_body_sniffing_recovers_manifest_signatures_from_binary_prefixes() {
-        let mut hls = b"\\x89PNG\\r\\n\\x1a\\n".to_vec();
-        hls.extend_from_slice(b"#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n");
+        let mut hls = b"\x89PNG\r\n\x1a\n".to_vec();
+        hls.extend_from_slice(b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n");
         assert_eq!(
             sniff_manifest_kind(&hls),
             Some(crate::media_types::ManifestKind::Hls),
             "a bounded binary prefix must not hide an otherwise valid HLS playlist"
         );
 
-        let mut dash = b"GIF89a\\0\\0".to_vec();
+        let mut dash = b"GIF89a\0\0".to_vec();
         dash.extend_from_slice(
             br#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#,
         );
@@ -5047,7 +5047,7 @@ video.m3u8
     fn manifest_body_sniffing_recovers_entire_base64_encoded_manifests() {
         use base64::Engine as _;
 
-        let hls = b"#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n";
+        let hls = b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n";
         let encoded_hls = base64::engine::general_purpose::STANDARD.encode(hls);
         assert_eq!(
             sniff_manifest_kind(encoded_hls.as_bytes()),
@@ -5064,7 +5064,7 @@ video.m3u8
 
     #[test]
     fn manifest_body_sniffing_recovers_manifest_parts_from_multipart_responses() {
-        let body = b"--grab-boundary\\r\\nContent-Type: image/png\\r\\n\\r\\nnot an image\\r\\n--grab-boundary\\r\\nContent-Type: application/octet-stream\\r\\n\\r\\n#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n\\r\\n--grab-boundary--\\r\\n";
+        let body = b"--grab-boundary\r\nContent-Type: image/png\r\n\r\nnot an image\r\n--grab-boundary\r\nContent-Type: application/octet-stream\r\n\r\n#EXTM3U\n#EXT-X-TARGETDURATION:6\n\r\n--grab-boundary--\r\n";
         assert_eq!(
             sniff_manifest_kind(body),
             Some(crate::media_types::ManifestKind::Hls),

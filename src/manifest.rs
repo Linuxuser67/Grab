@@ -1449,6 +1449,139 @@ impl HlsLiveUpdate {
         self.changed = !self.new_segments.is_empty() || !self.resources.is_empty();
         true
     }
+
+    /// Resource filenames required by each newly added unit, in order.
+    ///
+    /// Standard updates carry their per-segment dependency lists directly;
+    /// LL-HLS units derive theirs from the new segment entries (the LL
+    /// planner rejects non-NONE keys, so no key dependency is missed).
+    pub(crate) fn unit_resource_names(&self) -> Vec<Vec<String>> {
+        if let Some(names) = self.new_segment_resource_names.as_ref() {
+            return names.clone();
+        }
+        self.new_segments
+            .iter()
+            .map(|segment| {
+                segment_resource_filenames(segment, None)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Split off the leading `unit_count` new units as their own update.
+    ///
+    /// The receiver keeps the remaining units, so a caller can commit and
+    /// append each completed run while the rest of the window is still being
+    /// fetched.
+    pub(crate) fn take_unit_prefix(&mut self, unit_count: usize) -> Option<Self> {
+        let all_names = self.unit_resource_names();
+        if unit_count == 0
+            || unit_count > self.new_segments.len()
+            || self.new_segments.len() != self.new_segment_epochs.len()
+            || all_names.len() != self.new_segments.len()
+        {
+            return None;
+        }
+        if let HlsLiveUpdateKind::LowLatency { new_unit_ids, .. } = &self.kind
+            && new_unit_ids.len() != self.new_segments.len()
+        {
+            return None;
+        }
+        let prefix_names: HashSet<String> = all_names
+            .iter()
+            .take(unit_count)
+            .flatten()
+            .cloned()
+            .collect();
+        let original_new_names: HashSet<String> = self.new_resource_names.iter().cloned().collect();
+        let new_segments: Vec<MediaSegment> = self.new_segments.drain(..unit_count).collect();
+        let new_segment_epochs: Vec<u64> = self.new_segment_epochs.drain(..unit_count).collect();
+        let prefix_segment_resource_names = self
+            .new_segment_resource_names
+            .as_mut()
+            .map(|names| names.drain(..unit_count).collect::<Vec<_>>());
+        let prefix_unit_ids = match &mut self.kind {
+            HlsLiveUpdateKind::LowLatency { new_unit_ids, .. } => {
+                Some(new_unit_ids.drain(..unit_count).collect::<Vec<_>>())
+            }
+            HlsLiveUpdateKind::Standard => None,
+        };
+        let mut prefix_resources = Vec::new();
+        let resources = std::mem::take(&mut self.resources);
+        for resource in resources {
+            if prefix_names.contains(resource.filename.as_str()) {
+                prefix_resources.push(resource);
+            } else {
+                self.resources.push(resource);
+            }
+        }
+        let prefix_new_names: Vec<String> = prefix_resources
+            .iter()
+            .filter(|resource| original_new_names.contains(&resource.filename))
+            .map(|resource| resource.filename.clone())
+            .collect();
+        self.new_resource_names = self
+            .resources
+            .iter()
+            .filter(|resource| original_new_names.contains(&resource.filename))
+            .map(|resource| resource.filename.clone())
+            .collect();
+        let rest_names: HashSet<String> = self
+            .unit_resource_names()
+            .into_iter()
+            .flatten()
+            .chain(
+                self.resources
+                    .iter()
+                    .map(|resource| resource.filename.clone()),
+            )
+            .collect();
+        self.referenced_resources
+            .retain(|name| rest_names.contains(name));
+        let mut prefix_referenced: Vec<String> = Vec::new();
+        for name in prefix_names
+            .iter()
+            .chain(prefix_resources.iter().map(|r| &r.filename))
+        {
+            if !prefix_referenced.contains(name) {
+                prefix_referenced.push(name.clone());
+            }
+        }
+        let rest_has_units = !self.new_segments.is_empty();
+        let kind = match &self.kind {
+            HlsLiveUpdateKind::Standard => HlsLiveUpdateKind::Standard,
+            HlsLiveUpdateKind::LowLatency {
+                standard_segments, ..
+            } => HlsLiveUpdateKind::LowLatency {
+                new_unit_ids: prefix_unit_ids.unwrap_or_default(),
+                standard_segments: *standard_segments,
+            },
+        };
+        let prefix = HlsLiveUpdate {
+            resources: prefix_resources,
+            changed: !new_segments.is_empty(),
+            end_list: self.end_list && !rest_has_units,
+            initial_playlist: self.initial_playlist.take(),
+            new_segments,
+            new_segment_epochs,
+            new_segment_resource_names: prefix_segment_resource_names,
+            referenced_resources: prefix_referenced,
+            new_resource_names: prefix_new_names,
+            missed_source_segments: self.missed_source_segments.take(),
+            media_sequence: self.media_sequence,
+            target_duration: self.target_duration,
+            init_map_encrypted: self.init_map_encrypted,
+            rebased_after_journal_gap: std::mem::replace(
+                &mut self.rebased_after_journal_gap,
+                false,
+            ),
+            resume_epoch_mapping: self.resume_epoch_mapping.take(),
+            kind,
+        };
+        Some(prefix)
+    }
 }
 
 /// One consecutive standard-HLS run that can be written to an independent part.

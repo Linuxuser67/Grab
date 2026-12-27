@@ -827,6 +827,28 @@ async fn apply_live_hls_snapshot_step(
         };
         let mut remaining = resources;
         for names in unit_names {
+            if let Ok(intent) = abort.try_recv() {
+                if intent == crate::video::StopIntent::Finish {
+                    recover_staged_live_hls_prefix(
+                        track,
+                        update,
+                        other_rendition_bytes,
+                        &playlist_url,
+                    )
+                    .await?;
+                    let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
+                    let append_outcome =
+                        append_live_hls_destination_part(track, &mut append_abort).await?;
+                    if let Some(append_intent) = append_outcome {
+                        return Ok(LiveHlsApplyOutcome::Snapshot(
+                            LiveHlsSnapshotOutcome::Stopped(append_intent),
+                        ));
+                    }
+                }
+                return Ok(LiveHlsApplyOutcome::Snapshot(
+                    LiveHlsSnapshotOutcome::Stopped(intent),
+                ));
+            }
             let wanted: HashSet<&str> = names.iter().map(String::as_str).collect();
             let (unit_resources, rest): (Vec<Resource>, Vec<Resource>) = remaining
                 .into_iter()

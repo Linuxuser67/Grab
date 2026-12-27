@@ -193,7 +193,7 @@ static HLS_INSPECTION_RATE_LIMITER: LazyLock<Mutex<TokenBucket>> =
 static HELLO_RATE_LIMITER: LazyLock<Mutex<TokenBucket>> =
     LazyLock::new(|| Mutex::new(TokenBucket::new(HELLO_BURST)));
 
-/ Test-only state for proving /add refuses unauthenticated requests before
+/// Test-only state for proving /add refuses unauthenticated requests before
 /// reserving confirmation slots. The handler intentionally does not use this
 /// bucket until the implementation commit.
 #[cfg(test)]

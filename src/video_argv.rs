@@ -681,10 +681,6 @@ pub(crate) fn live_capture_argv(
 /// delay, so anything larger is corruption. `NOPTS` is left untouched.
 const LIVE_REMUX_PTS_DTS_BSF: &str = "setts=pts='if(eq(DTS,NOPTS),PTS,if(eq(PTS,NOPTS),PTS,DTS+(PTS-DTS)*lt(abs(PTS-DTS),54000000)))'";
 
-/// ffmpeg argv remuxing a stopped live capture into the finished file (stream-copy + faststart). Pure.
-/// `page_url` is stamped into `comment`: the live leg never gets `--embed-metadata`, so this is its only provenance.
-/// `dest` is the `.part` remux target: ffmpeg can't guess a container from that name, so `-f`
-/// is pinned from the real extension underneath it.
 /// Page URL value for an `-metadata comment=` argument.
 ///
 /// Control characters (CR/LF/ESC) cannot survive inside an ffmpeg metadata
@@ -697,6 +693,10 @@ fn comment_metadata_value(page_url: &str) -> String {
         .collect()
 }
 
+/// ffmpeg argv remuxing a stopped live capture into the finished file (stream-copy + faststart). Pure.
+/// `page_url` is stamped into `comment`: the live leg never gets `--embed-metadata`, so this is its only provenance.
+/// `dest` is the `.part` remux target: ffmpeg can't guess a container from that name, so `-f`
+/// is pinned from the real extension underneath it.
 pub(crate) fn live_remux_argv(
     ts_path: &Path,
     dest: &Path,

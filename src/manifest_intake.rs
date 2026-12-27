@@ -561,9 +561,17 @@ fn multipart_manifest_parts(body: &[u8]) -> Vec<&[u8]> {
         let payload_start = header_end + separator_len;
         let mut next_boundary = None;
         for index in payload_start..body.len().saturating_sub(marker.len()).saturating_add(1) {
-            if body.get(index..index + marker.len()) == Some(marker.as_slice()) &&
-                (index == 0 || body[index - 1] == b'\n')
+            if body.get(index..index + marker.len()) != Some(marker.as_slice()) ||
+                (index != 0 && body[index - 1] != b'\n')
             {
+                continue;
+            }
+            let after_marker = index + marker.len();
+            let is_delimiter_line = body.get(after_marker..).is_some_and(|tail| {
+                tail.is_empty() || tail.starts_with(b"\r\n") ||
+                    tail.starts_with(b"\n") || tail.starts_with(b"--")
+            });
+            if is_delimiter_line {
                 next_boundary = Some(index);
                 break;
             }
@@ -1581,9 +1589,9 @@ async fn lookup_with_client_policy(
         .as_ref()
         .map_or(body.as_slice(), |(_, normalized)| normalized.as_ref());
     if body.len() > MAX_MANIFEST_BYTES {
-        return Err(ManifestIntakeError::Unsupported(
-            "The normalized stream manifest exceeds its byte limit".to_string(),
-        ));
+        return Err(ManifestIntakeError::Unsupported(gettext(
+            "The normalized stream manifest exceeds its byte limit",
+        )));
     }
     let kind = manifest_kind_for_response(manifest_kind_hint, body, manifest_hint)?;
     let manifest = match kind {
@@ -5297,7 +5305,7 @@ video.m3u8
 
     #[test]
     fn manifest_body_sniffing_recovers_manifest_parts_from_multipart_responses() {
-        let body = b"--grab-boundary\r\nContent-Type: image/png\r\n\r\nnot an image\r\n--grab-boundary\r\nContent-Type: application/octet-stream\r\n\r\n#EXTM3U\n#EXT-X-TARGETDURATION:6\n\r\n--grab-boundary--\r\n";
+        let body = b"--grab-boundary\r\nContent-Type: image/png\r\n\r\nnot an image\r\n--grab-boundary\r\nContent-Type: application/octet-stream\r\n\r\n#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n--grab-boundary-extra.ts\n\r\n--grab-boundary--\r\n";
         assert_eq!(
             sniff_manifest_kind(body),
             Some(crate::media_types::ManifestKind::Hls),
@@ -5308,7 +5316,7 @@ video.m3u8
         assert_eq!(kind, crate::media_types::ManifestKind::Hls);
         assert_eq!(
             normalized.as_ref(),
-            b"#EXTM3U\n#EXT-X-TARGETDURATION:6",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n--grab-boundary-extra.ts",
             "the downloader must receive only the HLS part, not MIME boundaries"
         );
     }

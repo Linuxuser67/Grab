@@ -123,7 +123,29 @@ fn rename_source_if_identity_matches(
         ));
     }
     before_rename();
-    crate::file_names::rename_noreplace_same_device(source, destination)
+    crate::file_names::rename_noreplace_same_device(source, destination)?;
+
+    if let Err(error) = verify_destination_identity(destination, expected) {
+        // The source path may have been replaced after the pre-rename check.
+        // Restore the entry without clobbering a newly-created source path.
+        // Never delete an inode that this publication did not verify.
+        match crate::file_names::rename_noreplace_same_device(destination, source) {
+            Ok(()) => {}
+            Err(restore_error) if restore_error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(restore_error) => {
+                tracing::warn!(
+                    source = %source.display(),
+                    destination = %destination.display(),
+                    error = %error,
+                    restore_error = %restore_error,
+                    "could not restore a replaced staged source after publication identity mismatch"
+                );
+            }
+        }
+        return Err(error);
+    }
+
+    Ok(())
 }
 
 /// Open the staged source without occupying an async runtime worker.

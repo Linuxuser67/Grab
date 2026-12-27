@@ -1695,8 +1695,7 @@ impl LiveHlsDestinationPartWriters {
         mode: LiveHlsDestinationWriterMode,
     ) -> Result<(), ManifestRunError> {
         if self.mode != Some(mode) {
-            finish_open_live_hls_destination_part_writers(std::mem::take(&mut self.open))
-                .await?;
+            finish_open_live_hls_destination_part_writers(std::mem::take(&mut self.open)).await?;
             self.completed_parts.clear();
             self.mode = Some(mode);
         }

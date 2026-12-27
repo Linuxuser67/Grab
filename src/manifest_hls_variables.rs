@@ -11,7 +11,9 @@ use broadcast_hls::{Define, MediaPlaylist};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
-use super::{BROADCAST_HLS_PARSE_LIMITS, MAX_MANIFEST_BYTES, ManifestError};
+use super::{
+    BROADCAST_HLS_PARSE_LIMITS, MAX_MANIFEST_BYTES, ManifestError, hls_parser_diagnostic,
+};
 
 const MAX_VARIABLES: usize = 128;
 
@@ -46,7 +48,8 @@ pub(super) fn expand_media_playlist_with_imports(
     }
     let parsed = MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| {
         ManifestError::Parse(format!(
-            "could not parse HLS variable declarations: {error}"
+            "could not parse HLS variable declarations: {}",
+            hls_parser_diagnostic(&error)
         ))
     })?;
     if parsed.defines.len() > MAX_VARIABLES {
@@ -400,7 +403,8 @@ pub(super) fn expand_master_playlist_with_variables(
     let parsed = MediaPlaylist::parse(&definition_playlist, &BROADCAST_HLS_PARSE_LIMITS).map_err(
         |error| {
             ManifestError::Parse(format!(
-                "could not parse HLS master-playlist variable declarations: {error}"
+                "could not parse HLS master-playlist variable declarations: {}",
+            hls_parser_diagnostic(&error)
             ))
         },
     )?;

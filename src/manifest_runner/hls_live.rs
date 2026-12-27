@@ -3027,7 +3027,11 @@ pub(super) async fn run_live_hls_tracks(
                     error = %error,
                     "live HLS audio rendition is no longer supported; preserving video capture"
                 );
-                return_live_hls_capture!(LiveHlsCaptureOutcome::FinishVideoOnly, live_capture_output(&video, audio.as_ref()),);
+                return_live_hls_capture_with_audio!(
+                    LiveHlsCaptureOutcome::FinishVideoOnly,
+                    live_capture_output(&video, Some(&*track)),
+                    track
+                );
             }
             Err(error) => return Err(error),
             Ok(outcome) => outcome,
@@ -3042,19 +3046,31 @@ pub(super) async fn run_live_hls_tracks(
             }
             LiveHlsSnapshotOutcome::RetryScheduled => {}
             LiveHlsSnapshotOutcome::Stopped(intent) => {
-                return_live_hls_capture!(stop_capture_outcome(intent), live_capture_output(&video, audio.as_ref()),);
+                return_live_hls_capture_with_audio!(
+                    stop_capture_outcome(intent),
+                    live_capture_output(&video, Some(&*track)),
+                    track
+                );
             }
             LiveHlsSnapshotOutcome::ReloadStalled => {
-                return_live_hls_capture!(live_hls_reload_stall_outcome(video.accumulator.segment_count()), live_capture_output(&video, audio.as_ref()),);
+                return_live_hls_capture_with_audio!(
+                    live_hls_reload_stall_outcome(video.accumulator.segment_count()),
+                    live_capture_output(&video, Some(&*track)),
+                    track
+                );
             }
             LiveHlsSnapshotOutcome::ContinuityLost => {
-                return_live_hls_capture_result!(finish_after_live_hls_continuity_loss(
-                    &video,
-                    staging_dir,
-                    downloaded,
-                    tx,
-                    live_capture_output(&video, audio.as_ref()),
-                ).await?);
+                return_live_hls_capture_result_with_audio!(
+                    finish_after_live_hls_continuity_loss(
+                        &video,
+                        staging_dir,
+                        downloaded,
+                        tx,
+                        live_capture_output(&video, Some(&*track)),
+                    )
+                    .await?,
+                    track
+                );
             }
         }
     }

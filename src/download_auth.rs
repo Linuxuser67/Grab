@@ -518,11 +518,7 @@ fn replace_delimited(text: &str, secret: &str) -> String {
             continue;
         }
         // Advance one character so overlapping occurrences are also tested.
-        search_from = start
-            + text[start..]
-                .chars()
-                .next()
-                .map_or(1, char::len_utf8);
+        search_from = start + text[start..].chars().next().map_or(1, char::len_utf8);
     }
     output.push_str(&text[last_end..]);
     output
@@ -1261,7 +1257,10 @@ mod tests {
     #[test]
     fn replace_delimited_redacts_every_eligible_occurrence() {
         assert_eq!(replace_delimited("cat!cat", "cat"), "(redacted)!(redacted)");
-        assert_eq!(replace_delimited("(cat)(cat)", "cat"), "((redacted))((redacted))");
+        assert_eq!(
+            replace_delimited("(cat)(cat)", "cat"),
+            "((redacted))((redacted))"
+        );
     }
 
     #[test]

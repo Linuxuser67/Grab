@@ -685,6 +685,18 @@ const LIVE_REMUX_PTS_DTS_BSF: &str = "setts=pts='if(eq(DTS,NOPTS),PTS,if(eq(PTS,
 /// `page_url` is stamped into `comment`: the live leg never gets `--embed-metadata`, so this is its only provenance.
 /// `dest` is the `.part` remux target: ffmpeg can't guess a container from that name, so `-f`
 /// is pinned from the real extension underneath it.
+/// Page URL value for an `-metadata comment=` argument.
+///
+/// Control characters (CR/LF/ESC) cannot survive inside an ffmpeg metadata
+/// value; strip them so a hostile page URL cannot break the comment line.
+fn comment_metadata_value(page_url: &str) -> String {
+    page_url
+        .trim()
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect()
+}
+
 pub(crate) fn live_remux_argv(
     ts_path: &Path,
     dest: &Path,
@@ -742,7 +754,7 @@ pub(crate) fn live_remux_argv(
         // Rebase negative or discontinuous input timestamps for the MP4 muxer.
         argv.extend(["-avoid_negative_ts".to_string(), "make_zero".to_string()]);
     }
-    let page_url = page_url.trim();
+    let page_url = comment_metadata_value(page_url);
     if !page_url.is_empty() {
         argv.extend(["-metadata".to_string(), format!("comment={page_url}")]);
     }
@@ -991,11 +1003,7 @@ pub(crate) fn dash_merge_argv(
         "-movflags".to_string(),
         "+faststart".to_string(),
     ]);
-    let page_url = page_url
-        .trim()
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect::<String>();
+    let page_url = comment_metadata_value(page_url);
     if !page_url.is_empty() {
         argv.extend(["-metadata".to_string(), format!("comment={page_url}")]);
     }

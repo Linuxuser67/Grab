@@ -4061,6 +4061,25 @@ fn live_argv_pins_planner_id_in_mpegts() {
 }
 
 #[test]
+fn live_remux_argv_strips_control_characters_from_the_metadata_comment() {
+    let argv = live_remux_argv(
+        std::path::Path::new("/tmp/st/grab-1.mp4.part"),
+        std::path::Path::new("/tmp/st/final.mp4.part"),
+        false,
+        false,
+        false,
+        " https://x.com/watch?v=abc\r\n\u{1b}[31m ",
+    );
+    assert_eq!(
+        argv.windows(2)
+            .find(|pair| pair[0] == "-metadata")
+            .map(|pair| pair[1].as_str()),
+        Some("comment=https://x.com/watch?v=abc[31m"),
+        "the provenance comment must not carry control characters"
+    );
+}
+
+#[test]
 fn live_remux_argv_copies_with_fixup_and_carries_provenance() {
     // Preserve normal input stream mapping, stream-copy, ADTS fixup, faststart.
     // Dests are the `.part` remux targets production passes: ffmpeg can't guess a

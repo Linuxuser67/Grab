@@ -3473,8 +3473,7 @@ async fn dynamic_dash_refresh_failure_preserves_staged_media_after_part_retireme
     initial_urls.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     initial_urls.dedup_by(|left, right| left.as_str() == right.as_str());
     let files = fixture_files(&fixture_dir, &initial_urls);
-    let (initial_base, initial_server) =
-        spawn_fixture_server(files, initial_urls.len()).await;
+    let (initial_base, initial_server) = spawn_fixture_server(files, initial_urls.len()).await;
     for resource in &mut initial.resources {
         resource.url = loopback_resource_url(&initial_base, &resource.url);
     }
@@ -3524,8 +3523,7 @@ async fn dynamic_dash_refresh_failure_preserves_staged_media_after_part_retireme
     // A retired destination part has no committed destination prefix. The
     // source segments remain staged and must still protect the capture.
     track.state.destination_retired = true;
-    let saved_state =
-        serde_json::to_vec(&track.state).expect("serialize retired DASH journal");
+    let saved_state = serde_json::to_vec(&track.state).expect("serialize retired DASH journal");
     tokio::fs::write(video_dir.join(DASH_LIVE_STATE_NAME), saved_state)
         .await
         .expect("persist retired DASH journal");

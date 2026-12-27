@@ -624,7 +624,6 @@ async fn commit_live_hls_update(
     Ok(LiveHlsCommitOutcome::Committed)
 }
 
-
 async fn recover_staged_live_hls_prefix(
     track: &mut LiveHlsTrack,
     mut update: crate::manifest::HlsLiveUpdate,
@@ -6692,4 +6691,3 @@ mod live_hls_shared_commit_tests {
         );
     }
 }
-

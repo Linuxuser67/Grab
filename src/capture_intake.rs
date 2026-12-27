@@ -1,12 +1,10 @@
 //! Validate browser-recorded media before it enters the download queue.
 
-use std::path::PathBuf;
-
 /// Maximum size of one browser recording upload (128 MiB).
 pub(crate) const MAX_CAPTURE_BYTES: usize = 128 * 1024 * 1024;
 
 /// Domain-separation context for the paired recording-upload MAC.
-pub(crate) const CAPTURE_CONTEXT: &[u8] = b"grab-capture\\0";
+pub(crate) const CAPTURE_CONTEXT: &[u8] = b"grab-capture\0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CaptureFormat {
@@ -52,7 +50,7 @@ pub(crate) struct CapturedMedia {
 pub(crate) fn detect_capture_format(mime_type: &str, prefix: &[u8]) -> Option<CaptureFormat> {
     let format = CaptureFormat::from_mime_type(mime_type)?;
     let signature_matches = match format {
-        CaptureFormat::Webm => prefix.starts_with(b"\\x1a\\x45\\xdf\\xa3"),
+        CaptureFormat::Webm => prefix.starts_with(b"\x1a\x45\xdf\xa3"),
         CaptureFormat::Mp4 => prefix.get(4..8) == Some(b"ftyp"),
     };
     signature_matches.then_some(format)
@@ -88,7 +86,7 @@ mod tests {
     #[test]
     fn accepts_webm_recordings_by_ebml_signature() {
         assert_eq!(
-            detect_capture_format("video/webm;codecs=vp9", b"\\x1a\\x45\\xdf\\xa3\\x93webm"),
+            detect_capture_format("video/webm;codecs=vp9", b"\x1a\x45\xdf\xa3\x93webm"),
             Some(CaptureFormat::Webm),
         );
     }
@@ -96,7 +94,7 @@ mod tests {
     #[test]
     fn accepts_mp4_recordings_by_ftyp_box() {
         assert_eq!(
-            detect_capture_format("video/mp4", b"\\x00\\x00\\x00\\x18ftypisom"),
+            detect_capture_format("video/mp4", b"\x00\x00\x00\x18ftypisom"),
             Some(CaptureFormat::Mp4),
         );
     }
@@ -104,7 +102,7 @@ mod tests {
     #[test]
     fn rejects_mime_signature_mismatches_and_unknown_containers() {
         assert_eq!(
-            detect_capture_format("video/mp4", b"\\x1a\\x45\\xdf\\xa3"),
+            detect_capture_format("video/mp4", b"\x1a\x45\xdf\xa3"),
             None,
         );
         assert_eq!(
@@ -112,7 +110,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            detect_capture_format("video/x-matroska", b"\\x1a\\x45\\xdf\\xa3"),
+            detect_capture_format("video/x-matroska", b"\x1a\x45\xdf\xa3"),
             None,
         );
     }

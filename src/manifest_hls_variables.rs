@@ -11,7 +11,7 @@ use broadcast_hls::{Define, MediaPlaylist};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
-use super::{BROADCAST_HLS_PARSE_LIMITS, MAX_MANIFEST_BYTES, ManifestError};
+use super::{BROADCAST_HLS_PARSE_LIMITS, MAX_MANIFEST_BYTES, ManifestError, hls_parser_diagnostic};
 
 const MAX_VARIABLES: usize = 128;
 
@@ -46,7 +46,8 @@ pub(super) fn expand_media_playlist_with_imports(
     }
     let parsed = MediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| {
         ManifestError::Parse(format!(
-            "could not parse HLS variable declarations: {error}"
+            "could not parse HLS variable declarations: {}",
+            hls_parser_diagnostic(&error)
         ))
     })?;
     if parsed.defines.len() > MAX_VARIABLES {
@@ -400,7 +401,8 @@ pub(super) fn expand_master_playlist_with_variables(
     let parsed = MediaPlaylist::parse(&definition_playlist, &BROADCAST_HLS_PARSE_LIMITS).map_err(
         |error| {
             ManifestError::Parse(format!(
-                "could not parse HLS master-playlist variable declarations: {error}"
+                "could not parse HLS master-playlist variable declarations: {}",
+                hls_parser_diagnostic(&error)
             ))
         },
     )?;
@@ -432,6 +434,67 @@ mod tests {
     use super::*;
 
     const BASE: &str = "https://cdn.example.test/live/index.m3u8";
+
+    #[test]
+    fn variable_parser_errors_do_not_echo_signed_playlist_values() {
+        let media = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-DEFINE:NAME="prefix",VALUE="media"
+#EXT-X-PART:DURATION=not-a-duration,URI="https://cdn.example/part?token=secret"
+#EXTINF:4,
+segment.ts
+"#;
+        let raw_media_error = MediaPlaylist::parse(
+            std::str::from_utf8(media).expect("media playlist is UTF-8"),
+            &BROADCAST_HLS_PARSE_LIMITS,
+        )
+        .expect_err("the malformed PART duration must fail the typed parser");
+        assert!(
+            raw_media_error.to_string().contains("token=secret"),
+            "fixture must exercise the upstream line-echoing diagnostic"
+        );
+        let media_error = expand_media_playlist_with_imports(BASE, media, &[])
+            .expect_err("malformed variable playlist must be rejected");
+        assert!(
+            !media_error.to_string().contains("token=secret"),
+            "variable parser errors must not expose signed URLs: {media_error}"
+        );
+
+        let definition =
+            r#"#EXT-X-DEFINE:NAME="token",VALUE="https://cdn.example/segment?token=secret"#;
+        let synthetic_media = format!(
+            r#"#EXTM3U
+#EXT-X-VERSION:8
+#EXT-X-TARGETDURATION:1
+{definition}
+#EXTINF:1,
+placeholder.ts
+#EXT-X-ENDLIST
+"#
+        );
+        let raw_master_error = MediaPlaylist::parse(&synthetic_media, &BROADCAST_HLS_PARSE_LIMITS)
+            .expect_err("malformed DEFINE must fail the typed parser");
+        assert!(
+            raw_master_error.to_string().contains("token=secret"),
+            "fixture must include the signed DEFINE value in the upstream diagnostic"
+        );
+        let master = format!(
+            r#"#EXTM3U
+{definition}
+#EXT-X-STREAM-INF:BANDWIDTH=1000000
+stream.m3u8
+"#
+        );
+        let master_error = expand_master_playlist_with_variables(
+            "https://cdn.example.test/master.m3u8",
+            master.as_bytes(),
+        )
+        .expect_err("malformed master variable declarations must be rejected");
+        assert!(
+            !master_error.to_string().contains("token=secret"),
+            "master variable parser errors must not expose signed values: {master_error}"
+        );
+    }
 
     #[test]
     fn expands_master_variables_in_variant_and_rendition_uris() {

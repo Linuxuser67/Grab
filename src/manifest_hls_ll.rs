@@ -718,7 +718,10 @@ pub(crate) fn plan_hls_media_playlist(
         hls_discontinuity_tag_counts(body)?;
     let playlist = LlMediaPlaylist::parse(parse_text.as_ref(), &BROADCAST_HLS_PARSE_LIMITS)
         .map_err(|error| {
-            ManifestError::Parse(format!("could not parse LL-HLS playlist: {error}"))
+            ManifestError::Parse(format!(
+                "could not parse LL-HLS playlist: {}",
+                super::hls_parser_diagnostic(&error)
+            ))
         })?;
     build_plan(
         manifest_url,
@@ -2034,6 +2037,35 @@ mod tests {
     fn parse_local_playlist(bytes: &[u8]) -> Result<LlMediaPlaylist, String> {
         let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
         LlMediaPlaylist::parse(text, &BROADCAST_HLS_PARSE_LIMITS).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn ll_hls_parser_errors_do_not_echo_signed_resource_urls() {
+        let body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:4
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=not-a-duration,URI="https://cdn.example/part?token=secret"
+#EXTINF:4,
+segment.ts
+"#;
+        let raw_error = LlMediaPlaylist::parse(
+            std::str::from_utf8(body).expect("LL-HLS playlist is UTF-8"),
+            &BROADCAST_HLS_PARSE_LIMITS,
+        )
+        .expect_err("the malformed PART duration must fail the typed parser");
+        assert!(
+            raw_error.to_string().contains("token=secret"),
+            "fixture must exercise the upstream line-echoing diagnostic"
+        );
+
+        let error = plan_hls_media_playlist(BASE, body)
+            .expect_err("malformed LL-HLS playlist must be rejected");
+        assert!(
+            !error.to_string().contains("token=secret"),
+            "LL-HLS parser errors must not expose signed resource URLs: {error}"
+        );
     }
 
     #[test]

@@ -404,7 +404,7 @@ pub(super) fn expand_master_playlist_with_variables(
         |error| {
             ManifestError::Parse(format!(
                 "could not parse HLS master-playlist variable declarations: {}",
-            hls_parser_diagnostic(&error)
+                hls_parser_diagnostic(&error)
             ))
         },
     )?;

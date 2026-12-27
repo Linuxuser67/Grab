@@ -142,7 +142,37 @@ pub(crate) fn fmt_eta(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_rate;
+    use super::{PaceState, live_rate_limit, parse_rate, LIVE_RATE_LIMIT};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    struct RateGuard(Option<u64>);
+
+    impl Drop for RateGuard {
+        fn drop(&mut self) {
+            LIVE_RATE_LIMIT.store(self.0.unwrap_or(0), Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pace_wakes_when_speed_limit_is_removed() {
+        let _guard = RateGuard(live_rate_limit());
+        LIVE_RATE_LIMIT.store(5, Ordering::Relaxed);
+        let mut pace = PaceState::new();
+
+        let remove_limit = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            LIVE_RATE_LIMIT.store(0, Ordering::Relaxed);
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(remove_limit, pace.pace(16 * 1024));
+        })
+        .await;
+        assert!(
+            outcome.is_ok(),
+            "removing the speed limit should wake the paced download"
+        );
+    }
 
     #[test]
     fn parses_binary_and_decimal_rate_suffixes() {

@@ -1540,7 +1540,7 @@ impl HlsLiveUpdate {
             HlsLiveUpdateKind::Standard => HlsLiveUpdateKind::Standard,
             HlsLiveUpdateKind::LowLatency { standard_segments, .. } => {
                 HlsLiveUpdateKind::LowLatency {
-                    new_unit_ids: prefix_unit_ids,
+                    new_unit_ids: prefix_unit_ids.unwrap_or_default(),
                     standard_segments: *standard_segments,
                 }
             }

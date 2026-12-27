@@ -1489,6 +1489,60 @@ impl DownloadManager {
         ))
     }
 
+    /// Publish a validated browser recording as an already-completed queue item.
+    ///
+    /// The staged upload is moved into the configured download directory with
+    /// no-clobber semantics before the completed row is persisted.
+    pub(crate) async fn enqueue_captured_file(
+        self: &Rc<Self>,
+        capture: crate::capture_intake::CapturedMedia,
+    ) -> Result<DownloadItem, String> {
+        let dir = self.resolve_dir(None);
+        let listing_dir = std::path::PathBuf::from(&dir);
+        let validation_dir = dir.clone();
+        let existing = gio::spawn_blocking(move || {
+            if !ensure_contained_parent(&listing_dir, &validation_dir)
+                .map_err(|error| format!("Could not prepare recording destination: {error}"))?
+            {
+                return Err("The recording destination is not a real directory".to_string());
+            }
+            crate::video_staging::try_dir_file_names(&listing_dir)
+                .map_err(|error| format!("Could not inspect recording destination: {error}"))
+        })
+        .await
+        .map_err(|error| format!("Recording destination worker failed: {error:?}"))??;
+
+        let crate::capture_intake::CapturedMedia {
+            path,
+            format,
+            size,
+        } = capture;
+        let requested_name = format!("Grab recording.{}", format.extension());
+        let name = dedupe_filename(&requested_name, |candidate| {
+            let destination = std::path::Path::new(&dir).join(candidate);
+            self.dest_reserved(&destination)
+                || existing.iter().any(|existing_name| existing_name == candidate)
+                || self.items().any(|item| {
+                    item.dest_dir() == dir && item.filename() == candidate
+                })
+        });
+        let destination = std::path::Path::new(&dir).join(&name);
+        gio::spawn_blocking(move || crate::file_names::rename_noreplace(path.as_ref(), &destination))
+            .await
+            .map_err(|error| format!("Recording publication worker failed: {error:?}"))?
+            .map_err(|error| format!("Could not publish browser recording: {error}"))?;
+
+        let id = self.alloc_id_for_in(&existing);
+        let row_url = format!("https://capture.grab.invalid/recording/{id}");
+        let item = DownloadItem::new(id, &row_url, &name, &dir);
+        item.set_media_mime_type(format.mime_type().to_string());
+        item.set_progress(1.0);
+        item.set_status(DownloadStatus::Done);
+        let item = self.insert(item);
+        self.set_finished_detail(&item, size);
+        Ok(item)
+    }
+
     /// Queue a download after listing its destination off GTK. The
     /// engine refuses a fresh row whose destination already exists, so
     /// duplicates surface as an error instead of scattering ` (1)` copies.

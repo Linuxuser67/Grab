@@ -118,11 +118,7 @@ impl PaceState {
 
     /// Pace against a supplied rate source so the timing logic can be tested
     /// without mutating the process-wide settings atomic.
-    async fn pace_with_rate(
-        &mut self,
-        n: usize,
-        current_rate: impl Fn() -> Option<u64>,
-    ) {
+    async fn pace_with_rate(&mut self, n: usize, current_rate: impl Fn() -> Option<u64>) {
         self.sync_rate(current_rate());
         let Some(rate) = self.rate else {
             return;
@@ -193,9 +189,11 @@ mod tests {
         let outcome = tokio::time::timeout(Duration::from_secs(1), async {
             tokio::join!(
                 remove_limit,
-                pace.pace_with_rate(16 * 1024, move || match rate_for_pacing.load(Ordering::Relaxed) {
-                    0 => None,
-                    rate => Some(rate),
+                pace.pace_with_rate(16 * 1024, move || {
+                    match rate_for_pacing.load(Ordering::Relaxed) {
+                        0 => None,
+                        rate => Some(rate),
+                    }
                 })
             );
         })

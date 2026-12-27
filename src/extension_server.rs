@@ -46,7 +46,7 @@
 
 use axum::{
     Json, Router,
-    body::Bytes,
+    body::{Body, Bytes, to_bytes},
     extract::{DefaultBodyLimit, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
@@ -143,6 +143,11 @@ const HELLO_BURST: f64 = 8.0;
 const MAX_CONCURRENT_HLS_INSPECTIONS: usize = 4;
 static HLS_INSPECTION_SLOTS: LazyLock<Semaphore> =
     LazyLock::new(|| Semaphore::new(MAX_CONCURRENT_HLS_INSPECTIONS));
+/// Keep buffered recordings to two uploads so the 128 MiB body cap has a fixed memory ceiling.
+const MAX_CONCURRENT_CAPTURE_UPLOADS: usize = 2;
+const CAPTURE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+static CAPTURE_UPLOAD_SLOTS: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(MAX_CONCURRENT_CAPTURE_UPLOADS));
 type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Default)]
@@ -2033,6 +2038,8 @@ pub(crate) struct Handoff {
     pub captions: Vec<Caption>,
     /// Authenticated browser HLS/DASH/auto hint. Native intake verifies the protocol body.
     pub manifest_hint: Option<ManifestHint>,
+    /// Optional paired browser recording staged in a private temporary file.
+    pub capture: Option<crate::capture_intake::CapturedMedia>,
     /// GTK closes the dialog at this instant, so it cannot outlive the
     /// server's confirmation window.
     pub expires_at: Option<Instant>,
@@ -2229,6 +2236,7 @@ fn router(state: AppState, port: u16) -> Router {
     Router::new()
         .route("/add", post(handle_add))
         .route("/inspect-hls", post(handle_inspect_hls))
+        .route("/capture", post(handle_capture))
         .route("/hello", get(handle_hello))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         // Outermost: rejected before the body is read.
@@ -2727,6 +2735,7 @@ async fn handle_add(
         generation_at_add,
         captions,
         manifest_hint,
+        capture: None,
         expires_at: wait.then(|| Instant::now() + st.confirm_wait),
     };
     // Stage before queuing: the GTK side may start a probe the moment the
@@ -2848,6 +2857,168 @@ async fn handle_add(
             };
             cookie_report_response(0, status, pairing_stale)
         }
+    }
+}
+
+/// Return exactly one UTF-8 value for a security-sensitive request header.
+fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+/// Stage a complete browser recording in a private temporary file off the async worker.
+async fn stage_capture_file(
+    bytes: Bytes,
+    format: crate::capture_intake::CaptureFormat,
+) -> Result<tempfile::TempPath, String> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write as _;
+
+        let suffix = format!(".{}", format.extension());
+        let mut file = tempfile::Builder::new()
+            .prefix("grab-capture-")
+            .suffix(&suffix)
+            .tempfile()
+            .map_err(|error| format!("Could not create browser recording staging file: {error}"))?;
+        file.write_all(bytes.as_ref())
+            .map_err(|error| format!("Could not write browser recording staging file: {error}"))?;
+        file.as_file()
+            .sync_all()
+            .map_err(|error| format!("Could not flush browser recording staging file: {error}"))?;
+        Ok(file.into_temp_path())
+    })
+    .await
+    .map_err(|error| format!("Browser recording staging worker failed: {error:?}"))?
+}
+
+/// Accept one paired, hash-authenticated browser recording and hand it to the GTK queue.
+async fn handle_capture(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let generation_at_capture = pairing_generation();
+    if single_header(&headers, "content-type")
+        .is_none_or(|value| !value.eq_ignore_ascii_case("application/octet-stream"))
+    {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let Some(pairing) = st.pairing.as_ref() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let (Some(timestamp_text), Some(nonce), Some(mime_type), Some(sha256), Some(token)) = (
+        single_header(&headers, "x-grab-capture-timestamp"),
+        single_header(&headers, "x-grab-capture-nonce"),
+        single_header(&headers, "x-grab-capture-type"),
+        single_header(&headers, "x-grab-capture-sha256"),
+        single_header(&headers, "x-grab-token"),
+    ) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(timestamp_ms) = timestamp_text.parse::<u64>() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if timestamp_ms.to_string() != timestamp_text {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some(message) = crate::capture_intake::capture_auth_message(
+        timestamp_ms,
+        nonce,
+        mime_type,
+        sha256,
+    ) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    // The MAC authenticates the declared SHA-256 before the large body is read.
+    if !pairing.verify_token_with_context(
+        crate::capture_intake::CAPTURE_CONTEXT,
+        message.as_bytes(),
+        token,
+    ) {
+        tracing::warn!("browser recording upload authentication failed");
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(_upload_slot) = CAPTURE_UPLOAD_SLOTS.try_acquire().ok() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    if st.tx.capacity() == 0 {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    if let Err(status) = reserve_handoff_nonce(Some(timestamp_ms), Some(nonce)) {
+        return status.into_response();
+    }
+
+    let bytes = match tokio::time::timeout(
+        CAPTURE_UPLOAD_TIMEOUT,
+        to_bytes(body, crate::capture_intake::MAX_CAPTURE_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "browser recording upload body was rejected");
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
+    if bytes.is_empty() {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    let received_hash = hex_encode(&Sha256::digest(bytes.as_ref()));
+    if !received_hash.eq_ignore_ascii_case(sha256) {
+        tracing::warn!("browser recording upload hash did not match its signed metadata");
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    let Some(format) = crate::capture_intake::detect_capture_format(
+        mime_type,
+        bytes.get(..16).unwrap_or(bytes.as_ref()),
+    ) else {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    };
+    if generation_at_capture != pairing_generation() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let size = match u64::try_from(bytes.len()) {
+        Ok(size) => size,
+        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
+    let path = match stage_capture_file(bytes, format).await {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!(%error, "could not stage browser recording");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    if generation_at_capture != pairing_generation() {
+        drop(path);
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let (decision, answer) = oneshot::channel();
+    let handoff = Handoff {
+        url: String::new(),
+        referer: None,
+        decision: Some(decision),
+        authenticated: true,
+        generation_at_add: generation_at_capture,
+        captions: Vec::new(),
+        manifest_hint: None,
+        capture: Some(crate::capture_intake::CapturedMedia { path, format, size }),
+        expires_at: None,
+    };
+    match st.tx.try_send(handoff) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+        Err(TrySendError::Closed(_)) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+    match tokio::time::timeout(st.confirm_wait, answer).await {
+        Ok(Ok(outcome)) => {
+            let (status, _) = handoff_outcome_response(&outcome);
+            status.into_response()
+        }
+        Ok(Err(_)) => StatusCode::CONFLICT.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
     }
 }
 

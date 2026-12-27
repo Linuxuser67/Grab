@@ -1242,20 +1242,16 @@ async fn apply_live_hls_snapshot_step(
             }
 
             if destination_layout_changed {
-                finish_live_hls_destination_part_writers(
-                    std::mem::take(&mut destination_writers),
-                )
-                .await?;
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
+                    .await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
                     LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
                 ));
             }
 
             if let Some((context, error)) = batch_failure {
-                finish_live_hls_destination_part_writers(
-                    std::mem::take(&mut destination_writers),
-                )
-                .await?;
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
+                    .await?;
                 if matches!(&error, ManifestRunError::Unsupported(_)) {
                     return preserve_captured_or_fail_apply(track, &playlist_url, context, error);
                 }

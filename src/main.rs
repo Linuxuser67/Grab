@@ -2,7 +2,6 @@ mod application;
 mod attempt_gate;
 mod backend_debug;
 mod bounded_file;
-#[cfg(test)]
 mod capture_intake;
 mod caption_intake;
 mod content_range;

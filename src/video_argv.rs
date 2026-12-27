@@ -685,7 +685,7 @@ const LIVE_REMUX_PTS_DTS_BSF: &str = "setts=pts='if(eq(DTS,NOPTS),PTS,if(eq(PTS,
 /// `page_url` is stamped into `comment`: the live leg never gets `--embed-metadata`, so this is its only provenance.
 /// `dest` is the `.part` remux target: ffmpeg can't guess a container from that name, so `-f`
 /// is pinned from the real extension underneath it.
-pub(crate) /// Page URL value for an `-metadata comment=` argument.
+/// Page URL value for an `-metadata comment=` argument.
 ///
 /// Control characters (CR/LF/ESC) cannot survive inside an ffmpeg metadata
 /// value; strip them so a hostile page URL cannot break the comment line.
@@ -697,7 +697,7 @@ fn comment_metadata_value(page_url: &str) -> String {
         .collect()
 }
 
-fn live_remux_argv(
+pub(crate) fn live_remux_argv(
     ts_path: &Path,
     dest: &Path,
     audio_only: bool,

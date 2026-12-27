@@ -6362,6 +6362,144 @@ fn install_live_video_destination(
     (destination_part, part, destination_root)
 }
 
+
+#[tokio::test]
+async fn live_hls_resume_repairs_missing_overlap_before_appending_new_segments() {
+    let root = TempRoot::new("live-hls-repair-resume");
+    let video_dir = root.path().join("video");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create live HLS repair staging");
+
+    let make_segment = |seed: u8| {
+        let mut bytes = vec![seed; 188];
+        bytes[0] = 0x47;
+        bytes
+    };
+    let bodies = [
+        make_segment(41),
+        make_segment(42),
+        make_segment(43),
+        make_segment(44),
+    ];
+    let initial_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n";
+    let current_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n#EXTINF:4,\n702.ts\n#EXTINF:4,\n703.ts\n";
+    let mut initial_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        initial_body,
+    )
+    .expect("plan initial live HLS journal");
+    let mut current_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        current_body,
+    )
+    .expect("plan the resumed overlapping window");
+    let paths = current_plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.path().to_string())
+        .collect::<Vec<_>>();
+    let files = paths
+        .iter()
+        .cloned()
+        .zip(bodies.iter().cloned())
+        .collect::<HashMap<_, _>>();
+    let (base_url, _release_tx, server) =
+        spawn_held_live_fixture(files, "", 5).await;
+    localize_live_plan_resources(&mut initial_plan, &base_url);
+    localize_live_plan_resources(&mut current_plan, &base_url);
+
+    let (destination_part, visible_part, _destination_root) = install_live_video_destination(
+        &root,
+        "live-repair-output",
+        763,
+        crate::manifest_destination::TrackFileFormat::Ts,
+    );
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let transfer = LiveManifestTransfer {
+        client: &client,
+        resource_retry_client: None,
+        origin_context: None,
+        emulated: None,
+        concurrency: 2,
+        tx: &tx,
+        downloaded: &downloaded,
+    };
+    let (_initial_stop_tx, mut initial_abort) = tokio::sync::oneshot::channel();
+    let mut initial_track = load_live_hls_track(&initial_plan, &video_dir)
+        .await
+        .expect("load initial live HLS track");
+    initial_track.destination_part = Some(destination_part.clone());
+    assert_eq!(
+        apply_live_hls_snapshot(&transfer, &initial_plan, &mut initial_track, &mut initial_abort, 0)
+            .await
+            .expect("capture the initial live HLS window"),
+        LiveHlsSnapshotOutcome::Committed
+    );
+    let mut initial_expected = bodies[0].clone();
+    initial_expected.extend_from_slice(&bodies[1]);
+    assert_eq!(
+        tokio::fs::read(&visible_part)
+            .await
+            .expect("read initial visible HLS destination part"),
+        initial_expected
+    );
+
+    let repair_filename = initial_plan
+        .resources
+        .iter()
+        .find(|resource| resource.url.path().ends_with("/701.ts"))
+        .expect("second captured segment resource")
+        .filename
+        .clone();
+    tokio::fs::remove_file(video_dir.join(&repair_filename))
+        .await
+        .expect("remove one staged overlap resource before resume");
+    drop(initial_track);
+
+    let mut restored_track = load_live_hls_track(&current_plan, &video_dir)
+        .await
+        .expect("restore the journal and recognize the missing staged resource");
+    restored_track.destination_part = Some(destination_part);
+    let (_resume_stop_tx, mut resume_abort) = tokio::sync::oneshot::channel();
+    let outcome = apply_live_hls_snapshot(
+        &transfer,
+        &current_plan,
+        &mut restored_track,
+        &mut resume_abort,
+        0,
+    )
+    .await
+    .expect("repair the overlapping resource before appending new media");
+    server.abort();
+    let _ = server.await;
+
+    assert_eq!(
+        outcome,
+        LiveHlsSnapshotOutcome::Committed,
+        "the missing overlap file must be repaired before the new playlist can commit"
+    );
+    assert!(
+        tokio::fs::symlink_metadata(video_dir.join(&repair_filename))
+            .await
+            .is_ok(),
+        "the missing retained segment must be downloaded again under its journal filename"
+    );
+    let mut expected = initial_expected;
+    expected.extend_from_slice(&bodies[2]);
+    expected.extend_from_slice(&bodies[3]);
+    assert_eq!(
+        tokio::fs::read(&visible_part)
+            .await
+            .expect("read repaired live HLS destination part"),
+        expected,
+        "repairing the staged copy must not truncate or duplicate the visible committed prefix"
+    );
+    assert_eq!(restored_track.accumulator.segment_count(), 4);
+}
+
 #[tokio::test]
 async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_completes() {
     let root = TempRoot::new("live-incremental-destination");

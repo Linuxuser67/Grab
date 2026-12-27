@@ -515,6 +515,18 @@ pub(crate) async fn publish(
 
     let source_file = open_regular_file_no_follow_blocking(source).await?;
     let source_identity = identity_from_file(&source_file)?;
+    // Reduce the source swap window: the rename below is still path-based.
+    let source_path = source.to_path_buf();
+    let source_matches = tokio::task::spawn_blocking(move || {
+        identity_from_path(&source_path).map(|actual| actual == source_identity)
+    })
+    .await
+    .map_err(std::io::Error::other)??;
+    if !source_matches {
+        return Err(std::io::Error::other(
+            "The staged output was replaced before publication",
+        ));
+    }
     match crate::file_names::rename_noreplace_same_device(source, destination) {
         Ok(()) => {
             let pending = PendingDestination::new(

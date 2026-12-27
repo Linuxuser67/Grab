@@ -796,7 +796,7 @@ impl OrderedTrackWriter {
                 "Cannot extend a manifest resource plan with an uncommitted resource".to_string(),
             );
         }
-        if resources.len() < self.next_resource_index || !resources.starts_with(&self.resources) {
+        if !resources.starts_with(&self.resources) {
             return Err(
                 "The growing append-only manifest plan changed its existing resource prefix"
                     .to_string(),

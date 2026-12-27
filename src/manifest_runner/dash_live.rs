@@ -903,15 +903,28 @@ fn dash_live_segment_indices(
     indices
 }
 
-/// Whether a dynamic DASH capture already contains media that must be preserved
-/// when a refresh turns out to be unusable (segments, committed resources, or
-/// another rendition's bytes).
+/// Whether this DASH rendition has committed media of its own.
+///
+/// This predicate governs per-track decisions such as retiring a destination
+/// part when the rendition changes initialization.
+fn dash_live_track_has_committed_media(
+    segments: &[DashLiveSegment],
+    committed_resource_count: usize,
+) -> bool {
+    !segments.is_empty() || committed_resource_count > 0
+}
+
+/// Whether a dynamic DASH capture has any committed media across its renditions.
+///
+/// The other rendition matters when deciding whether a failed refresh must
+/// preserve the overall capture, but must not trigger retirement of this track.
 fn dash_live_has_committed_media(
     segments: &[DashLiveSegment],
     committed_resource_count: usize,
     other_rendition_bytes: u64,
 ) -> bool {
-    !segments.is_empty() || committed_resource_count > 0 || other_rendition_bytes > 0
+    dash_live_track_has_committed_media(segments, committed_resource_count)
+        || other_rendition_bytes > 0
 }
 
 pub(super) async fn apply_dash_live_snapshot(
@@ -981,10 +994,9 @@ pub(super) async fn apply_dash_live_snapshot(
                     continue;
                 }
                 if active_initialization.as_deref() != Some(resource.filename.as_str()) {
-                    if dash_live_has_committed_media(
+                    if dash_live_track_has_committed_media(
                         &candidate.segments,
                         track.committed_resource_count,
-                        other_rendition_bytes,
                     ) {
                         tracing::warn!(
                             representation = %plan.representation.live_key,
@@ -1833,6 +1845,37 @@ pub(super) async fn run_live_dash_tracks(
 #[cfg(test)]
 mod dash_live_segment_index_tests {
     use super::*;
+
+    #[test]
+    fn other_rendition_bytes_do_not_retire_an_empty_track_destination_part() {
+        let no_segments: [DashLiveSegment; 0] = [];
+
+        assert!(!dash_live_track_has_committed_media(&no_segments, 0));
+        assert!(
+            dash_live_has_committed_media(&no_segments, 0, 1),
+            "the overall capture still preserves media committed by its other rendition"
+        );
+    }
+
+    #[test]
+    fn a_committed_initialization_resource_counts_as_track_media_without_segments() {
+        let no_segments: [DashLiveSegment; 0] = [];
+
+        assert!(dash_live_track_has_committed_media(&no_segments, 1));
+    }
+
+    #[test]
+    fn committed_segments_count_as_track_media_without_journal_resources() {
+        let segments = [DashLiveSegment {
+            number: 1,
+            filename: "segment-1.m4s".to_string(),
+            period: 0,
+            period_start_ms: 0,
+            duration_ms: 1_000,
+        }];
+
+        assert!(dash_live_track_has_committed_media(&segments, 0));
+    }
 
     #[test]
     fn reload_stall_window_uses_three_update_periods_with_a_floor() {

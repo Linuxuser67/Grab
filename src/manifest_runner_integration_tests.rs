@@ -6504,7 +6504,6 @@ async fn live_hls_resume_repairs_missing_overlap_before_appending_new_segments()
     assert_eq!(restored_track.accumulator.segment_count(), 4);
 }
 
-
 #[cfg(unix)]
 #[tokio::test]
 async fn incremental_live_hls_verifies_only_current_window_resources_between_full_scans() {
@@ -6602,15 +6601,9 @@ async fn incremental_live_hls_verifies_only_current_window_resources_between_ful
     // Keep the 60-second full-resource scan closed for this current-window poll.
     track.last_full_resource_verification = Instant::now();
     let (_next_stop_tx, mut next_abort) = tokio::sync::oneshot::channel();
-    let outcome = apply_live_hls_snapshot(
-        &transfer,
-        &next_plan,
-        &mut track,
-        &mut next_abort,
-        0,
-    )
-    .await
-    .expect("commit a snapshot which no longer references the symlinked old segment");
+    let outcome = apply_live_hls_snapshot(&transfer, &next_plan, &mut track, &mut next_abort, 0)
+        .await
+        .expect("commit a snapshot which no longer references the symlinked old segment");
     wait_for_fixture_server(server).await;
 
     assert_eq!(

@@ -1875,7 +1875,7 @@ async fn append_live_hls_destination_part(
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
-    let mut writers = HashMap::new();
+    let mut writers = LiveHlsDestinationPartWriters::default();
     let outcome = append_live_hls_destination_part_with_writers(track, &mut writers, abort).await?;
     if outcome.is_none() {
         finish_live_hls_destination_part_writers(writers).await?;
@@ -1905,7 +1905,7 @@ async fn append_single_live_hls_destination_part(
     track: &mut LiveHlsTrack,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<Option<crate::video::StopIntent>, ManifestRunError> {
-    let mut writers = HashMap::new();
+    let mut writers = LiveHlsDestinationPartWriters::default();
     let outcome =
         append_single_live_hls_destination_part_with_writers(track, &mut writers, abort).await?;
     if outcome.is_none() {

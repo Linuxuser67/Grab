@@ -2893,11 +2893,7 @@ async fn stage_capture_file(
 }
 
 /// Accept one paired, hash-authenticated browser recording and hand it to the GTK queue.
-async fn handle_capture(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
+async fn handle_capture(State(st): State<AppState>, headers: HeaderMap, body: Body) -> Response {
     let generation_at_capture = pairing_generation();
     if single_header(&headers, "content-type")
         .is_none_or(|value| !value.eq_ignore_ascii_case("application/octet-stream"))
@@ -2922,12 +2918,9 @@ async fn handle_capture(
     if timestamp_ms.to_string() != timestamp_text {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Some(message) = crate::capture_intake::capture_auth_message(
-        timestamp_ms,
-        nonce,
-        mime_type,
-        sha256,
-    ) else {
+    let Some(message) =
+        crate::capture_intake::capture_auth_message(timestamp_ms, nonce, mime_type, sha256)
+    else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     // The MAC authenticates the declared SHA-256 before the large body is read.

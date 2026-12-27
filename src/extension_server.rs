@@ -193,6 +193,28 @@ static HLS_INSPECTION_RATE_LIMITER: LazyLock<Mutex<TokenBucket>> =
 static HELLO_RATE_LIMITER: LazyLock<Mutex<TokenBucket>> =
     LazyLock::new(|| Mutex::new(TokenBucket::new(HELLO_BURST)));
 
+/// Bound confirmation-only Add handoffs so unpaired callers cannot occupy
+/// every GTK confirmation slot with repeated prompts.
+const ADD_RATE_PER_SECOND: f64 = 1.0;
+const ADD_RATE_BURST: f64 = 4.0;
+static ADD_RATE_LIMITER: LazyLock<Mutex<TokenBucket>> =
+    LazyLock::new(|| Mutex::new(TokenBucket::new(ADD_RATE_BURST)));
+
+#[cfg(test)]
+pub(crate) fn exhaust_add_rate_limiter() {
+    if let Ok(mut bucket) = ADD_RATE_LIMITER.lock() {
+        bucket.tokens = 0.0;
+        bucket.updated_at = Instant::now() + Duration::from_secs(3600);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_add_rate_limiter() {
+    if let Ok(mut bucket) = ADD_RATE_LIMITER.lock() {
+        *bucket = TokenBucket::new(ADD_RATE_BURST);
+    }
+}
+
 fn unix_time_ms() -> Option<u64> {
     SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1106,6 +1128,9 @@ fn reset_extension_server_test_state() {
     }
     if let Ok(mut limiter) = HELLO_RATE_LIMITER.lock() {
         *limiter = TokenBucket::new(HELLO_BURST);
+    }
+    if let Ok(mut limiter) = ADD_RATE_LIMITER.lock() {
+        *limiter = TokenBucket::new(ADD_RATE_BURST);
     }
 }
 
@@ -2639,6 +2664,16 @@ async fn handle_add(
             }
         };
     if !authenticated {
+        // Reject confirmation-only callers before reserving a dialog slot
+        // or enqueueing work for the GTK thread.
+        if let Err(status) = reserve_rate_token(
+            &ADD_RATE_LIMITER,
+            ADD_RATE_PER_SECOND,
+            ADD_RATE_BURST,
+            "Add",
+        ) {
+            return status.into_response();
+        }
         captions.clear();
     }
     // Hints share the same trust boundary as cookies and captions.

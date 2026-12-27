@@ -215,21 +215,6 @@ pub(crate) fn reset_add_rate_limiter() {
     }
 }
 
-/// Test-only state for proving /add refuses unauthenticated requests before
-/// reserving confirmation slots. The handler intentionally does not use this
-/// bucket until the implementation commit.
-#[cfg(test)]
-static ADD_RATE_LIMITER: LazyLock<Mutex<TokenBucket>> =
-    LazyLock::new(|| Mutex::new(TokenBucket::new(4.0)));
-
-#[cfg(test)]
-pub(crate) fn exhaust_add_rate_limiter() {
-    if let Ok(mut bucket) = ADD_RATE_LIMITER.lock() {
-        bucket.tokens = 0.0;
-        bucket.updated_at = Instant::now() + Duration::from_secs(3600);
-    }
-}
-
 fn unix_time_ms() -> Option<u64> {
     SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

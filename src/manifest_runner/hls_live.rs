@@ -4663,8 +4663,16 @@ mod destination_part_tests {
             .await
             .expect("persist the valid local playlist prefix");
         let local = String::from_utf8(local).expect("local playlist is UTF-8");
-        assert!(local.contains("7.ts"));
-        assert!(!local.contains("8.ts"));
+        let local_segments = plan.local_playlist().segments.as_slice();
+        assert_eq!(local_segments.len(), 2, "the source plan contains both units");
+        assert!(
+            local.contains(&local_segments[0].uri),
+            "the valid first segment must remain in the local playlist"
+        );
+        assert!(
+            !local.contains(&local_segments[1].uri),
+            "the rejected second segment must not enter the local playlist"
+        );
 
         let part = crate::manifest_destination::part_path(
             staging.path(),

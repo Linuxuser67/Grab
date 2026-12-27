@@ -1050,7 +1050,13 @@ async fn apply_live_hls_snapshot_step(
             write_live_playlist(&track.directory, &track.accumulator)
                 .await
                 .map_err(ManifestRunError::Failed)?;
-            if let Some(intent) = append_live_hls_destination_part_with_writers(track, &mut destination_writers, abort).await? {
+            if let Some(intent) = append_live_hls_destination_part_with_writers(
+                track,
+                &mut destination_writers,
+                abort,
+            )
+            .await?
+            {
                 finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
                     .await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
@@ -1926,7 +1932,8 @@ async fn append_single_live_hls_destination_part_with_writers(
         },
     )
     .await
-    .map_err(ManifestRunError::Failed)? else {
+    .map_err(ManifestRunError::Failed)?
+    else {
         return Ok(None);
     };
     if let Some(transform) = segment_transform {

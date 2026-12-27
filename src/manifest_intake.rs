@@ -5023,6 +5023,56 @@ video.m3u8
     }
 
     #[test]
+    fn manifest_body_sniffing_recovers_manifest_signatures_from_binary_prefixes() {
+        let mut hls = b"\\x89PNG\\r\\n\\x1a\\n".to_vec();
+        hls.extend_from_slice(b"#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n");
+        assert_eq!(
+            sniff_manifest_kind(&hls),
+            Some(crate::media_types::ManifestKind::Hls),
+            "a bounded binary prefix must not hide an otherwise valid HLS playlist"
+        );
+
+        let mut dash = b"GIF89a\\0\\0".to_vec();
+        dash.extend_from_slice(
+            br#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#,
+        );
+        assert_eq!(
+            sniff_manifest_kind(&dash),
+            Some(crate::media_types::ManifestKind::Dash),
+            "a bounded binary prefix must not hide an otherwise valid DASH MPD"
+        );
+    }
+
+    #[test]
+    fn manifest_body_sniffing_recovers_entire_base64_encoded_manifests() {
+        use base64::Engine as _;
+
+        let hls = b"#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n";
+        let encoded_hls = base64::engine::general_purpose::STANDARD.encode(hls);
+        assert_eq!(
+            sniff_manifest_kind(encoded_hls.as_bytes()),
+            Some(crate::media_types::ManifestKind::Hls)
+        );
+
+        let dash = br#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>"#;
+        let encoded_dash = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(dash);
+        assert_eq!(
+            sniff_manifest_kind(encoded_dash.as_bytes()),
+            Some(crate::media_types::ManifestKind::Dash)
+        );
+    }
+
+    #[test]
+    fn manifest_body_sniffing_recovers_manifest_parts_from_multipart_responses() {
+        let body = b"--grab-boundary\\r\\nContent-Type: image/png\\r\\n\\r\\nnot an image\\r\\n--grab-boundary\\r\\nContent-Type: application/octet-stream\\r\\n\\r\\n#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n\\r\\n--grab-boundary--\\r\\n";
+        assert_eq!(
+            sniff_manifest_kind(body),
+            Some(crate::media_types::ManifestKind::Hls),
+            "multipart parts should be signature-checked independently"
+        );
+    }
+
+    #[test]
     fn manifest_body_sniffing_requires_a_manifest_signature() {
         assert_eq!(
             sniff_manifest_kind(b"\xef\xbb\xbf#EXTM3U\n#EXT-X-ENDLIST"),

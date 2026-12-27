@@ -60,6 +60,9 @@ impl From<crate::download_emulation::EmulatedSendError> for TorrentFetchError {
     fn from(error: crate::download_emulation::EmulatedSendError) -> Self {
         match error {
             crate::download_emulation::EmulatedSendError::TimedOut => Self::TimedOut,
+            crate::download_emulation::EmulatedSendError::BudgetExhausted => Self::Failed(
+                "The browser-emulated retry budget is spent".to_string(),
+            ),
             crate::download_emulation::EmulatedSendError::Failed { message, .. } => {
                 Self::Failed(crate::backend_debug::redact_query_tokens(&message))
             }

@@ -68,6 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ github.event_name }}
+          save-if: ${{ github.event_name == 'push' }}
       # The Meson step builds with `cargo build --offline`, so the registry
       # must already hold the locked crates and a current index. A
       # lockfile change invalidates the cache key, and the restored
@@ -146,6 +147,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ github.event_name }}
+          save-if: ${{ github.event_name == 'push' }}
       - run: cargo check --locked --all-targets
   # Guards the module structure: sentrux enforces the architectural rules
   # in .sentrux/rules.toml (currently: zero import cycles). Pinned to

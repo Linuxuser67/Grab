@@ -6305,11 +6305,20 @@ async fn apply_live_hls_and_observe_growing_part(
     tokio::pin!(observe);
     let mut apply_result = None;
     let mut observed = false;
-    while !observed && apply_result.is_none() {
+    let mut observe_done = false;
+    while !observe_done && apply_result.is_none() {
         tokio::select! {
             result = &mut apply, if apply_result.is_none() => apply_result = Some(result),
-            result = &mut observe, if !observed => observed = result.is_ok(),
+            result = &mut observe, if !observe_done => {
+                observe_done = true;
+                observed = result.is_ok();
+            }
         }
+    }
+    if !observed {
+        // Release the held response so the in-flight apply can finish before
+        // the assertion fails instead of stalling until the CI timeout.
+        let _ = release.send(true);
     }
     assert!(
         observed,
@@ -6329,7 +6338,7 @@ fn install_live_video_destination(
     label: &str,
     item_id: u64,
     format: crate::manifest_destination::TrackFileFormat,
-) -> (LiveHlsDestination, PathBuf) {
+) -> (LiveHlsDestination, PathBuf, TempRoot) {
     let destination_root = TempRoot::new(label);
     let destination = destination_root.path().join("recording.mp4");
     crate::manifest_destination::ensure_plan(root.path(), &destination, item_id, false, false)
@@ -6350,9 +6359,7 @@ fn install_live_video_destination(
         format,
         filename: crate::manifest_destination::TrackKind::Video.part_filename(format),
     };
-    // Keep the destination root alive beside the test's staging root.
-    std::mem::forget(destination_root);
-    (destination_part, part)
+    (destination_part, part, destination_root)
 }
 
 #[tokio::test]
@@ -6394,7 +6401,7 @@ async fn live_hls_initial_window_grows_visible_destination_before_full_fetch_com
     let (base_url, release_tx, server) = spawn_held_live_fixture(files, &segment_paths[1], 2).await;
     localize_live_plan_resources(&mut initial_plan, &base_url);
 
-    let (destination_part, visible_part) = install_live_video_destination(
+    let (destination_part, visible_part, _destination_root) = install_live_video_destination(
         &root,
         "live-incremental-output",
         732,
@@ -6499,7 +6506,7 @@ async fn live_hls_delta_reload_grows_visible_destination_before_full_fetch_compl
     localize_live_plan_resources(&mut initial_plan, &base_url);
     localize_live_plan_resources(&mut delta_plan, &base_url);
 
-    let (destination_part, visible_part) = install_live_video_destination(
+    let (destination_part, visible_part, _destination_root) = install_live_video_destination(
         &root,
         "live-delta-output",
         733,
@@ -6601,7 +6608,7 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
     let (base_url, release_tx, server) = spawn_held_live_fixture(files, &part_paths[1], 2).await;
     localize_live_plan_resources(&mut plan, &base_url);
 
-    let (destination_part, visible_part) = install_live_video_destination(
+    let (destination_part, visible_part, _destination_root) = install_live_video_destination(
         &root,
         "live-ll-parts-output",
         734,
@@ -6687,7 +6694,7 @@ async fn live_fmp4_grows_visible_destination_before_full_fetch_completes() {
     let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 3).await;
     localize_live_plan_resources(&mut plan, &base_url);
 
-    let (destination_part, visible_part) = install_live_video_destination(
+    let (destination_part, visible_part, _destination_root) = install_live_video_destination(
         &root,
         "live-fmp4-output",
         735,
@@ -6800,7 +6807,7 @@ async fn live_aes128_mpegts_grows_visible_destination_before_full_fetch_complete
     let (base_url, release_tx, server) = spawn_held_live_fixture(files, &held_path, 3).await;
     localize_live_plan_resources(&mut plan, &base_url);
 
-    let (destination_part, visible_part) = install_live_video_destination(
+    let (destination_part, visible_part, _destination_root) = install_live_video_destination(
         &root,
         "live-aes128-output",
         736,

@@ -471,6 +471,44 @@ async fn fetched_hls_resource_bytes(
     Ok(total)
 }
 
+/// Fetch one live-HLS batch concurrently without discarding successful siblings on error.
+async fn fetch_live_hls_resource_batch(
+    clients: super::ManifestResourceClients<'_>,
+    resources: Vec<super::Resource>,
+    directory: &Path,
+    connections: usize,
+    tx: &tokio::sync::mpsc::UnboundedSender<super::EngineMsg>,
+    downloaded: &Arc<AtomicU64>,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<HashMap<String, Result<u64, super::ManifestRunError>>, crate::video::StopIntent> {
+    use futures_util::StreamExt as _;
+
+    let result = {
+        let jobs = futures_util::stream::iter(resources.into_iter().map(|resource| {
+            let filename = resource.filename.clone();
+            let directory = directory.to_path_buf();
+            let tx = tx.clone();
+            let downloaded = Arc::clone(downloaded);
+            async move {
+                let result =
+                    super::fetch_resource(clients, resource, &directory, &tx, &downloaded).await;
+                (filename, result)
+            }
+        }))
+        .buffer_unordered(connections.clamp(1, super::MAX_RESOURCE_CONNECTIONS));
+        tokio::pin!(jobs);
+        tokio::select! {
+            biased;
+            stop = &mut *abort => Err(crate::video::stop_intent_or_pause(stop)),
+            results = jobs.collect::<Vec<_>>() => Ok(results.into_iter().collect()),
+        }
+    };
+
+    tx.send(super::progress_message(downloaded.load(Ordering::Relaxed)))
+        .ok();
+    result
+}
+
 /// Maximum prefix read when rejecting obvious text error responses as live HLS media.
 pub(super) const LIVE_HLS_RESPONSE_PREFIX_BYTES: usize = 64;
 
@@ -906,6 +944,16 @@ async fn apply_live_hls_snapshot_step(
         };
         let mut remaining = resources;
         let mut destination_writers = LiveHlsDestinationPartWriters::default();
+        let resources_by_name: HashMap<String, HlsResource> = update
+            .resources
+            .iter()
+            .cloned()
+            .map(|resource| (resource.filename.clone(), resource))
+            .collect();
+        let newly_accounted_resource_names: HashSet<String> =
+            update.new_resource_names().map(str::to_string).collect();
+        let mut accounted_resource_names = HashSet::new();
+
         for batch in unit_names.chunks(connections.max(1)) {
             if let Ok(intent) = abort.try_recv() {
                 if intent == crate::video::StopIntent::Finish {
@@ -924,6 +972,10 @@ async fn apply_live_hls_snapshot_step(
                     )
                     .await?;
                     if let Some(append_intent) = append_outcome {
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
+                        .await?;
                         return Ok(LiveHlsApplyOutcome::Snapshot(
                             LiveHlsSnapshotOutcome::Stopped(append_intent),
                         ));
@@ -935,167 +987,275 @@ async fn apply_live_hls_snapshot_step(
                     LiveHlsSnapshotOutcome::Stopped(intent),
                 ));
             }
+
             let wanted: HashSet<&str> = batch.iter().flatten().map(String::as_str).collect();
             let (unit_resources, rest): (Vec<Resource>, Vec<Resource>) = remaining
                 .into_iter()
                 .partition(|resource| wanted.contains(resource.filename.as_str()));
             remaining = rest;
-            let fetch_outcome = if unit_resources.is_empty() {
-                Ok(ResourceFetchOutcome::Complete)
-            } else {
-                fetch_resources_with_stop_and_retry(
-                    clients,
-                    unit_resources,
-                    &track.directory,
-                    connections,
-                    tx,
-                    downloaded,
-                    abort,
-                    None,
-                )
-                .await
-            };
-            let fetch_outcome = match fetch_outcome {
-                Err(error @ ManifestRunError::Unsupported(_)) => {
-                    return preserve_captured_or_fail_apply(
-                        track,
-                        &playlist_url,
-                        "live HLS resource update is no longer supported",
-                        error,
-                    );
-                }
-                Err(error) => return Err(error),
-                Ok(outcome) => outcome,
-            };
-            if let ResourceFetchOutcome::Stopped(intent) = fetch_outcome {
-                if intent == crate::video::StopIntent::Finish {
-                    recover_staged_live_hls_prefix(
-                        track,
-                        update,
-                        other_rendition_bytes,
-                        &playlist_url,
-                    )
-                    .await?;
-                    let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
-                    let append_outcome = append_live_hls_destination_part_with_writers(
-                        track,
-                        &mut destination_writers,
-                        &mut append_abort,
-                    )
-                    .await?;
-                    if let Some(append_intent) = append_outcome {
-                        return Ok(LiveHlsApplyOutcome::Snapshot(
-                            LiveHlsSnapshotOutcome::Stopped(append_intent),
-                        ));
-                    }
-                }
-                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
-                    .await?;
-                return Ok(LiveHlsApplyOutcome::Snapshot(
-                    LiveHlsSnapshotOutcome::Stopped(intent),
-                ));
-            }
-            let Some(prefix_update) = update.take_unit_prefix(batch.len()) else {
-                tracing::warn!(
-                    playlist = %diagnostic_url(&playlist_url),
-                    "live HLS prefix split failed; preserving captured media"
-                );
-                return Ok(LiveHlsApplyOutcome::Snapshot(
-                    LiveHlsSnapshotOutcome::ContinuityLost,
-                ));
-            };
-            let prefix_new_names: HashSet<&str> = prefix_update.new_resource_names().collect();
-            let prefix_newly_accounted: Vec<HlsResource> = prefix_update
-                .resources
-                .iter()
-                .filter(|resource| prefix_new_names.contains(resource.filename.as_str()))
-                .cloned()
-                .collect();
-            if let Some(destination) = track.destination_part.as_ref() {
-                let encrypted_ts = destination.format == TrackFileFormat::Ts
-                    && track.accumulator.aes128_mpegts_resource_names().is_some();
-                for resource in &prefix_newly_accounted {
-                    let is_init = destination.format == TrackFileFormat::Mp4
-                        && resource.kind == HlsResourceKind::InitMap;
-                    let is_key = encrypted_ts && resource.kind == HlsResourceKind::Key;
-                    if !is_init
-                        && !is_key
-                        && (resource.kind != HlsResourceKind::Segment
-                            || (resource.range.is_some() && !encrypted_ts))
-                    {
-                        if track.accumulator.segment_count() > 0 {
+
+            let fetch_results = match fetch_live_hls_resource_batch(
+                clients,
+                unit_resources,
+                &track.directory,
+                connections,
+                tx,
+                downloaded,
+                abort,
+            )
+            .await
+            {
+                Ok(results) => results,
+                Err(intent) => {
+                    if intent == crate::video::StopIntent::Finish {
+                        recover_staged_live_hls_prefix(
+                            track,
+                            update,
+                            other_rendition_bytes,
+                            &playlist_url,
+                        )
+                        .await?;
+                        let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
+                        let append_outcome = append_live_hls_destination_part_with_writers(
+                            track,
+                            &mut destination_writers,
+                            &mut append_abort,
+                        )
+                        .await?;
+                        if let Some(append_intent) = append_outcome {
+                            finish_live_hls_destination_part_writers(std::mem::take(
+                                &mut destination_writers,
+                            ))
+                            .await?;
                             return Ok(LiveHlsApplyOutcome::Snapshot(
-                                LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
+                                LiveHlsSnapshotOutcome::Stopped(append_intent),
                             ));
                         }
-                        let layout = match destination.format {
-                            TrackFileFormat::Ts => "MPEG-TS",
-                            TrackFileFormat::Mp4 => "fMP4",
-                            TrackFileFormat::Vtt => "text",
-                        };
-                        return Err(ManifestRunError::Unsupported(format!(
-                            "A live HLS resource no longer matches the {layout} destination-part layout"
-                        )));
                     }
-                    if resource.kind != HlsResourceKind::Key
-                        && fetched_resource_is_obvious_text_error(
-                            &track.directory.join(&resource.filename),
-                        )
-                        .await?
+                    finish_live_hls_destination_part_writers(std::mem::take(
+                        &mut destination_writers,
+                    ))
+                    .await?;
+                    return Ok(LiveHlsApplyOutcome::Snapshot(
+                        LiveHlsSnapshotOutcome::Stopped(intent),
+                    ));
+                }
+            };
+            let mut fetch_failures: HashMap<String, ManifestRunError> = fetch_results
+                .into_iter()
+                .filter_map(|(filename, result)| result.err().map(|error| (filename, error)))
+                .collect();
+
+            let mut valid_prefix_units = 0;
+            let mut added_resource_bytes = 0_u64;
+            let mut destination_layout_changed = false;
+            let mut batch_failure: Option<(&'static str, ManifestRunError)> = None;
+
+            for names in batch {
+                if let Some(error) = names.iter().find_map(|name| fetch_failures.remove(name)) {
+                    let context = if matches!(&error, ManifestRunError::Unsupported(_)) {
+                        "live HLS resource update is no longer supported"
+                    } else {
+                        "a live HLS resource fetch failed"
+                    };
+                    batch_failure = Some((context, error));
+                    break;
+                }
+
+                let mut unit_newly_accounted = Vec::new();
+                for name in names {
+                    if !newly_accounted_resource_names.contains(name)
+                        || !accounted_resource_names.insert(name.clone())
                     {
-                        let error = ManifestRunError::Unsupported(
-                            "A live HLS segment response contains a text error body".to_string(),
-                        );
-                        return preserve_captured_or_fail_apply(
-                            track,
-                            &playlist_url,
-                            "a live HLS segment response was not media content",
-                            error,
-                        );
+                        continue;
+                    }
+                    let Some(resource) = resources_by_name.get(name) else {
+                        batch_failure = Some((
+                            "a newly fetched live HLS resource is missing from its update",
+                            ManifestRunError::Failed(
+                                "A live HLS update is missing resource metadata for a newly accounted resource"
+                                    .to_string(),
+                            ),
+                        ));
+                        break;
+                    };
+                    unit_newly_accounted.push(resource.clone());
+                }
+                if batch_failure.is_some() {
+                    break;
+                }
+
+                if let Some(destination) = track.destination_part.as_ref() {
+                    let encrypted_ts = destination.format == TrackFileFormat::Ts
+                        && track.accumulator.aes128_mpegts_resource_names().is_some();
+                    for resource in &unit_newly_accounted {
+                        let is_init = destination.format == TrackFileFormat::Mp4
+                            && resource.kind == HlsResourceKind::InitMap;
+                        let is_key = encrypted_ts && resource.kind == HlsResourceKind::Key;
+                        if !is_init
+                            && !is_key
+                            && (resource.kind != HlsResourceKind::Segment
+                                || (resource.range.is_some() && !encrypted_ts))
+                        {
+                            if track.accumulator.segment_count() > 0 || valid_prefix_units > 0 {
+                                destination_layout_changed = true;
+                            } else {
+                                let layout = match destination.format {
+                                    TrackFileFormat::Ts => "MPEG-TS",
+                                    TrackFileFormat::Mp4 => "fMP4",
+                                    TrackFileFormat::Vtt => "text",
+                                };
+                                batch_failure = Some((
+                                    "live HLS resource update no longer matches its destination layout",
+                                    ManifestRunError::Unsupported(format!(
+                                        "A live HLS resource no longer matches the {layout} destination-part layout"
+                                    )),
+                                ));
+                            }
+                            break;
+                        }
+
+                        if resource.kind != HlsResourceKind::Key {
+                            match fetched_resource_is_obvious_text_error(
+                                &track.directory.join(&resource.filename),
+                            )
+                            .await
+                            {
+                                Ok(false) => {}
+                                Ok(true) => {
+                                    batch_failure = Some((
+                                        "a live HLS segment response was not media content",
+                                        ManifestRunError::Unsupported(
+                                            "A live HLS segment response contains a text error body"
+                                                .to_string(),
+                                        ),
+                                    ));
+                                    break;
+                                }
+                                Err(error) => {
+                                    batch_failure = Some((
+                                        "a live HLS segment response could not be validated",
+                                        error,
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
-            }
-            let added_resource_bytes =
-                match fetched_hls_resource_bytes(&track.directory, &prefix_newly_accounted).await {
-                    Ok(bytes) => bytes,
-                    Err(error @ ManifestRunError::Unsupported(_)) => {
-                        return preserve_captured_or_fail_apply(
-                            track,
-                            &playlist_url,
-                            "a newly fetched live HLS resource is invalid",
-                            error,
-                        );
-                    }
-                    Err(error) => return Err(error),
+                if batch_failure.is_some() || destination_layout_changed {
+                    break;
+                }
+
+                let bytes =
+                    match fetched_hls_resource_bytes(&track.directory, &unit_newly_accounted).await
+                    {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            batch_failure =
+                                Some(("a newly fetched live HLS resource is invalid", error));
+                            break;
+                        }
+                    };
+                let Some(total) = added_resource_bytes.checked_add(bytes) else {
+                    batch_failure = Some((
+                        "a newly fetched live HLS resource is invalid",
+                        ManifestRunError::Unsupported(
+                            "The live HLS resource byte total exceeds its supported limit"
+                                .to_string(),
+                        ),
+                    ));
+                    break;
                 };
-            match commit_live_hls_update(
-                track,
-                prefix_update,
-                added_resource_bytes,
-                other_rendition_bytes,
-                &playlist_url,
-            )
-            .await?
-            {
-                LiveHlsCommitOutcome::Committed => {}
-                LiveHlsCommitOutcome::ContinuityLost => {
+                added_resource_bytes = total;
+                valid_prefix_units += 1;
+            }
+
+            if valid_prefix_units > 0 {
+                let Some(prefix_update) = update.take_unit_prefix(valid_prefix_units) else {
+                    finish_live_hls_destination_part_writers(std::mem::take(
+                        &mut destination_writers,
+                    ))
+                    .await?;
+                    tracing::warn!(
+                        playlist = %diagnostic_url(&playlist_url),
+                        "live HLS prefix split failed; preserving captured media"
+                    );
                     return Ok(LiveHlsApplyOutcome::Snapshot(
                         LiveHlsSnapshotOutcome::ContinuityLost,
                     ));
+                };
+
+                match commit_live_hls_update(
+                    track,
+                    prefix_update,
+                    added_resource_bytes,
+                    other_rendition_bytes,
+                    &playlist_url,
+                )
+                .await
+                {
+                    Ok(LiveHlsCommitOutcome::Committed) => {}
+                    Ok(LiveHlsCommitOutcome::ContinuityLost) => {
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
+                        .await?;
+                        return Ok(LiveHlsApplyOutcome::Snapshot(
+                            LiveHlsSnapshotOutcome::ContinuityLost,
+                        ));
+                    }
+                    Err(error) => {
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
+                        .await?;
+                        return Err(error);
+                    }
+                }
+
+                match append_live_hls_destination_part_with_writers(
+                    track,
+                    &mut destination_writers,
+                    abort,
+                )
+                .await
+                {
+                    Ok(None) => {}
+                    Ok(Some(intent)) => {
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
+                        .await?;
+                        return Ok(LiveHlsApplyOutcome::Snapshot(
+                            LiveHlsSnapshotOutcome::Stopped(intent),
+                        ));
+                    }
+                    Err(error) => {
+                        finish_live_hls_destination_part_writers(std::mem::take(
+                            &mut destination_writers,
+                        ))
+                        .await?;
+                        return Err(error);
+                    }
                 }
             }
-            if let Some(intent) = append_live_hls_destination_part_with_writers(
-                track,
-                &mut destination_writers,
-                abort,
-            )
-            .await?
-            {
+
+            if destination_layout_changed {
                 finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
                     .await?;
                 return Ok(LiveHlsApplyOutcome::Snapshot(
-                    LiveHlsSnapshotOutcome::Stopped(intent),
+                    LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
                 ));
+            }
+
+            if let Some((context, error)) = batch_failure {
+                finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers))
+                    .await?;
+                if matches!(&error, ManifestRunError::Unsupported(_)) {
+                    return preserve_captured_or_fail_apply(track, &playlist_url, context, error);
+                }
+                return Err(error);
             }
         }
         finish_live_hls_destination_part_writers(std::mem::take(&mut destination_writers)).await?;
@@ -4362,6 +4522,174 @@ mod destination_part_tests {
             !requests[1].contains("_HLS_skip"),
             "the recovery request must ask for a complete playlist: {}",
             requests[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn incremental_live_hls_commits_valid_units_before_bad_unit_in_same_batch() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let staging = tempfile::tempdir().expect("create live HLS staging");
+        let video_dir = staging.path().join("video");
+        tokio::fs::create_dir(&video_dir)
+            .await
+            .expect("create live HLS video directory");
+        let destination_dir = tempfile::tempdir().expect("create live HLS destination");
+        let destination = destination_dir.path().join("recording.ts");
+        crate::manifest_destination::ensure_plan(staging.path(), &destination, 108, false, false)
+            .expect("persist live HLS destination plan");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind live HLS resource server");
+        let address = listener.local_addr().expect("read resource server address");
+        let first_body = transport_stream(1);
+        let expected_first_body = first_body.clone();
+        let error_body = b"<!DOCTYPE html><html><body>502 Bad Gateway</body></html>".to_vec();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener
+                    .accept()
+                    .await
+                    .expect("accept HLS resource request");
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let read = socket.read(&mut chunk).await.expect("read HLS request");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let target = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .expect("HTTP request target");
+                let body = if target.ends_with("/7.ts") {
+                    first_body.as_slice()
+                } else {
+                    assert!(
+                        target.ends_with("/8.ts"),
+                        "unexpected HLS resource request: {target}"
+                    );
+                    error_body.as_slice()
+                };
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket
+                    .write_all(headers.as_bytes())
+                    .await
+                    .expect("write HLS response headers");
+                socket
+                    .write_all(body)
+                    .await
+                    .expect("write HLS response body");
+            }
+        });
+
+        let request_url = Url::parse(&format!(
+            "http://cdn.example.test:{}/live.m3u8",
+            address.port()
+        ))
+        .expect("build fixture playlist URL");
+        let mut fixture_plan_url = request_url.clone();
+        fixture_plan_url
+            .set_scheme("https")
+            .expect("convert fixture URL to planning scheme");
+        let playlist_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:4,\n7.ts\n#EXTINF:4,\n8.ts\n";
+        let mut plan =
+            crate::manifest::plan_hls_media_playlist(fixture_plan_url.as_str(), playlist_body)
+                .expect("plan two-segment live HLS batch");
+        // Keep HTTPS validation in the planner, then direct only these fixture
+        // requests to the plain-HTTP loopback server.
+        for resource in &mut plan.resources {
+            resource
+                .url
+                .set_scheme("http")
+                .expect("switch fixture resource URL to HTTP");
+        }
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = video_dir.clone();
+        track.destination_part = Some(LiveHlsDestination {
+            staging: staging.path().to_path_buf(),
+            destination: destination.clone(),
+            item_id: 108,
+            track: TrackKind::Video,
+            part_index: 0,
+            format: TrackFileFormat::Ts,
+            filename: "video-track.ts",
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("cdn.example.test", address)
+            .build()
+            .expect("build fixture client with deterministic host resolution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        let transfer = LiveManifestTransfer {
+            client: &client,
+            resource_retry_client: None,
+            origin_context: None,
+            emulated: None,
+            concurrency: 2,
+            tx: &tx,
+            downloaded: &downloaded,
+        };
+
+        let outcome = apply_live_hls_snapshot(&transfer, &plan, &mut track, &mut abort, 0).await;
+        server
+            .await
+            .expect("resource server completes both requests");
+
+        assert_eq!(
+            outcome.expect("a later bad unit should preserve an earlier valid prefix"),
+            LiveHlsSnapshotOutcome::ContinuityLost
+        );
+        assert_eq!(
+            track.accumulator.segment_count(),
+            1,
+            "the valid first segment must be committed before the second segment is rejected"
+        );
+        let local = tokio::fs::read(video_dir.join("local.m3u8"))
+            .await
+            .expect("persist the valid local playlist prefix");
+        let local = String::from_utf8(local).expect("local playlist is UTF-8");
+        let local_segments = plan.local_playlist().segments.as_slice();
+        assert_eq!(
+            local_segments.len(),
+            2,
+            "the source plan contains both units"
+        );
+        assert!(
+            local.contains(&local_segments[0].uri),
+            "the valid first segment must remain in the local playlist"
+        );
+        assert!(
+            !local.contains(&local_segments[1].uri),
+            "the rejected second segment must not enter the local playlist"
+        );
+
+        let part = crate::manifest_destination::part_path(
+            staging.path(),
+            &destination,
+            108,
+            TrackKind::Video,
+        )
+        .expect("resolve visible destination part");
+        assert_eq!(
+            tokio::fs::read(part)
+                .await
+                .expect("read valid destination prefix"),
+            expected_first_body
         );
     }
 

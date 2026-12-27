@@ -4444,11 +4444,9 @@ mod destination_part_tests {
             .set_scheme("https")
             .expect("convert fixture URL to planning scheme");
         let playlist_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:4,\n7.ts\n#EXTINF:4,\n8.ts\n";
-        let plan = crate::manifest::plan_hls_media_playlist(
-            fixture_plan_url.as_str(),
-            playlist_body,
-        )
-        .expect("plan two-segment live HLS batch");
+        let plan =
+            crate::manifest::plan_hls_media_playlist(fixture_plan_url.as_str(), playlist_body)
+                .expect("plan two-segment live HLS batch");
         let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
         track.directory = video_dir.clone();
         track.destination_part = Some(LiveHlsDestination {

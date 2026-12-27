@@ -773,6 +773,42 @@ impl OrderedTrackWriter {
         self.next_resource_index
     }
 
+    /// Extend an append-only destination writer's resource plan without reopening it.
+    ///
+    /// The existing plan must remain an exact prefix; committed checkpoint state
+    /// and the running prefix fingerprint are preserved while new names are added.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this writer is not append-only, a resource is pending,
+    /// or the new plan changes the existing prefix or contains invalid names.
+    pub(crate) fn extend_append_only_resource_plan(
+        &mut self,
+        resources: Vec<String>,
+    ) -> Result<(), String> {
+        if !self.append_only {
+            return Err("Only append-only manifest writers can extend their resource plan".to_string());
+        }
+        if self.pending_resource_bytes != 0 {
+            return Err("Cannot extend a manifest resource plan with an uncommitted resource".to_string());
+        }
+        if resources.len() < self.next_resource_index || !resources.starts_with(&self.resources) {
+            return Err(
+                "The growing append-only manifest plan changed its existing resource prefix"
+                    .to_string(),
+            );
+        }
+        if resources.iter().any(|name| !safe_filename(name)) {
+            return Err("The manifest track contains an unsafe staging filename".to_string());
+        }
+        let mut unique = std::collections::HashSet::with_capacity(resources.len());
+        if resources.iter().any(|name| !unique.insert(name)) {
+            return Err("The manifest track contains duplicate resource identities".to_string());
+        }
+        self.resources = resources;
+        Ok(())
+    }
+
     /// Transform each staged segment's bytes before they are hashed,
     /// written, and checkpointed. Checkpoint offsets then measure the
     /// transformed bytes; staged sources are retained for recovery.

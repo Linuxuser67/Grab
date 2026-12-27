@@ -857,7 +857,7 @@ async fn apply_live_hls_snapshot_step(
             origin_context: transfer.origin_context,
         };
         let mut remaining = resources;
-        let mut destination_writers = HashMap::new();
+        let mut destination_writers = LiveHlsDestinationPartWriters::default();
         for batch in unit_names.chunks(connections.max(1)) {
             if let Ok(intent) = abort.try_recv() {
                 if intent == crate::video::StopIntent::Finish {

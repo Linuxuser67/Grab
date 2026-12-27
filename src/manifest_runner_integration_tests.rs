@@ -6362,7 +6362,6 @@ fn install_live_video_destination(
     (destination_part, part, destination_root)
 }
 
-
 #[tokio::test]
 async fn live_hls_resume_repairs_missing_overlap_before_appending_new_segments() {
     let root = TempRoot::new("live-hls-repair-resume");
@@ -6404,8 +6403,7 @@ async fn live_hls_resume_repairs_missing_overlap_before_appending_new_segments()
         .cloned()
         .zip(bodies.iter().cloned())
         .collect::<HashMap<_, _>>();
-    let (base_url, _release_tx, server) =
-        spawn_held_live_fixture(files, "", 5).await;
+    let (base_url, _release_tx, server) = spawn_held_live_fixture(files, "", 5).await;
     localize_live_plan_resources(&mut initial_plan, &base_url);
     localize_live_plan_resources(&mut current_plan, &base_url);
 
@@ -6433,9 +6431,15 @@ async fn live_hls_resume_repairs_missing_overlap_before_appending_new_segments()
         .expect("load initial live HLS track");
     initial_track.destination_part = Some(destination_part.clone());
     assert_eq!(
-        apply_live_hls_snapshot(&transfer, &initial_plan, &mut initial_track, &mut initial_abort, 0)
-            .await
-            .expect("capture the initial live HLS window"),
+        apply_live_hls_snapshot(
+            &transfer,
+            &initial_plan,
+            &mut initial_track,
+            &mut initial_abort,
+            0
+        )
+        .await
+        .expect("capture the initial live HLS window"),
         LiveHlsSnapshotOutcome::Committed
     );
     let mut initial_expected = bodies[0].clone();

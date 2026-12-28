@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.3~beta.3" type="development" date="2026-12-28">
+      <description>
+        <ul>
+          <li>Live HLS: incremental capture now fetches new units in connection-sized batches, retains the destination writer across playlist polls and batches, preserves valid committed prefixes when a batch fails, repairs missing overlap resources when resuming, keeps resume epochs and verification through split commits, and reopens the writer when the destination plan changes.</li>
+          <li>Robustness: disguised HLS and DASH response bodies that are not playlists are recognized and normalized before planning.</li>
+          <li>Security: encoded short secrets are redacted, control characters are stripped from live remux metadata, the digest journal opens once with private permissions, private file modes and the fallback client are validated, pace slices are clamped, and a swapped source is refused during same-device publication.</li>
+          <li>Deps: refreshed the network and XML crates.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.3~beta.2" type="development" date="2026-12-27">
       <description>
         <ul>

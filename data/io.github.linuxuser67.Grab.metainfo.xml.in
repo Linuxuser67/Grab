@@ -58,6 +58,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.3" date="2026-12-28">
+      <description>
+        <ul>
+          <li>Live HLS: capture in connection-sized batches and append each verified batch to the visible destination, including standard and delta playlists, LL-HLS parts, fMP4 and AES-128 MPEG-TS. Resumptions repair missing overlap resources, and a failed later segment no longer discards an already committed prefix.</li>
+          <li>Manifest detection: recognize disguised HLS and DASH responses and normalize non-playlist response bodies before download planning.</li>
+          <li>HLS and DASH reliability: preserve committed media when live refreshes fail, validate multi-Period subtitle timelines and namespaced protection tags, and bound playlist, SIDX and LL-HLS resource processing.</li>
+          <li>Network and file safety: redact credentials and signed URLs from diagnostics, create staging and recovery files with private permissions, reject symlink and source swaps, and bound retries and recovery traversal.</li>
+          <li>Transfers: changing or removing a speed limit wakes paced downloads promptly; DASH auxiliary-fetch failures retain typed, redacted causes.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.3~beta.3" type="development" date="2026-12-28">
       <description>
         <ul>

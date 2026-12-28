@@ -5341,7 +5341,7 @@ video.m3u8
             "a printable text prefix is not a binary wrapper"
         );
         assert_eq!(
-            sniff_manifest_kind(br#"{"data":"#EXTM3U\n#EXT-X-ENDLIST"}"#),
+            sniff_manifest_kind(br##"{"data":"#EXTM3U\n#EXT-X-ENDLIST"}"##),
             None,
             "a manifest marker embedded in JSON is not a playlist"
         );

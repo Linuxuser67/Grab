@@ -461,9 +461,7 @@ fn sniff_manifest_kind_at_start(body: &[u8]) -> Option<crate::media_types::Manif
             break;
         }
     }
-    let Some(after_mpd) = body.strip_prefix("<MPD") else {
-        return None;
-    };
+    let after_mpd = body.strip_prefix("<MPD")?;
     let next = after_mpd.as_bytes().first().copied();
     next.is_none_or(|byte| {
         byte == b'>'

@@ -484,7 +484,12 @@ fn has_binary_manifest_prefix(prefix: &[u8]) -> bool {
 fn manifest_signature_offset(body: &[u8]) -> Option<(crate::media_types::ManifestKind, usize)> {
     let prefix = &body[..body.len().min(MAX_MANIFEST_SIGNATURE_PREFIX_BYTES)];
     let visible = String::from_utf8_lossy(prefix).to_ascii_lowercase();
-    if visible.contains("<!doctype html") || visible.contains("<html") {
+    let trimmed = visible.trim_start();
+    if visible.contains("<!doctype html") ||
+        visible.contains("<html") ||
+        trimmed.starts_with('{') ||
+        trimmed.starts_with('[')
+    {
         return None;
     }
 
@@ -5344,6 +5349,11 @@ video.m3u8
             sniff_manifest_kind(br##"{"data":"#EXTM3U\n#EXT-X-ENDLIST"}"##),
             None,
             "a manifest marker embedded in JSON is not a playlist"
+        );
+        assert_eq!(
+            sniff_manifest_kind(br##"{"data":"<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"/>"}"##),
+            None,
+            "an MPD-looking XML value embedded in JSON is not a DASH document"
         );
         assert_eq!(
             sniff_manifest_kind(b"#EXTM3Ugarbage\n#EXT-X-ENDLIST"),

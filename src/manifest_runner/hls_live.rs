@@ -1898,7 +1898,8 @@ enum LiveHlsDestinationWriterMode {
 #[derive(Default)]
 pub(super) struct LiveHlsDestinationPartWriters {
     open: HashMap<u32, crate::manifest_writer::OrderedTrackWriter>,
-    completed_parts: HashSet<u32>,
+    /// Finished part index -> resource count that was written to it.
+    completed_parts: HashMap<u32, usize>,
     mode: Option<LiveHlsDestinationWriterMode>,
 }
 
@@ -1952,8 +1953,17 @@ async fn open_or_extend_live_hls_destination_writer(
     destination_part: crate::manifest_writer::DestinationPart,
 ) -> Result<Option<crate::manifest_writer::OrderedTrackWriter>, String> {
     if let Some(mut writer) = writers.open.remove(&part_index) {
-        writer.extend_append_only_resource_plan(resources)?;
-        return Ok(Some(writer));
+        match writer.extend_append_only_resource_plan(resources.clone()) {
+            Ok(()) => return Ok(Some(writer)),
+            Err(error) => {
+                tracing::warn!(
+                    part_index,
+                    error = %error,
+                    "retained live destination writer no longer matches its resource plan; reopening it"
+                );
+                writer.finish().await?;
+            }
+        }
     }
 
     let (writer, _) =
@@ -2017,7 +2027,11 @@ async fn append_standard_live_hls_destination_parts_with_writers(
         .await
         .map_err(ManifestRunError::Failed)?;
         latest_part_index = part_index;
-        if writers.completed_parts.contains(&part_index) {
+        if writers
+            .completed_parts
+            .get(&part_index)
+            .is_some_and(|written| *written >= group.resources.len())
+        {
             continue;
         }
         if let Some(current) = track.destination_part.as_mut() {
@@ -2092,7 +2106,9 @@ async fn append_standard_live_hls_destination_parts_with_writers(
             writers.open.insert(part_index, writer);
         } else {
             writer.finish().await.map_err(ManifestRunError::Failed)?;
-            writers.completed_parts.insert(part_index);
+            writers
+                .completed_parts
+                .insert(part_index, group.resources.len());
         }
     }
 

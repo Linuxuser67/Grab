@@ -6492,6 +6492,115 @@ async fn live_hls_fetches_a_connection_sized_batch_concurrently() {
 }
 
 #[tokio::test]
+async fn live_hls_reuses_destination_writer_across_playlist_polls() {
+    let root = TempRoot::new("live-hls-writer-across-polls");
+    let video_dir = root.path().join("video");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create live HLS video staging");
+
+    let make_segment = |seed: u8| {
+        let mut bytes = vec![seed; 188];
+        bytes[0] = 0x47;
+        bytes
+    };
+    let bodies = [make_segment(71), make_segment(72), make_segment(73)];
+    let initial_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n";
+    let next_body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n#EXTINF:4,\n702.ts\n";
+    let mut initial_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        initial_body,
+    )
+    .expect("plan initial live HLS snapshot");
+    let mut next_plan = crate::manifest::plan_hls_media_playlist(
+        "https://origin.example.test/live.m3u8",
+        next_body,
+    )
+    .expect("plan overlapping live HLS snapshot");
+    let paths = next_plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.path().to_string())
+        .collect::<Vec<_>>();
+    let files = paths
+        .iter()
+        .cloned()
+        .zip(bodies.iter().cloned())
+        .collect::<HashMap<_, _>>();
+    let (base_url, _release_tx, requests, server) =
+        spawn_held_live_fixture_with_paths(files, &[], 3).await;
+    localize_live_plan_resources(&mut initial_plan, &base_url);
+    localize_live_plan_resources(&mut next_plan, &base_url);
+
+    let (destination_part, visible_part, _destination_root) = install_live_video_destination(
+        &root,
+        "live-hls-writer-across-polls-output",
+        781,
+        crate::manifest_destination::TrackFileFormat::Ts,
+    );
+    let client = fixture_client();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let mut track = load_live_hls_track(&initial_plan, &video_dir)
+        .await
+        .expect("load initial live HLS track");
+    track.destination_part = Some(destination_part);
+    let transfer = LiveManifestTransfer {
+        client: &client,
+        resource_retry_client: None,
+        origin_context: None,
+        emulated: None,
+        concurrency: 2,
+        tx: &tx,
+        downloaded: &downloaded,
+    };
+
+    crate::manifest_writer::reset_appendable_destination_writer_open_count();
+    assert_eq!(
+        apply_live_hls_snapshot(&transfer, &initial_plan, &mut track, &mut abort, 0)
+            .await
+            .expect("apply initial live HLS snapshot"),
+        LiveHlsSnapshotOutcome::Committed
+    );
+    assert_eq!(
+        crate::manifest_writer::appendable_destination_writer_open_count(),
+        1,
+        "the initial snapshot opens one appendable destination writer"
+    );
+
+    assert_eq!(
+        apply_live_hls_snapshot(&transfer, &next_plan, &mut track, &mut abort, 0)
+            .await
+            .expect("apply next live HLS snapshot"),
+        LiveHlsSnapshotOutcome::Committed
+    );
+    assert_eq!(
+        crate::manifest_writer::appendable_destination_writer_open_count(),
+        1,
+        "the appendable destination writer must remain open across playlist polls"
+    );
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::Acquire),
+        3,
+        "the initial poll fetches two resources and the next poll fetches only the new segment"
+    );
+    tokio::time::timeout(FIXTURE_TIMEOUT, server)
+        .await
+        .expect("live HLS fixture server timed out")
+        .expect("live HLS fixture server task failed");
+
+    let expected = bodies.concat();
+    assert_eq!(
+        tokio::fs::read(&visible_part)
+            .await
+            .expect("read cross-poll live HLS destination part"),
+        expected,
+        "the persistent writer appends each newly committed segment exactly once"
+    );
+}
+
+#[tokio::test]
 async fn live_hls_resume_repairs_missing_overlap_before_appending_new_segments() {
     let root = TempRoot::new("live-hls-repair-resume");
     let video_dir = root.path().join("video");

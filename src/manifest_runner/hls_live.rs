@@ -680,6 +680,39 @@ fn fits_destination_layout(
         || (resource.kind == HlsResourceKind::Segment && (resource.range.is_none() || encrypted_ts))
 }
 
+/// Verify the staged resources of a live snapshot, preserving captured media
+/// when a staged file became unavailable after some segments were committed.
+///
+/// Returns `Ok(false)` when the caller must report `ContinuityLost`.
+async fn verify_live_snapshot_resources(
+    track: &mut LiveHlsTrack,
+    verification_names: HashSet<String>,
+    full_resource_verification_due: bool,
+    playlist_url: &Url,
+) -> Result<bool, ManifestRunError> {
+    let verification = verify_live_hls_resource_files(
+        &track.directory,
+        verification_names.iter().map(String::as_str),
+        track.accumulator.segment_count() > 0,
+    )
+    .await;
+    if let Err(ManifestRunError::Unsupported(error)) = &verification
+        && track.accumulator.segment_count() > 0
+    {
+        tracing::warn!(
+            playlist = %diagnostic_url(playlist_url),
+            error = %error,
+            "a staged live HLS resource became unavailable; preserving captured media"
+        );
+        return Ok(false);
+    }
+    verification?;
+    if full_resource_verification_due {
+        track.last_full_resource_verification = Instant::now();
+    }
+    Ok(true)
+}
+
 async fn recover_staged_live_hls_prefix(
     track: &mut LiveHlsTrack,
     mut update: crate::manifest::HlsLiveUpdate,
@@ -1296,27 +1329,17 @@ async fn apply_live_hls_snapshot_step_inner(
         if full_resource_verification_due {
             verification_names.extend(track.accumulator.resource_names().map(str::to_string));
         }
-        let verification = verify_live_hls_resource_files(
-            &track.directory,
-            verification_names.iter().map(String::as_str),
-            track.accumulator.segment_count() > 0,
+        if !verify_live_snapshot_resources(
+            track,
+            verification_names,
+            full_resource_verification_due,
+            &playlist_url,
         )
-        .await;
-        if let Err(ManifestRunError::Unsupported(error)) = &verification
-            && track.accumulator.segment_count() > 0
+        .await?
         {
-            tracing::warn!(
-                playlist = %diagnostic_url(&playlist_url),
-                error = %error,
-                "a staged live HLS resource became unavailable; preserving captured media"
-            );
             return Ok(LiveHlsApplyOutcome::Snapshot(
                 LiveHlsSnapshotOutcome::ContinuityLost,
             ));
-        }
-        verification?;
-        if full_resource_verification_due {
-            track.last_full_resource_verification = Instant::now();
         }
         if let Some(missed_segments) = missed_source_segments {
             notify_missed_source_segments(tx, &playlist_url, missed_segments);
@@ -1422,27 +1445,17 @@ async fn apply_live_hls_snapshot_step_inner(
     if full_resource_verification_due {
         verification_names.extend(track.accumulator.resource_names().map(str::to_string));
     }
-    let verification = verify_live_hls_resource_files(
-        &track.directory,
-        verification_names.iter().map(String::as_str),
-        track.accumulator.segment_count() > 0,
+    if !verify_live_snapshot_resources(
+        track,
+        verification_names,
+        full_resource_verification_due,
+        &playlist_url,
     )
-    .await;
-    if let Err(ManifestRunError::Unsupported(error)) = &verification
-        && track.accumulator.segment_count() > 0
+    .await?
     {
-        tracing::warn!(
-            playlist = %diagnostic_url(&playlist_url),
-            error = %error,
-            "a staged live HLS resource became unavailable; preserving captured media"
-        );
         return Ok(LiveHlsApplyOutcome::Snapshot(
             LiveHlsSnapshotOutcome::ContinuityLost,
         ));
-    }
-    verification?;
-    if full_resource_verification_due {
-        track.last_full_resource_verification = Instant::now();
     }
     if let Some(destination) = track.destination_part.as_ref() {
         // An AES-128 MPEG-TS destination part is assembled from decrypted

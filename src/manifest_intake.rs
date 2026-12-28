@@ -685,6 +685,22 @@ fn normalize_manifest_response_body_at_depth<'a>(
     Some((kind, Cow::Owned(normalized.into_owned())))
 }
 
+/// Normalize a fetched manifest body and enforce the normalized size limit.
+///
+/// Discovery paths that parse the body directly (live HLS polls and rendition
+/// refreshes) must normalize it exactly like the initial native lookup does.
+fn normalized_manifest_body(body: &[u8]) -> Result<Cow<'_, [u8]>, ManifestIntakeError> {
+    let Some((_, normalized)) = normalize_manifest_response_body(body) else {
+        return Ok(Cow::Borrowed(body));
+    };
+    if normalized.len() > MAX_MANIFEST_BYTES {
+        return Err(ManifestIntakeError::Unsupported(gettext(
+            "The normalized stream manifest exceeds its byte limit",
+        )));
+    }
+    Ok(normalized)
+}
+
 /// Test helper for the normalized response-body detector.
 #[cfg(test)]
 fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> {
@@ -2382,9 +2398,10 @@ pub(crate) async fn lookup_hls_media_with_variables(
         &requested_url,
         &mut final_url,
     );
+    let normalized_body = normalized_manifest_body(&body)?;
     let mut plan = crate::manifest::plan_hls_media_playlist_with_variables(
         final_url.as_str(),
-        &body,
+        normalized_body.as_ref(),
         inherited_variables,
         independent_segments,
     )
@@ -2444,9 +2461,10 @@ pub(crate) async fn lookup_hls_live_media(
         &authorization_url,
         &mut final_url,
     );
+    let normalized_body = normalized_manifest_body(&body)?;
     let mut plan = crate::manifest::plan_hls_media_playlist_with_variables(
         final_url.as_str(),
-        &body,
+        normalized_body.as_ref(),
         inherited_variables,
         independent_segments,
     )
@@ -5343,6 +5361,31 @@ video.m3u8
             b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n--grab-boundary-extra.ts",
             "the downloader must receive only the HLS part, not MIME boundaries"
         );
+    }
+
+    #[test]
+    fn disguised_live_hls_bodies_are_normalized_before_planning() {
+        let playlist =
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:6,\nsegment1.ts\n";
+        let mut disguised = b"\x89PNG\r\n\x1a\n".to_vec();
+        disguised.extend_from_slice(playlist);
+
+        let normalized = normalized_manifest_body(&disguised).expect("disguised body normalizes");
+        assert_eq!(normalized.as_ref(), playlist);
+        let plan = crate::manifest::plan_hls_media_playlist_with_variables(
+            "https://origin.example.test/live.m3u8",
+            normalized.as_ref(),
+            &[],
+            false,
+        )
+        .expect("a normalized live playlist plans");
+        assert_eq!(plan.resources.len(), 1);
+
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(playlist);
+        let normalized =
+            normalized_manifest_body(encoded.as_bytes()).expect("base64 body normalizes");
+        assert_eq!(normalized.as_ref(), playlist);
     }
 
     #[test]

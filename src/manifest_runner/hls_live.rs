@@ -725,8 +725,7 @@ async fn recover_staged_live_hls_prefix(
             match tokio::fs::symlink_metadata(&path).await {
                 Ok(metadata) if metadata.file_type().is_file() => {
                     let is_key = update.resources.iter().any(|resource| {
-                        resource.filename == *filename
-                            && resource.kind == HlsResourceKind::Key
+                        resource.filename == *filename && resource.kind == HlsResourceKind::Key
                     });
                     if !is_key && fetched_resource_is_obvious_text_error(&path).await? {
                         complete = false;

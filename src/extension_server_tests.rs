@@ -695,9 +695,9 @@ async fn hls_inspection_returns_query_free_child_path_keys() {
         "#EXTM3U\n",
         "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",URI=\"audio.m3u8?sig=audio\"\n",
         "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",FORCED=\"NO\",URI=\"https://subtitles.example.test/subs.m3u8?sig=subtitle\"\n",
-        "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080,AUDIO=\"aud\",SUBTITLES=\"subs\"\n",
+        "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080,AUDIO=\"aud\",SUBTITLES=\"subs\",CODECS=\"avc1.640028,mp4a.40.2\"\n",
         "video.m3u8?sig=video\n",
-        "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=10000x9000\n",
+        "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=10000x9000,CODECS=\"av01.0.08M.08,mp4a.40.2\"\n",
         "video-high.m3u8?sig=high\n",
         "#EXT-X-STREAM-INF:BANDWIDTH=3000000\n",
         "https://cdn.example.test/video.m3u8?sig=cdn\n"
@@ -739,13 +739,14 @@ async fn hls_inspection_returns_query_free_child_path_keys() {
         .no_proxy()
         .build()
         .expect("build local inspector client");
-    let (children, max_variant_height) = inspect_hls_master_children_with_client(&client, &url)
+    let (children, max_variant_height, video_codecs) = inspect_hls_master_children_with_client(&client, &url)
         .await
         .expect("response should be an HLS master");
     server.await.expect("fixture server task");
 
     let prefix = format!("http://127.0.0.1:{}/", address.port());
     assert_eq!(max_variant_height, Some(1_080));
+    assert_eq!(video_codecs, vec!["H.264", "AV1"]);
     assert!(children.contains(&"https://cdn.example.test/video.m3u8".to_string()));
     assert!(children.contains(&"https://subtitles.example.test/subs.m3u8".to_string()));
     assert!(

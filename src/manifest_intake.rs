@@ -4,8 +4,8 @@
 //! resources remain remote until the queue/fetch phase consumes the selected
 //! representation.
 
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -473,8 +473,7 @@ fn has_binary_manifest_prefix(prefix: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(prefix) else {
         return true;
     };
-    text
-        .trim_start_matches('\u{feff}')
+    text.trim_start_matches('\u{feff}')
         .chars()
         .any(|character| character.is_control() && !character.is_whitespace())
 }
@@ -485,10 +484,10 @@ fn manifest_signature_offset(body: &[u8]) -> Option<(crate::media_types::Manifes
     let prefix = &body[..body.len().min(MAX_MANIFEST_SIGNATURE_PREFIX_BYTES)];
     let visible = String::from_utf8_lossy(prefix).to_ascii_lowercase();
     let trimmed = visible.trim_start();
-    if visible.contains("<!doctype html") ||
-        visible.contains("<html") ||
-        trimmed.starts_with('{') ||
-        trimmed.starts_with('[')
+    if visible.contains("<!doctype html")
+        || visible.contains("<html")
+        || trimmed.starts_with('{')
+        || trimmed.starts_with('[')
     {
         return None;
     }
@@ -499,9 +498,8 @@ fn manifest_signature_offset(body: &[u8]) -> Option<(crate::media_types::Manifes
         .position(|window| window == HLS_SIGNATURE)
     {
         let next = prefix.get(offset + HLS_SIGNATURE.len()).copied();
-        let delimited = next.is_none_or(|byte| {
-            byte == b'\n' || byte == b'\r' || byte == b' ' || byte == b'\t'
-        });
+        let delimited =
+            next.is_none_or(|byte| byte == b'\n' || byte == b'\r' || byte == b' ' || byte == b'\t');
         if delimited && has_binary_manifest_prefix(&prefix[..offset]) {
             return Some((crate::media_types::ManifestKind::Hls, offset));
         }
@@ -514,12 +512,17 @@ fn manifest_signature_offset(body: &[u8]) -> Option<(crate::media_types::Manifes
     {
         let next = prefix.get(offset + DASH_SIGNATURE.len()).copied();
         let delimited = next.is_none_or(|byte| {
-            byte == b'>' || byte == b'/' || byte == b' ' ||
-                byte == b'\n' || byte == b'\r' || byte == b'\t'
+            byte == b'>'
+                || byte == b'/'
+                || byte == b' '
+                || byte == b'\n'
+                || byte == b'\r'
+                || byte == b'\t'
         });
-        if delimited && has_binary_manifest_prefix(&prefix[..offset]) &&
-            sniff_manifest_kind_at_start(&body[offset..]) ==
-                Some(crate::media_types::ManifestKind::Dash)
+        if delimited
+            && has_binary_manifest_prefix(&prefix[..offset])
+            && sniff_manifest_kind_at_start(&body[offset..])
+                == Some(crate::media_types::ManifestKind::Dash)
         {
             return Some((crate::media_types::ManifestKind::Dash, offset));
         }
@@ -540,8 +543,9 @@ fn multipart_manifest_parts(body: &[u8]) -> Vec<&[u8]> {
     let Some(boundary) = first_line.strip_prefix(b"--") else {
         return Vec::new();
     };
-    if boundary.is_empty() || boundary.len() > MAX_MANIFEST_MULTIPART_BOUNDARY_BYTES ||
-        boundary.ends_with(b"--")
+    if boundary.is_empty()
+        || boundary.len() > MAX_MANIFEST_MULTIPART_BOUNDARY_BYTES
+        || boundary.ends_with(b"--")
     {
         return Vec::new();
     }
@@ -553,8 +557,8 @@ fn multipart_manifest_parts(body: &[u8]) -> Vec<&[u8]> {
     let mut cursor = first_line_end + 1;
     while parts.len() < MAX_MANIFEST_MULTIPART_PARTS {
         let Some(header_end) = (cursor..body.len()).find(|index| {
-            body.get(*index..*index + 4) == Some(&b"\r\n\r\n"[..]) ||
-                body.get(*index..*index + 2) == Some(&b"\n\n"[..])
+            body.get(*index..*index + 4) == Some(&b"\r\n\r\n"[..])
+                || body.get(*index..*index + 2) == Some(&b"\n\n"[..])
         }) else {
             break;
         };
@@ -566,15 +570,17 @@ fn multipart_manifest_parts(body: &[u8]) -> Vec<&[u8]> {
         let payload_start = header_end + separator_len;
         let mut next_boundary = None;
         for index in payload_start..body.len().saturating_sub(marker.len()).saturating_add(1) {
-            if body.get(index..index + marker.len()) != Some(marker.as_slice()) ||
-                (index != 0 && body[index - 1] != b'\n')
+            if body.get(index..index + marker.len()) != Some(marker.as_slice())
+                || (index != 0 && body[index - 1] != b'\n')
             {
                 continue;
             }
             let after_marker = index + marker.len();
             let is_delimiter_line = body.get(after_marker..).is_some_and(|tail| {
-                tail.is_empty() || tail.starts_with(b"\r\n") ||
-                    tail.starts_with(b"\n") || tail.starts_with(b"--")
+                tail.is_empty()
+                    || tail.starts_with(b"\r\n")
+                    || tail.starts_with(b"\n")
+                    || tail.starts_with(b"--")
             });
             if is_delimiter_line {
                 next_boundary = Some(index);
@@ -583,7 +589,10 @@ fn multipart_manifest_parts(body: &[u8]) -> Vec<&[u8]> {
         }
         let payload_end = next_boundary.unwrap_or(body.len());
         let mut payload = &body[payload_start..payload_end];
-        while payload.last().is_some_and(|byte| *byte == b'\r' || *byte == b'\n') {
+        while payload
+            .last()
+            .is_some_and(|byte| *byte == b'\r' || *byte == b'\n')
+        {
             payload = &payload[..payload.len() - 1];
         }
         if !payload.is_empty() {
@@ -616,9 +625,7 @@ fn decode_base64_manifest(body: &[u8]) -> Option<Vec<u8>> {
         if byte.is_ascii_whitespace() {
             continue;
         }
-        if byte.is_ascii_alphanumeric() ||
-            matches!(byte, b'+' | b'/' | b'=' | b'-' | b'_')
-        {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'-' | b'_') {
             encoded.push(byte);
         } else {
             return None;
@@ -627,13 +634,8 @@ fn decode_base64_manifest(body: &[u8]) -> Option<Vec<u8>> {
     if encoded.len() < 16 {
         return None;
     }
-    [
-        &STANDARD,
-        &STANDARD_NO_PAD,
-        &URL_SAFE,
-        &URL_SAFE_NO_PAD,
-    ]
-    .into_iter()
+    [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD]
+        .into_iter()
     .find_map(|engine| {
         engine
             .decode(&encoded)
@@ -667,8 +669,7 @@ fn normalize_manifest_response_body_at_depth<'a>(
         return Some((kind, Cow::Borrowed(&body[offset..])));
     }
     let decoded = decode_base64_manifest(body)?;
-    let (kind, normalized) =
-        normalize_manifest_response_body_at_depth(&decoded, depth + 1)?;
+    let (kind, normalized) = normalize_manifest_response_body_at_depth(&decoded, depth + 1)?;
     Some((kind, Cow::Owned(normalized.into_owned())))
 }
 
@@ -5322,8 +5323,8 @@ video.m3u8
             Some(crate::media_types::ManifestKind::Hls),
             "multipart parts should be signature-checked independently"
         );
-        let (kind, normalized) = normalize_manifest_response_body(body)
-            .expect("multipart HLS part should be extracted");
+        let (kind, normalized) =
+            normalize_manifest_response_body(body).expect("multipart HLS part should be extracted");
         assert_eq!(kind, crate::media_types::ManifestKind::Hls);
         assert_eq!(
             normalized.as_ref(),

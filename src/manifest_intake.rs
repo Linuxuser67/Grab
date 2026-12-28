@@ -71,7 +71,7 @@ const MAX_MANIFEST_SIGNATURE_PREFIX_BYTES: usize = 16 * 1024;
 const MAX_MANIFEST_MULTIPART_PARTS: usize = 8;
 const MAX_MANIFEST_MULTIPART_BOUNDARY_BYTES: usize = 200;
 // Full Base64 needs 4/3 the decoded size; leave room for multipart headers.
-const MAX_MANIFEST_RESPONSE_BYTES: usize = ((MAX_MANIFEST_BYTES + 2) / 3) * 4 + 256 * 1024;
+const MAX_MANIFEST_RESPONSE_BYTES: usize = MAX_MANIFEST_BYTES.div_ceil(3) * 4 + 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ManifestPreviewCacheKey {
@@ -464,19 +464,19 @@ fn sniff_manifest_kind_at_start(body: &[u8]) -> Option<crate::media_types::Manif
         .then_some(crate::media_types::ManifestKind::Dash)
 }
 
-/// Whether a prefix before HLS is meaningful junk/binary data rather
-/// than only whitespace or a BOM (both remain invalid before an HLS header).
-fn hls_prefix_has_non_whitespace_data(prefix: &[u8]) -> bool {
+/// Only recover signatures hidden by an actual binary prefix. Arbitrary
+/// text/JSON containing an HLS marker is not evidence of a wrapped playlist.
+fn has_binary_manifest_prefix(prefix: &[u8]) -> bool {
     if prefix.is_empty() {
-        return true;
+        return false;
     }
     let Ok(text) = std::str::from_utf8(prefix) else {
         return true;
     };
-    !text
+    text
         .trim_start_matches('\u{feff}')
         .chars()
-        .all(char::is_whitespace)
+        .any(|character| character.is_control() && !character.is_whitespace())
 }
 
 /// Search only the first 16 KiB for a real HLS or DASH root signature.
@@ -497,7 +497,7 @@ fn manifest_signature_offset(body: &[u8]) -> Option<(crate::media_types::Manifes
         let delimited = next.is_none_or(|byte| {
             byte == b'\n' || byte == b'\r' || byte == b' ' || byte == b'\t'
         });
-        if delimited && hls_prefix_has_non_whitespace_data(&prefix[..offset]) {
+        if delimited && has_binary_manifest_prefix(&prefix[..offset]) {
             return Some((crate::media_types::ManifestKind::Hls, offset));
         }
     }
@@ -512,7 +512,7 @@ fn manifest_signature_offset(body: &[u8]) -> Option<(crate::media_types::Manifes
             byte == b'>' || byte == b'/' || byte == b' ' ||
                 byte == b'\n' || byte == b'\r' || byte == b'\t'
         });
-        if delimited &&
+        if delimited && has_binary_manifest_prefix(&prefix[..offset]) &&
             sniff_manifest_kind_at_start(&body[offset..]) ==
                 Some(crate::media_types::ManifestKind::Dash)
         {
@@ -667,7 +667,8 @@ fn normalize_manifest_response_body_at_depth<'a>(
     Some((kind, Cow::Owned(normalized.into_owned())))
 }
 
-/// Inspect only the bounded response body; MIME labels are not used as proof.
+/// Test helper for the normalized response-body detector.
+#[cfg(test)]
 fn sniff_manifest_kind(body: &[u8]) -> Option<crate::media_types::ManifestKind> {
     normalize_manifest_response_body(body).map(|(kind, _)| kind)
 }
@@ -5297,6 +5298,11 @@ video.m3u8
             sniff_manifest_kind(encoded_dash.as_bytes()),
             Some(crate::media_types::ManifestKind::Dash)
         );
+        let (dash_kind, normalized_dash) =
+            normalize_manifest_response_body(encoded_dash.as_bytes())
+                .expect("Base64 DASH should normalize");
+        assert_eq!(dash_kind, crate::media_types::ManifestKind::Dash);
+        assert_eq!(normalized_dash.as_ref(), dash);
         let (kind, normalized) = normalize_manifest_response_body(encoded_hls.as_bytes())
             .expect("Base64 HLS should normalize");
         assert_eq!(kind, crate::media_types::ManifestKind::Hls);
@@ -5329,6 +5335,16 @@ video.m3u8
             "RFC 8216 forbids a BOM in playlists"
         );
         assert_eq!(sniff_manifest_kind(b"  #EXTM3U\n#EXT-X-ENDLIST"), None);
+        assert_eq!(
+            sniff_manifest_kind(b"ordinary text #EXTM3U\n#EXT-X-ENDLIST"),
+            None,
+            "a printable text prefix is not a binary wrapper"
+        );
+        assert_eq!(
+            sniff_manifest_kind(br#"{"data":"#EXTM3U\n#EXT-X-ENDLIST"}"#),
+            None,
+            "a manifest marker embedded in JSON is not a playlist"
+        );
         assert_eq!(
             sniff_manifest_kind(b"#EXTM3Ugarbage\n#EXT-X-ENDLIST"),
             None,

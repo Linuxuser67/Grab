@@ -663,6 +663,23 @@ async fn commit_live_hls_update(
     Ok(LiveHlsCommitOutcome::Committed)
 }
 
+/// Whether a live resource fits the destination-part layout for its container.
+///
+/// An fMP4 part may start with a single init map, an AES-128 MPEG-TS capture
+/// fetches keys that are never appended, and every other resource must be a
+/// plain segment slice (ranged ciphertext is only valid for encrypted TS).
+fn fits_destination_layout(
+    resource: &HlsResource,
+    format: TrackFileFormat,
+    encrypted_ts: bool,
+) -> bool {
+    let is_init = format == TrackFileFormat::Mp4 && resource.kind == HlsResourceKind::InitMap;
+    let is_key = encrypted_ts && resource.kind == HlsResourceKind::Key;
+    is_init
+        || is_key
+        || (resource.kind == HlsResourceKind::Segment && (resource.range.is_none() || encrypted_ts))
+}
+
 async fn recover_staged_live_hls_prefix(
     track: &mut LiveHlsTrack,
     mut update: crate::manifest::HlsLiveUpdate,
@@ -706,7 +723,15 @@ async fn recover_staged_live_hls_prefix(
         for filename in names {
             let path = track.directory.join(filename);
             match tokio::fs::symlink_metadata(&path).await {
-                Ok(metadata) if metadata.file_type().is_file() => {}
+                Ok(metadata) if metadata.file_type().is_file() => {
+                    let is_key = update.resources.iter().any(|resource| {
+                        resource.filename == *filename && resource.kind == HlsResourceKind::Key
+                    });
+                    if !is_key && fetched_resource_is_obvious_text_error(&path).await? {
+                        complete = false;
+                        break;
+                    }
+                }
                 Ok(_) => {
                     return Err(ManifestRunError::Unsupported(
                         "A staged live HLS resource is not a regular file".to_string(),
@@ -734,34 +759,26 @@ async fn recover_staged_live_hls_prefix(
         return Ok(());
     }
 
-    for resource in &update.resources {
-        if resource.kind != HlsResourceKind::Key
-            && fetched_resource_is_obvious_text_error(&track.directory.join(&resource.filename))
-                .await?
-        {
-            return Err(ManifestRunError::Unsupported(
-                "A staged live HLS segment response contains a text error body".to_string(),
-            ));
-        }
-    }
     let added_resource_bytes =
         fetched_hls_resource_bytes(&track.directory, &update.resources).await?;
-    track
-        .accumulator
-        .commit_update_with_budget(update, added_resource_bytes, other_rendition_bytes)
-        .map_err(|error| {
-            ManifestRunError::Failed(format!(
-                "Could not commit the completed live HLS prefix: {error}"
-            ))
-        })?;
-    write_live_playlist(&track.directory, &track.accumulator)
-        .await
-        .map_err(ManifestRunError::Failed)?;
-    tracing::info!(
-        playlist = %diagnostic_url(playlist_url),
-        committed_segments = prefix_len,
-        "committed the fully staged live HLS prefix before Finish"
-    );
+    // Use the shared commit path so a capture-limit refusal preserves the
+    // already captured media instead of turning Finish into an error.
+    if commit_live_hls_update(
+        track,
+        update,
+        added_resource_bytes,
+        other_rendition_bytes,
+        playlist_url,
+    )
+    .await?
+        == LiveHlsCommitOutcome::Committed
+    {
+        tracing::info!(
+            playlist = %diagnostic_url(playlist_url),
+            committed_segments = prefix_len,
+            "committed the fully staged live HLS prefix before Finish"
+        );
+    }
     Ok(())
 }
 
@@ -1110,14 +1127,7 @@ async fn apply_live_hls_snapshot_step_inner(
                     let encrypted_ts = destination.format == TrackFileFormat::Ts
                         && track.accumulator.aes128_mpegts_resource_names().is_some();
                     for resource in &unit_newly_accounted {
-                        let is_init = destination.format == TrackFileFormat::Mp4
-                            && resource.kind == HlsResourceKind::InitMap;
-                        let is_key = encrypted_ts && resource.kind == HlsResourceKind::Key;
-                        if !is_init
-                            && !is_key
-                            && (resource.kind != HlsResourceKind::Segment
-                                || (resource.range.is_some() && !encrypted_ts))
-                        {
+                        if !fits_destination_layout(resource, destination.format, encrypted_ts) {
                             if track.accumulator.segment_count() > 0 || valid_prefix_units > 0 {
                                 destination_layout_changed = true;
                             } else {
@@ -1444,14 +1454,7 @@ async fn apply_live_hls_snapshot_step_inner(
             // The single fMP4 init resource is part of the destination
             // layout (written first); every other resource must be a
             // plain segment/part slice, or an encrypted-TS key.
-            let is_init = destination.format == TrackFileFormat::Mp4
-                && resource.kind == HlsResourceKind::InitMap;
-            let is_key = encrypted_ts && resource.kind == HlsResourceKind::Key;
-            if !is_init
-                && !is_key
-                && (resource.kind != HlsResourceKind::Segment
-                    || (resource.range.is_some() && !encrypted_ts))
-            {
+            if !fits_destination_layout(resource, destination.format, encrypted_ts) {
                 if track.accumulator.segment_count() > 0 {
                     return Ok(LiveHlsApplyOutcome::Snapshot(
                         LiveHlsSnapshotOutcome::Stopped(crate::video::StopIntent::Finish),
@@ -4218,6 +4221,64 @@ mod destination_part_tests {
         )
         .expect("the recovered local playlist restores through the accumulator");
         assert_eq!(restored.segment_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn finish_recovery_stops_the_prefix_before_a_text_error_segment() {
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4,\n100.ts\n#EXTINF:4,\n101.ts\n#EXTINF:4,\n102.ts\n",
+        )
+        .expect("plan live snapshot with three segments");
+        let directory = tempfile::tempdir().expect("create live staging directory");
+        // Segment 100 is valid, 101 was staged as an HTML error body, 102 is missing.
+        stage_update_resources(&plan.resources[..1], directory.path(), 40).await;
+        tokio::fs::write(
+            directory.path().join(&plan.resources[1].filename),
+            b"<html><body>denied</body></html>",
+        )
+        .await
+        .expect("stage an HTML error body for the second segment");
+        let mut track = live_track_from_plan(&plan, HlsLiveAccumulator::new());
+        track.directory = directory.path().to_path_buf();
+
+        let client = reqwest::Client::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        stop_tx
+            .send(crate::video::StopIntent::Finish)
+            .expect("queue the Finish intent before the fetch");
+
+        let outcome = apply_live_hls_snapshot_step(
+            &LiveManifestTransfer {
+                client: &client,
+                resource_retry_client: None,
+                origin_context: None,
+                emulated: None,
+                concurrency: 1,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
+            &plan,
+            &mut track,
+            &mut abort,
+            0,
+        )
+        .await
+        .expect("a text error segment stops the prefix instead of failing Finish");
+
+        assert_eq!(
+            outcome,
+            LiveHlsApplyOutcome::Snapshot(LiveHlsSnapshotOutcome::Stopped(
+                crate::video::StopIntent::Finish
+            )),
+        );
+        assert_eq!(
+            track.accumulator.segment_count(),
+            1,
+            "only the valid segment before the text error body is committed"
+        );
     }
 
     #[tokio::test]

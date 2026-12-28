@@ -69,6 +69,7 @@ pub(crate) fn live_playlist_request_timeout(target_duration: u64, blocking: bool
 const MANIFEST_PREVIEW_CACHE_CAPACITY: usize = 32;
 const MAX_MANIFEST_SIGNATURE_PREFIX_BYTES: usize = 16 * 1024;
 const MAX_MANIFEST_MULTIPART_PARTS: usize = 8;
+const MAX_MANIFEST_DASH_CANDIDATES: usize = 32;
 const MAX_MANIFEST_MULTIPART_BOUNDARY_BYTES: usize = 200;
 // Full Base64 needs 4/3 the decoded size; leave room for multipart headers.
 const MAX_MANIFEST_RESPONSE_BYTES: usize = MAX_MANIFEST_BYTES.div_ceil(3) * 4 + 256 * 1024;
@@ -460,8 +461,19 @@ fn sniff_manifest_kind_at_start(body: &[u8]) -> Option<crate::media_types::Manif
             break;
         }
     }
-    body.starts_with("<MPD")
-        .then_some(crate::media_types::ManifestKind::Dash)
+    let Some(after_mpd) = body.strip_prefix("<MPD") else {
+        return None;
+    };
+    let next = after_mpd.as_bytes().first().copied();
+    next.is_none_or(|byte| {
+        byte == b'>'
+            || byte == b'/'
+            || byte == b' '
+            || byte == b'\n'
+            || byte == b'\r'
+            || byte == b'\t'
+    })
+    .then_some(crate::media_types::ManifestKind::Dash)
 }
 
 /// Only recover signatures hidden by an actual binary prefix. Arbitrary
@@ -505,23 +517,25 @@ fn manifest_signature_offset(body: &[u8]) -> Option<(crate::media_types::Manifes
         }
     }
 
-    const DASH_SIGNATURE: &[u8] = b"<MPD";
-    if let Some(offset) = prefix
-        .windows(DASH_SIGNATURE.len())
-        .position(|window| window == DASH_SIGNATURE)
-    {
-        let next = prefix.get(offset + DASH_SIGNATURE.len()).copied();
-        let delimited = next.is_none_or(|byte| {
-            byte == b'>'
-                || byte == b'/'
-                || byte == b' '
-                || byte == b'\n'
-                || byte == b'\r'
-                || byte == b'\t'
-        });
-        if delimited
-            && has_binary_manifest_prefix(&prefix[..offset])
-            && sniff_manifest_kind_at_start(&body[offset..])
+    // Preserve a valid DASH XML prolog (BOM, declaration, or comments) when
+    // removing a binary wrapper. Limit candidate starts so hostile prefixes
+    // cannot turn the bounded scan into repeated unbounded parsing.
+    let mut dash_candidates = Vec::new();
+    for offset in 0..prefix.len() {
+        let candidate = prefix[offset..].starts_with(b"\xef\xbb\xbf")
+            || prefix[offset..].starts_with(b"<?xml")
+            || prefix[offset..].starts_with(b"<!--")
+            || prefix[offset..].starts_with(b"<MPD");
+        if candidate {
+            dash_candidates.push(offset);
+            if dash_candidates.len() == MAX_MANIFEST_DASH_CANDIDATES {
+                break;
+            }
+        }
+    }
+    for offset in dash_candidates {
+        if has_binary_manifest_prefix(&prefix[..offset])
+            && sniff_manifest_kind_at_start(&prefix[offset..])
                 == Some(crate::media_types::ManifestKind::Dash)
         {
             return Some((crate::media_types::ManifestKind::Dash, offset));
@@ -636,12 +650,12 @@ fn decode_base64_manifest(body: &[u8]) -> Option<Vec<u8>> {
     }
     [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD]
         .into_iter()
-    .find_map(|engine| {
-        engine
-            .decode(&encoded)
-            .ok()
-            .filter(|decoded| !decoded.is_empty() && decoded.len() <= MAX_MANIFEST_BYTES)
-    })
+        .find_map(|engine| {
+            engine
+                .decode(&encoded)
+                .ok()
+                .filter(|decoded| !decoded.is_empty() && decoded.len() <= MAX_MANIFEST_BYTES)
+        })
 }
 
 fn normalize_manifest_response_body<'a>(

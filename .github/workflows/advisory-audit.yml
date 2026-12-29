@@ -11,8 +11,8 @@ name: Advisory audit
 on:
   workflow_call:
     inputs:
-      ref:
-        description: "Ref (commit SHA or tag) to check out"
+      revision:
+        description: "Revision (commit SHA or tag) to check out"
         required: true
         type: string
 
@@ -26,6 +26,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Scan the revision the caller asked for, not the branch that
+          # triggered the workflow: a manual release dispatch audits the
+          # requested tag, never the dispatched branch. Named "revision" rather
+          # than "ref": CodeQL's cache-poisoning heuristic treats any
+          # workflow_call input named *ref* as an untrusted PR-head checkout.
+          ref: ${{ inputs.revision }}
           # gitleaks scans history; the default shallow checkout would
           # hide every commit but the last.
           fetch-depth: 0

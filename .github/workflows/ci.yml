@@ -206,4 +206,4 @@ jobs:
       contents: read
     uses: ./.github/workflows/advisory-audit.yml
     with:
-      ref: ${{ github.sha }}
+      revision: ${{ github.sha }}

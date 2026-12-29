@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.4" date="2026-12-29">
+      <description>
+        <ul>
+          <li>Manifest safety: staged manifest files, the digest journal and Matroska input checks now open through the shared no-follow, non-blocking helper, so symlinks and special files including FIFOs are rejected; journal truncation also re-checks that the opened descriptor is a regular file.</li>
+          <li>Build hardening: the build script rejects newline, carriage-return and NUL characters in GRAB_PREFIX and requires plain-ASCII metainfo filenames; the cargo wrapper keeps a CARGO_TARGET_DIR containing spaces intact, and CI downloads the sentrux helper over HTTPS.</li>
+          <li>Release and supply chain: the shared read-only advisory scan (gitleaks, cargo-audit with every warning class denied, and cargo-deny) now gates releases on the requested revision with checksum-pinned scanners; OpenSSL, openssl-sys and native-tls are denied; release consistency checks the Flathub manifest settings and its tag/commit pin.</li>
+          <li>Dependencies: update psl to 2.1.284 and field-offset to 0.3.8.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.3" date="2026-12-28">
       <description>
         <ul>

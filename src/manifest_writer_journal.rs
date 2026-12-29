@@ -5,8 +5,8 @@ use std::path::Path;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
 use super::{
-    CommittedResource, MAX_RESOURCE_BYTES, MAX_TRACK_BYTES, digest_hex, hash_file_range,
-    remove_regular_file_if_present, sync_directory,
+    CommittedResource, MAX_RESOURCE_BYTES, MAX_TRACK_BYTES, ManifestWriterError, digest_hex,
+    hash_file_range, remove_regular_file_if_present, sync_directory,
 };
 
 // Each record is an 8-byte big-endian length followed by 32 raw SHA-256 bytes.
@@ -282,7 +282,7 @@ pub(super) async fn write_resource_journal(
     journal_path: &Path,
     directory: &Path,
     resources: &[CommittedResource],
-) -> Result<(), String> {
+) -> Result<(), ManifestWriterError> {
     let record_count = u64::try_from(resources.len())
         .map_err(|_| "The manifest resource count is too large".to_string())?;
     let _journal_length = record_count
@@ -299,23 +299,36 @@ pub(super) async fn write_resource_journal(
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut file = options
-        .open(&temporary)
-        .await
-        .map_err(|error| format!("Could not create {}: {error}", temporary.display()))?;
+    let mut file = options.open(&temporary).await.map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not create {}: {error}", temporary.display()),
+            error,
+        )
+    })?;
     for resource in resources {
         let record = encode_resource_record(resource)?;
-        file.write_all(&record)
-            .await
-            .map_err(|error| format!("Could not write {}: {error}", temporary.display()))?;
+        file.write_all(&record).await.map_err(|error| {
+            ManifestWriterError::with_source(
+                format!("Could not write {}: {error}", temporary.display()),
+                error,
+            )
+        })?;
     }
-    file.sync_all()
-        .await
-        .map_err(|error| format!("Could not sync {}: {error}", temporary.display()))?;
+    file.sync_all().await.map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not sync {}: {error}", temporary.display()),
+            error,
+        )
+    })?;
     drop(file);
     tokio::fs::rename(&temporary, journal_path)
         .await
-        .map_err(|error| format!("Could not publish {}: {error}", journal_path.display()))?;
+        .map_err(|error| {
+            ManifestWriterError::with_source(
+                format!("Could not publish {}: {error}", journal_path.display()),
+                error,
+            )
+        })?;
     sync_directory(directory).await
 }
 

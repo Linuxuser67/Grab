@@ -1243,7 +1243,7 @@ fn create_owned_part(
     destination_key: &str,
     file_name: &str,
     replace_existing: bool,
-) -> Result<File, String> {
+) -> Result<File, ManifestDestinationError> {
     let file = create_part_file(path)?;
     let identity = file_identity(&file)?;
     let owner = PartOwner {
@@ -1257,7 +1257,10 @@ fn create_owned_part(
     if let Err(error) = write_part_owner(staging, owner_path, &owner, replace_existing) {
         return match remove_created_part(path, identity) {
             Ok(()) => Err(error),
-            Err(cleanup_error) => Err(format!("{error}; {cleanup_error}")),
+            Err(cleanup_error) => Err(ManifestDestinationError::with_source(
+                format!("{error}; {cleanup_error}"),
+                error,
+            )),
         };
     }
     Ok(file)

@@ -688,10 +688,13 @@ impl OrderedTrackWriter {
                     )
                     .await
                 }
-                None => match remove_regular_file_if_present(&part).await {
+                None => match remove_regular_file_if_present(&part)
+                    .await
+                    .map_err(String::from)
+                {
                     // Keep the unlink durable: a resurrected short part would
                     // fail the checkpoint length check on the next attempt.
-                    Ok(()) => sync_directory(directory).await,
+                    Ok(()) => sync_directory(directory).await.map_err(String::from),
                     Err(error) => Err(error),
                 },
             };
@@ -1336,7 +1339,7 @@ pub(crate) async fn cleanup_destination_part_for_index(
         part_index,
     )
     .await?;
-    sync_directory(staging).await
+    sync_directory(staging).await.map_err(String::from)
 }
 
 /// Return the resource prefix proven durable by the ordered writer.

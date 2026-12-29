@@ -2188,7 +2188,9 @@ fn write_private_blocking(parent: Option<&Path>, path: &Path, bytes: &[u8]) -> s
 fn open_private_dir_fd(parent: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
     let fd = crate::dir_fd::open_dir_nofollow(parent)?;
     let stat = rustix::fs::fstat(&fd)?;
-    if stat.st_mode & 0o170000 != 0o040000 || stat.st_uid != crate::download_net::current_uid() {
+    if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir()
+        || stat.st_uid != crate::download_net::current_uid()
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "bookkeeping directory is not owned by the current user",

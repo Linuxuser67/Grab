@@ -26,6 +26,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Scan the ref the caller asked for, not the branch that triggered
+          # the workflow: a manual release dispatch audits the requested tag,
+          # never the dispatched branch.
+          ref: ${{ inputs.ref }}
           # gitleaks scans history; the default shallow checkout would
           # hide every commit but the last.
           fetch-depth: 0

@@ -267,14 +267,22 @@ pub fn echo_line(line: &str) {
     }
 }
 
-/// Echo a raw backend stderr chunk to the terminal. Cheap no-op when disabled.
-/// Call from byte-based drain loops; the bytes are already being captured for
-/// parsing, this only adds visibility.
+/// Log complete backend stderr text after per-line credential and URL redaction.
+pub fn echo_stderr_lines(bytes: &[u8]) {
+    if enabled() {
+        let text = String::from_utf8_lossy(bytes);
+        tracing::info!(
+            target: "grab::backend",
+            stderr = %redact_backend_text(&text),
+            "backend stderr"
+        );
+    }
+}
+
+/// A raw backend stderr read chunk is not necessarily a complete line.
+/// Never log its content because a chunk boundary can split a secret header.
 pub fn echo_stderr(chunk: &[u8]) {
     if enabled() {
-        // Raw chunks may split an Authorization/Cookie line across reads.
-        // Do not log their content; line-based diagnostics log complete,
-        // redacted values instead.
         tracing::debug!(
             target: "grab::backend",
             bytes = chunk.len(),
@@ -282,7 +290,6 @@ pub fn echo_stderr(chunk: &[u8]) {
         );
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -440,6 +440,13 @@ impl GalleryGrid {
 mod tests {
     use super::*;
 
+    #[test]
+    fn gallery_grid_css_setup_tolerates_missing_display() {
+        if gdk::Display::default().is_none() {
+            ensure_gap_css();
+        }
+    }
+
     // A display is needed to realize cells: the tests are `#[ignore]`d for
     // the plain run; CI runs them under Xvfb (the "UI tests (Xvfb)" step in
     // ci.yml), which also greps the log for Gtk-CRITICAL floods.

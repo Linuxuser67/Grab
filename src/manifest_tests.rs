@@ -1210,7 +1210,27 @@ https://cdn.example.test/decoy/media.mp4
         "the part must plan the MOUFLON resource: {urls:?}"
     );
     assert!(
-        urls.iter().any(|url| url.ends_with("/real/7.mp4")),
+        !urls.iter().any(|url| url.contains("decoy")),
+        "the decoy must never be fetched: {urls:?}"
+    );
+
+    // A playlist whose segments have no parts takes the standard planner, where
+    // the MOUFLON line precedes the bare media URI instead.
+    let plain = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXTINF:2.0,
+#EXT-X-MOUFLON:URI:https://cdn.example.test/real/8.mp4
+https://cdn.example.test/decoy/media.mp4
+"#;
+    let plan = plan_hls_media_playlist(BASE_URL, plain).expect("mouflon media plan");
+    let urls: Vec<String> = plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.as_str().to_string())
+        .collect();
+    assert!(
+        urls.iter().any(|url| url.ends_with("/real/8.mp4")),
         "the segment must plan the MOUFLON resource: {urls:?}"
     );
     assert!(

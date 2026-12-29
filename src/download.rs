@@ -433,8 +433,8 @@ pub(crate) fn remove_contained_file(
     // Verify the leaf on the descriptor before unlinking: symlinks are
     // unlinked as links (target untouched); non-regular entries refuse.
     let stat = rustix::fs::statat(&dir_fd, &name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
-    let kind = stat.st_mode & 0o170000;
-    if kind != 0o100000 && kind != 0o120000 {
+    let file_type = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+    if !file_type.is_file() && !file_type.is_symlink() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "contained removal refused a non-regular file",
@@ -475,7 +475,7 @@ pub(crate) fn stamp_contained_mtime(
         rustix::fs::Mode::empty(),
     )?;
     let stat = rustix::fs::fstat(&fd)?;
-    if stat.st_mode & 0o170000 != 0o100000 {
+    if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "contained mtime stamp refused a non-regular file",

@@ -1474,6 +1474,8 @@ fn truncate_to_prefix_inner(
         Some(_) if error.kind() == std::io::ErrorKind::NotFound => {
             PrefixTruncationError::Destination(DestinationProblem::Disappeared)
         }
+        // The ELOOP comparison stays on the raw errno: ErrorKind::FilesystemLoop
+        // is still unstable (`io_error_more`), so error.kind() cannot be used.
         Some(_) if error.raw_os_error() == Some(libc::ELOOP) => {
             PrefixTruncationError::Destination(DestinationProblem::Replaced)
         }

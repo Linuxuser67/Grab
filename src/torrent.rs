@@ -372,7 +372,7 @@ impl ArchiveDir {
                 .create(dir)?;
             let fd = crate::dir_fd::open_dir_nofollow(dir)?;
             let stat = rustix::fs::fstat(&fd)?;
-            if stat.st_mode & 0o170000 != 0o040000 {
+            if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "torrent archive root is not a real directory",

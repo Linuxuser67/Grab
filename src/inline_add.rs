@@ -3732,7 +3732,6 @@ fn build_url_controls() -> UrlControls {
     // Select files and turn the latter into the normal labeled Add action.
     let select_files_btn = gtk4::Button::builder()
         .label(gettext("Select files"))
-        .css_classes(["suggested-action"])
         .tooltip_text(gettext("Choose which files to download"))
         .valign(gtk4::Align::Center)
         .visible(false)

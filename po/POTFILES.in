@@ -14,6 +14,7 @@ src/download_rate.rs
 src/download_store.rs
 src/gallery_runner.rs
 src/inline_add.rs
+src/inline_add/tests.rs
 src/inline_gallery.rs
 src/install_help.rs
 src/install_progress.rs
@@ -23,6 +24,7 @@ src/manifest_dash.rs
 src/manifest_intake.rs
 src/manifest_plan.rs
 src/manifest_runner.rs
+src/manifest_runner/tests.rs
 src/manifest_runner/hls_live.rs
 src/preferences.rs
 src/torrent.rs

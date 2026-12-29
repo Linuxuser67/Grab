@@ -1345,8 +1345,8 @@ mod tests {
         let parent = tempfile::tempdir().expect("create staging parent");
         let missing = parent.path().join("missing-staging-directory");
 
-        let error = sync_staging_directory(&missing)
-            .expect_err("syncing a missing directory must fail");
+        let error =
+            sync_staging_directory(&missing).expect_err("syncing a missing directory must fail");
 
         let source = std::error::Error::source(&error)
             .expect("the typed staging error must preserve its I/O source");

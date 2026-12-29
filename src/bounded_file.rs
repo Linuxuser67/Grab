@@ -110,9 +110,7 @@ pub(crate) fn open_regular_file_no_follow(path: &Path) -> io::Result<std::fs::Fi
 }
 
 /// Async wrapper around [`open_regular_file_no_follow`] for tokio callers.
-pub(crate) async fn open_regular_file_no_follow_async(
-    path: &Path,
-) -> io::Result<tokio::fs::File> {
+pub(crate) async fn open_regular_file_no_follow_async(path: &Path) -> io::Result<tokio::fs::File> {
     let path = path.to_path_buf();
     let file = tokio::task::spawn_blocking(move || open_regular_file_no_follow(&path))
         .await

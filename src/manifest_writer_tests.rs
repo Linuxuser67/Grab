@@ -1869,10 +1869,38 @@ fn open_regular_file_no_follow_rejects_fifo_without_blocking() {
     let (tx, rx) = std::sync::mpsc::channel();
     let path = fifo.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(open_regular_file_no_follow(&path).is_err());
+        let _ = tx.send(crate::bounded_file::open_regular_file_no_follow(&path).is_err());
     });
     let rejected = rx
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("opening a FIFO must not block the manifest writer");
     assert!(rejected, "a FIFO is not a readable regular file");
+}
+
+#[test]
+#[cfg(unix)]
+fn append_resource_record_rejects_fifo_without_blocking() {
+    let directory = tempfile::tempdir().expect("create FIFO directory");
+    let fifo = directory.path().join("track.journal");
+    let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).expect("FIFO path");
+    // SAFETY: c_path is a valid NUL-terminated path pointer for the call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+
+    let resource = resource_checkpoint(b"first digest record");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build FIFO test runtime");
+        let rejected = runtime
+            .block_on(append_resource_record(&path, 0, &resource))
+            .is_err();
+        let _ = tx.send(rejected);
+    });
+    let rejected = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("appending to a FIFO must not block the manifest writer");
+    assert!(rejected, "a FIFO is not a writable digest journal");
 }

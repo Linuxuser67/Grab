@@ -137,11 +137,22 @@ pub(super) async fn read_resource_journal(
                     "The manifest resource digest journal contains uncommitted records".to_string(),
                 );
             }
-            let file = tokio::fs::OpenOptions::new()
-                .write(true)
+            let mut options = tokio::fs::OpenOptions::new();
+            options.write(true);
+            #[cfg(unix)]
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+            let file = options
                 .open(journal_path)
                 .await
                 .map_err(|error| format!("Could not open {}: {error}", journal_path.display()))?;
+            let opened = file.metadata().await.map_err(|error| {
+                format!("Could not inspect {}: {error}", journal_path.display())
+            })?;
+            if !opened.is_file() {
+                return Err(
+                    "The manifest resource digest journal is not a regular file".to_string()
+                );
+            }
             file.set_len(expected_length).await.map_err(|error| {
                 format!(
                     "Could not truncate uncommitted records in {}: {error}",
@@ -159,9 +170,7 @@ pub(super) async fn read_resource_journal(
     if resource_count == 0 {
         return Ok(records);
     }
-    let mut file = tokio::fs::File::open(journal_path)
-        .await
-        .map_err(|error| format!("Could not open {}: {error}", journal_path.display()))?;
+    let mut file = super::open_regular_file_no_follow_async(journal_path).await?;
     for _ in 0..resource_count {
         let mut record = [0_u8; RESOURCE_RECORD_BYTES];
         file.read_exact(&mut record).await.map_err(|error| {
@@ -208,7 +217,7 @@ pub(super) async fn append_resource_record(
     #[cfg(unix)]
     {
         options.mode(0o600);
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
     }
     let mut file = options.open(journal_path).await.map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound && !creating {

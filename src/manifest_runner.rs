@@ -7756,7 +7756,7 @@ async fn is_matroska_input(path: &Path) -> bool {
     const EBML_MAGIC: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
     use tokio::io::AsyncReadExt as _;
 
-    let Ok(mut file) = tokio::fs::File::open(path).await else {
+    let Ok(mut file) = crate::bounded_file::open_regular_file_no_follow_async(path).await else {
         return false;
     };
     let mut magic = [0_u8; 4];

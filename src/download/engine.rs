@@ -3419,6 +3419,9 @@ mod manifest_fallback_terminal_tests {
     fn retryable_manifest_engine_message_retries_native_before_fallback() {
         // The engine pump is a GLib-local task. CI runs this suite serially and
         // services the default context here, as the download integration tests do.
+        // SAFETY: the serial test suite (RUST_TEST_THREADS=1 is forced in
+        // .cargo/config.toml) runs no other thread's code while these settings
+        // variables are set, so no concurrent environment access can race.
         unsafe {
             std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
             std::env::set_var("GSETTINGS_BACKEND", "memory");

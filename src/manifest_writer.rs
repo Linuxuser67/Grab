@@ -10,8 +10,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
-use crate::bounded_file::open_regular_file_no_follow;
-
 const CHECKPOINT_VERSION: u32 = 3;
 const PREVIOUS_CHECKPOINT_VERSION: u32 = 2;
 const LEGACY_CHECKPOINT_VERSION: u32 = 1;
@@ -1898,13 +1896,10 @@ async fn load_checkpoint(
 }
 
 async fn open_regular_file_no_follow_async(path: &Path) -> Result<tokio::fs::File, String> {
-    let path = path.to_path_buf();
     let display_path = path.display().to_string();
-    let file = tokio::task::spawn_blocking(move || open_regular_file_no_follow(&path))
+    crate::bounded_file::open_regular_file_no_follow_async(path)
         .await
-        .map_err(|error| format!("manifest file open task failed: {error}"))?
-        .map_err(|error| format!("Could not safely open {display_path}: {error}"))?;
-    Ok(tokio::fs::File::from_std(file))
+        .map_err(|error| format!("Could not safely open {display_path}: {error}"))
 }
 
 async fn hash_file_range(path: &Path, offset: u64, length: u64) -> Result<String, String> {

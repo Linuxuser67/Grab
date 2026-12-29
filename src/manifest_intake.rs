@@ -1352,13 +1352,13 @@ struct ManifestFetchOptions {
     max_bytes: usize,
 }
 
+/// Upper bound for the source page HTML re-read for a fresh manifest token.
+const MAX_SOURCE_PAGE_BYTES: usize = 4 * 1024 * 1024;
+
 /// One deadline shared by every request a manifest lookup makes: retries and
 /// fallback clients consume the same budget instead of each getting a fresh
 /// request timeout.
 #[derive(Clone, Copy)]
-/// Upper bound for the source page HTML re-read for a fresh manifest token.
-const MAX_SOURCE_PAGE_BYTES: usize = 4 * 1024 * 1024;
-
 struct LookupDeadline(tokio::time::Instant);
 
 impl LookupDeadline {
@@ -2787,7 +2787,6 @@ async fn send_manifest_request_once(
         .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))
 }
 
-
 /// Whether the media edge refused the manifest *token* rather than the shape
 /// of the request. The edge states the reason in `x-reason`: `claims_denied`
 /// when the token's claims are not satisfied (the session cookies are missing)
@@ -2861,18 +2860,25 @@ async fn refreshed_manifest_response(
     if !page_response.status().is_success() {
         return None;
     }
-    let page = read_bounded_response_with_limit(page_response, MAX_SOURCE_PAGE_BYTES, "source page")
-        .await
-        .ok()?;
+    let page =
+        read_bounded_response_with_limit(page_response, MAX_SOURCE_PAGE_BYTES, "source page")
+            .await
+            .ok()?;
     let html = String::from_utf8_lossy(&page);
     let fresh = fresh_manifest_url_from_page(&html, stale)?;
     tracing::debug!(
         host = %fresh.host_str().unwrap_or_default(),
         "retrying the manifest with the token re-read from the source page"
     );
-    send_manifest_request_once(client, origin_context, true, &fresh, deadline.remaining().ok()?)
-        .await
-        .ok()
+    send_manifest_request_once(
+        client,
+        origin_context,
+        true,
+        &fresh,
+        deadline.remaining().ok()?,
+    )
+    .await
+    .ok()
 }
 
 async fn fetch_manifest_once_with_options(

@@ -192,8 +192,11 @@ def check_flathub_manifest(
         not isinstance(tag, str)
         or not isinstance(commit, str)
         or re.fullmatch(r"[0-9a-f]{40}", commit) is None
+        or commit == "0" * 40
     ):
-        raise fail("Flathub manifest git source needs a tag and a 40-hex commit")
+        raise fail(
+            "Flathub manifest git source needs a tag and a real 40-hex commit"
+        )
     resolved = git_commit_for_tag(tag)
     if resolved is not None and resolved != commit:
         raise fail(

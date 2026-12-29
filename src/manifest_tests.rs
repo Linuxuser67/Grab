@@ -1192,6 +1192,8 @@ fn mouflon_media_uris_replace_the_decoy_part_and_segment_urls() {
 #EXT-X-MAP:URI="init.mp4"
 #EXT-X-MOUFLON:URI:https://cdn.example.test/real/7.0.m4s
 #EXT-X-PART:DURATION=0.5,URI="https://cdn.example.test/decoy/media.mp4",INDEPENDENT=YES
+#EXT-X-MOUFLON:URI:https://cdn.example.test/real/7.1.m4s
+#EXT-X-PART:DURATION=0.5,URI="https://cdn.example.test/decoy/media.mp4"
 #EXT-X-PROGRAM-DATE-TIME:2026-12-29T16:42:00Z
 #EXTINF:1.0,
 #EXT-X-MOUFLON:URI:https://cdn.example.test/real/7.mp4

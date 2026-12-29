@@ -62,6 +62,16 @@ fn ensure_private_queue_dir(parent: &std::path::Path) -> bool {
     }
 }
 
+
+/// Test seam for verifying that queue disk work is dispatched away from the
+/// GTK caller. The implementation is made blocking in the production fix.
+#[cfg(test)]
+pub(super) async fn run_queue_persist_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    Ok(work())
+}
+
 impl DownloadManager {
     pub(super) fn queue_file() -> std::path::PathBuf {
         // Test seam only: release builds always use the real location, so a crafted launcher environment can never redirect queue state.

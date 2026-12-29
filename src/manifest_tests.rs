@@ -1154,6 +1154,91 @@ segment-2.m4s
     assert!(plan.is_destination_assemblable_candidate());
 }
 
+/// An origin that gates its media playlists behind per-key URLs answers a
+/// keyless variant request with a short advert playlist instead of the live
+/// stream. The keys are advertised in the multivariant playlist, so the key
+/// has to travel on the variant URL.
+#[test]
+fn master_playlist_attaches_the_advertised_mouflon_key_to_its_variants() {
+    let body = br#"#EXTM3U
+#EXT-X-MOUFLON:PSCH:v2:KEYONE0000000000000
+#EXT-X-MOUFLON:PSCH:v2:KEYTWO0000000000000
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720
+video/720.m3u8?playlistType=lowLatency
+"#;
+    let plan = parse_hls_master_playlist(BASE_URL, body).expect("keyed master playlist");
+    let url = plan.variants[0].url.as_str();
+    assert!(url.contains("psch=v2"), "the key scheme must travel: {url}");
+    assert!(
+        url.contains("pkey=KEYONE0000000000000"),
+        "the advertised key must travel: {url}"
+    );
+    assert!(
+        url.contains("playlistType=lowLatency"),
+        "the variant's own query must survive: {url}"
+    );
+}
+
+/// MOUFLON media playlists carry the real resource in a proprietary line and
+/// a decoy in the standard tag; the decoy answers 404 for every media unit,
+/// so a standard client downloads nothing.
+#[test]
+fn mouflon_media_uris_replace_the_decoy_part_and_segment_urls() {
+    let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-MOUFLON:URI:https://cdn.example.test/real/7.0.m4s
+#EXT-X-PART:DURATION=0.5,URI="https://cdn.example.test/decoy/media.mp4",INDEPENDENT=YES
+#EXT-X-MOUFLON:URI:https://cdn.example.test/real/7.1.m4s
+#EXT-X-PART:DURATION=0.5,URI="https://cdn.example.test/decoy/media.mp4"
+#EXT-X-PROGRAM-DATE-TIME:2026-12-29T16:42:00Z
+#EXTINF:1.0,
+#EXT-X-MOUFLON:URI:https://cdn.example.test/real/7.mp4
+https://cdn.example.test/decoy/media.mp4
+"#;
+    let plan = plan_hls_media_playlist(BASE_URL, body).expect("mouflon LL-HLS plan");
+    let urls: Vec<String> = plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.as_str().to_string())
+        .collect();
+    assert!(
+        urls.iter().any(|url| url.ends_with("/real/7.0.m4s")),
+        "the part must plan the MOUFLON resource: {urls:?}"
+    );
+    assert!(
+        !urls.iter().any(|url| url.contains("decoy")),
+        "the decoy must never be fetched: {urls:?}"
+    );
+
+    // A playlist whose segments have no parts takes the standard planner, where
+    // the MOUFLON line precedes the bare media URI instead.
+    let plain = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXTINF:2.0,
+#EXT-X-MOUFLON:URI:https://cdn.example.test/real/8.mp4
+https://cdn.example.test/decoy/media.mp4
+"#;
+    let plan = plan_hls_media_playlist(BASE_URL, plain).expect("mouflon media plan");
+    let urls: Vec<String> = plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.as_str().to_string())
+        .collect();
+    assert!(
+        urls.iter().any(|url| url.ends_with("/real/8.mp4")),
+        "the segment must plan the MOUFLON resource: {urls:?}"
+    );
+    assert!(
+        !urls.iter().any(|url| url.contains("decoy")),
+        "the decoy must never be fetched: {urls:?}"
+    );
+}
+
 #[test]
 fn master_playlist_keeps_variants_in_manifest_order_and_audio_renditions() {
     let body = br#"#EXTM3U

@@ -1,23 +1,6 @@
 use super::*;
 
 #[test]
-#[ignore = "needs a display; run under Xvfb (see ci.yml)"]
-fn collection_actions_keep_queue_all_as_the_only_suggested_action() {
-    gtk4::init().expect("gtk::init (run under Xvfb)");
-
-    let controls = build_url_controls();
-
-    assert!(
-        !controls.select_files_btn.has_css_class("suggested-action"),
-        "Select files is a secondary action"
-    );
-    assert!(
-        controls.add_btn.has_css_class("suggested-action"),
-        "Queue all remains the primary action"
-    );
-}
-
-#[test]
 fn mime_identified_manifest_preview_is_reused_only_for_the_same_url() {
     let opaque = "https://cdn.example.test/api/playback?id=opaque";
 

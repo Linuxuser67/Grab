@@ -106,6 +106,7 @@ fn ensure_gap_css() {
 }
 
 fn ensure_gap_css_for_display(display: Option<&gdk::Display>) {
+    let display = display.expect("grid gap CSS: no display");
     static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if ONCE.set(()).is_ok() {
         let provider = gtk4::CssProvider::new();
@@ -113,7 +114,7 @@ fn ensure_gap_css_for_display(display: Option<&gdk::Display>) {
             b".grab-gallery-grid > child { margin: 3px; }",
         ));
         gtk4::style_context_add_provider_for_display(
-            display.expect("grid gap CSS: no display"),
+            display,
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );

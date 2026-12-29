@@ -6863,9 +6863,9 @@ fn queue_persist_worker_runs_off_gtk_calling_thread() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let caller = std::thread::current().id();
     let worker = gtk4::glib::MainContext::default()
-        .block_on(super::queue_persistence::run_queue_persist_blocking(
-            || std::thread::current().id(),
-        ))
+        .block_on(super::queue_persistence::run_queue_persist_blocking(|| {
+            std::thread::current().id()
+        }))
         .expect("queue writer worker should complete");
 
     assert_ne!(

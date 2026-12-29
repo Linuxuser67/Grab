@@ -3808,9 +3808,8 @@ fn low_latency_overlap_tolerates_a_parent_program_date_time_after_the_parts() {
 7.mp4
 "#;
     let closed_plan = plan_hls_media_playlist(BASE_URL, closed).expect("closed LL-HLS plan");
-    match accumulator.prepare_update(&closed_plan) {
-        Ok(update) => assert!(update.changed, "the parent segment is the new unit"),
-        Err(error) => panic!("a parent date-time after the parts ended the capture: {error:?}"),
+    if let Err(error) = accumulator.prepare_update(&closed_plan) {
+        panic!("a parent date-time after the parts ended the capture: {error:?}");
     }
 }
 

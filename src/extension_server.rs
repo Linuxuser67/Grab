@@ -1080,19 +1080,13 @@ pub(crate) fn write_handoff_cookies(url: &str, cookies: &[Cookie]) -> Option<Pat
 pub(crate) fn handoff_cookie_hash(path: &Path) -> Option<[u8; 32]> {
     use std::io::Read as _;
 
-    // No-follow open (mirrors read_pairing_secret): a symlink swapped in
-    // after any metadata check must not redirect the hash onto another file.
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
-    }
-    let file = options.open(path).ok()?;
+    // No-follow, non-blocking open through the shared helper (mirrors
+    // read_pairing_secret): a symlink or FIFO swapped in after any metadata
+    // check must not redirect the hash onto another file or block it.
+    let file = crate::bounded_file::open_regular_file_no_follow(path).ok()?;
     let metadata = file.metadata().ok()?;
     let maximum = u64::try_from(MAX_BODY_BYTES).ok()?;
-    if !metadata.is_file() || metadata.len() > maximum {
+    if metadata.len() > maximum {
         return None;
     }
 

@@ -1869,7 +1869,7 @@ fn open_regular_file_no_follow_rejects_fifo_without_blocking() {
     let (tx, rx) = std::sync::mpsc::channel();
     let path = fifo.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(open_regular_file_no_follow(&path).is_err());
+        let _ = tx.send(crate::bounded_file::open_regular_file_no_follow(&path).is_err());
     });
     let rejected = rx
         .recv_timeout(std::time::Duration::from_secs(2))

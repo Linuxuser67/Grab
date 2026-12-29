@@ -3118,8 +3118,10 @@ mod tests {
     /// unescape before matching, and it must only accept the same manifest.
     #[test]
     fn a_refused_token_is_replaced_by_the_one_the_source_page_embeds() {
+        // The page mints a fresh token for the same manifest: same edge host,
+        // same path, only the token differs.
         let stale = Url::parse(
-            "https://edge3-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=OLD",
+            "https://edge7-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=OLD",
         )
         .expect("stale manifest URL");
         let page = r#"<script>window.__config = {"hls_source": "https://edge7\u002Dsof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token\u003DNEW", "poster": "https://edge7-sof.live.mmcdn.com/img.jpg"}</script>"#;

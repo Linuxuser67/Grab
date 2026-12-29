@@ -229,7 +229,7 @@ pub(crate) async fn fetch_raw_dump_json(
                 .await
                 .and_then(|result| result.ok())
                 .unwrap_or_default();
-            crate::backend_debug::echo_stderr(&stderr);
+            crate::backend_debug::echo_stderr_lines(&stderr);
             let diagnostic = last_error_line(&String::from_utf8_lossy(&stderr), "");
             let detail = if diagnostic.is_empty() {
                 gettext("the lookup timed out")
@@ -256,7 +256,7 @@ pub(crate) async fn fetch_raw_dump_json(
         .unwrap_or_default();
     // Debug: echo the probe's stderr (not live — the probe is short-lived,
     // so post-hoc is fine).
-    crate::backend_debug::echo_stderr(&stderr);
+    crate::backend_debug::echo_stderr_lines(&stderr);
     if !status.success() {
         let detail = last_error_line(&String::from_utf8_lossy(&stderr), "yt-dlp reported failure");
         return Err(if ytdlp_failure_is_retryable(&detail) {
@@ -746,12 +746,12 @@ pub(crate) fn drain_stderr_to_tail(
                         for &byte in &buf[..n] {
                             if byte == b'\n' {
                                 if discard_debug_line {
-                                    crate::backend_debug::echo_stderr(
+                                    crate::backend_debug::echo_stderr_lines(
                                         b"[grab-backend] stderr line omitted (over limit)\n",
                                     );
                                 } else {
                                     debug_line.push(byte);
-                                    crate::backend_debug::echo_stderr(&debug_line);
+                                    crate::backend_debug::echo_stderr_lines(&debug_line);
                                 }
                                 debug_line.clear();
                                 discard_debug_line = false;
@@ -774,7 +774,7 @@ pub(crate) fn drain_stderr_to_tail(
             }
         }
         if crate::backend_debug::enabled() && !discard_debug_line && !debug_line.is_empty() {
-            crate::backend_debug::echo_stderr(&debug_line);
+            crate::backend_debug::echo_stderr_lines(&debug_line);
         }
         String::from_utf8_lossy(&tail).into_owned()
     })

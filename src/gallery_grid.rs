@@ -102,6 +102,14 @@ fn toggle_entry(selection: &gtk4::MultiSelection, position: u32) {
 /// sides = 6px gap between cells, the 6px-per-step GNOME spacing rhythm.
 /// Loaded once per display on first grid creation.
 fn ensure_gap_css() {
+    ensure_gap_css_for_display(gdk::Display::default().as_ref());
+}
+
+fn ensure_gap_css_for_display(display: Option<&gdk::Display>) {
+    let Some(display) = display else {
+        tracing::debug!("skipping gallery grid spacing CSS because no GDK display is available");
+        return;
+    };
     static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if ONCE.set(()).is_ok() {
         let provider = gtk4::CssProvider::new();
@@ -109,7 +117,7 @@ fn ensure_gap_css() {
             b".grab-gallery-grid > child { margin: 3px; }",
         ));
         gtk4::style_context_add_provider_for_display(
-            &gdk::Display::default().expect("grid gap CSS: no display"),
+            display,
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
@@ -439,6 +447,11 @@ impl GalleryGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_grid_css_setup_tolerates_missing_display() {
+        ensure_gap_css_for_display(None);
+    }
 
     // A display is needed to realize cells: the tests are `#[ignore]`d for
     // the plain run; CI runs them under Xvfb (the "UI tests (Xvfb)" step in

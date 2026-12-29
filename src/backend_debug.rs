@@ -363,6 +363,12 @@ mod tests {
                 "Proxy-Authorization: (redacted)",
             ]
         );
+        assert_eq!(
+            redact_backend_text(
+                "Authorization: Bearer stderr-token\\r\\nCookie: session=stderr-value\\ncontent-type: video/mp4\\n"
+            ),
+            "Authorization: (redacted)\\r\\nCookie: (redacted)\\ncontent-type: video/mp4\\n"
+        );
     }
 
     #[test]

@@ -2017,7 +2017,9 @@ async fn persist_checkpoint(
     let checkpoint_name = checkpoint_path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| ManifestWriterError::message("The manifest checkpoint filename is invalid"))?;
+        .ok_or_else(|| {
+            ManifestWriterError::message("The manifest checkpoint filename is invalid")
+        })?;
     let temporary = directory.join(format!("{checkpoint_name}.tmp"));
     remove_regular_file_if_present(&temporary).await?;
     let mut options = tokio::fs::OpenOptions::new();
@@ -2055,14 +2057,12 @@ async fn persist_checkpoint(
 }
 
 async fn sync_directory(directory: &Path) -> Result<(), ManifestWriterError> {
-    let directory_file = tokio::fs::File::open(directory)
-        .await
-        .map_err(|error| {
-            ManifestWriterError::with_source(
-                format!("Could not open {}: {error}", directory.display()),
-                error,
-            )
-        })?;
+    let directory_file = tokio::fs::File::open(directory).await.map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not open {}: {error}", directory.display()),
+            error,
+        )
+    })?;
     directory_file.sync_all().await.map_err(|error| {
         ManifestWriterError::with_source(
             format!("Could not sync {}: {error}", directory.display()),
@@ -2071,9 +2071,7 @@ async fn sync_directory(directory: &Path) -> Result<(), ManifestWriterError> {
     })
 }
 
-async fn remove_regular_file_if_present(
-    path: &Path,
-) -> Result<(), ManifestWriterError> {
+async fn remove_regular_file_if_present(path: &Path) -> Result<(), ManifestWriterError> {
     match tokio::fs::symlink_metadata(path).await {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             Err("A manifest writer staging path is not a regular file"

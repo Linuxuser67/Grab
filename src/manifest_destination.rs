@@ -618,7 +618,9 @@ fn replace_plan(
         )
     })?;
     if contents.len() > MAX_PLAN_BYTES {
-        return Err("The manifest destination plan exceeds its size limit".to_string().into());
+        return Err("The manifest destination plan exceeds its size limit"
+            .to_string()
+            .into());
     }
     let mut temporary = tempfile::NamedTempFile::new_in(staging).map_err(|error| {
         ManifestDestinationError::with_source(
@@ -1391,7 +1393,9 @@ fn write_part_owner(
 ) -> Result<(), ManifestDestinationError> {
     #[cfg(test)]
     if FAIL_PART_OWNER_WRITE.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err("injected manifest part ownership write failure".to_string().into());
+        return Err("injected manifest part ownership write failure"
+            .to_string()
+            .into());
     }
     let bytes = serde_json::to_vec(owner).map_err(|error| {
         ManifestDestinationError::with_source(

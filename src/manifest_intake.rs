@@ -3006,6 +3006,43 @@ mod tests {
         hls_audio_rendition_key, hls_audio_rendition_keys, hls_variant_key, hls_variant_keys,
     };
 
+    /// A token refused by the media edge is replaced by re-reading the page
+    /// that minted it. Its JSON escapes the separators, so the scan has to
+    /// unescape before matching, and it must only accept the same manifest.
+    #[test]
+    fn a_refused_token_is_replaced_by_the_one_the_source_page_embeds() {
+        let stale = Url::parse(
+            "https://edge3-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=OLD",
+        )
+        .expect("stale manifest URL");
+        let page = r#"<script>window.__config = {"hls_source": "https://edge7\u002Dsof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token\u003DNEW", "poster": "https://edge7-sof.live.mmcdn.com/img.jpg"}</script>"#;
+        assert_eq!(
+            fresh_manifest_url_from_page(page, &stale).map(|url| url.to_string()),
+            Some(
+                "https://edge7-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=NEW"
+                    .to_string()
+            ),
+            "the page's own manifest URL replaces the refused one"
+        );
+    }
+
+    #[test]
+    fn a_page_link_to_another_resource_or_host_is_not_a_refresh() {
+        let stale = Url::parse(
+            "https://edge3-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=OLD",
+        )
+        .expect("stale manifest URL");
+        let other_host =
+            r#""https://other.example.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=NEW""#;
+        assert_eq!(fresh_manifest_url_from_page(other_host, &stale), None);
+        let other_path = r#""https://edge3-sof.live.mmcdn.com/other/room/llhls.m3u8?token=NEW""#;
+        assert_eq!(fresh_manifest_url_from_page(other_path, &stale), None);
+        let same_url = r#""https://edge3-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=OLD""#;
+        assert_eq!(fresh_manifest_url_from_page(same_url, &stale), None);
+        let image_only = r#""https://edge3-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/poster.jpg""#;
+        assert_eq!(fresh_manifest_url_from_page(image_only, &stale), None);
+    }
+
     #[tokio::test]
     async fn hls_probe_cross_origin_redirect_uses_header_free_fallback() {
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};

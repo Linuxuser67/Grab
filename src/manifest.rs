@@ -1735,7 +1735,7 @@ impl HlsLiveAccumulator {
                 seen_resources.insert(filename.to_string());
             }
             segment_identities.push(if contains_ll_units {
-                hls_segment_identity(segment, key.as_ref(), *epoch)
+                hls_live_ll_segment_identity(segment, key.as_ref(), *epoch)
             } else {
                 hls_standard_live_segment_identity(segment, key.as_ref())
             });
@@ -2322,7 +2322,7 @@ impl HlsLiveAccumulator {
                     .zip(new_segment_keys)
                     .zip(&update.new_segment_epochs)
                     .map(|((segment, key), epoch)| {
-                        hls_segment_identity(segment, key.as_ref(), *epoch)
+                        hls_live_ll_segment_identity(segment, key.as_ref(), *epoch)
                     }),
             );
         }
@@ -3772,7 +3772,16 @@ fn hls_discontinuity_timelines_match(
         )
 }
 
-fn hls_segment_identity(
+/// Identity of one live LL-HLS unit: the resource, its timing and the
+/// discontinuity it belongs to.
+///
+/// The program date-time is deliberately absent (the standard-HLS live
+/// identity omits it too). An LL-HLS origin lists a segment's parts before
+/// the parent's `#EXT-X-PROGRAM-DATE-TIME`, so the same part units come back
+/// on the next poll carrying a date-time they could not have when they were
+/// first seen; treating that refinement as a new identity ended the capture
+/// at the first segment that closed after it started.
+fn hls_live_ll_segment_identity(
     segment: &MediaSegment,
     key: Option<&SharedKey>,
     discontinuity_epoch: u64,
@@ -3783,7 +3792,7 @@ fn hls_segment_identity(
         .map(|map| map.uri.as_str())
         .unwrap_or_default();
     let key_identity = key.map_or_else(String::new, |key| hls_key_iv_identity(key, segment));
-    let identity = format!(
+    format!(
         "{}|{}|{}|{}|{}|{}|{}",
         segment.uri,
         segment.duration.get().to_bits(),
@@ -3792,12 +3801,7 @@ fn hls_segment_identity(
         map_uri,
         key_identity,
         segment.gap
-    );
-    if let Some(program_date_time) = segment.program_date_time.as_ref() {
-        format!("{identity}|{}", program_date_time.render())
-    } else {
-        identity
-    }
+    )
 }
 
 /// Return the optional YES/NO value of an attribute in a quote-aware list.

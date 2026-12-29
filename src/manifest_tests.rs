@@ -3769,6 +3769,50 @@ fn low_latency_overlap_still_rejects_a_changed_initialization_map() {
     );
 }
 
+/// An LL-HLS origin lists a segment's parts before the parent's
+/// `#EXT-X-PROGRAM-DATE-TIME` and `#EXTINF`. The same part units therefore
+/// come back on the next poll carrying a date-time they could not have when
+/// they were first seen. That refinement must not read as a changed resource
+/// identity: the capture died at the first segment that closed after it
+/// started.
+#[test]
+fn low_latency_overlap_tolerates_a_parent_program_date_time_after_the_parts() {
+    let open = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-PART:DURATION=0.5,URI="7.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="7.1.m4s"
+"#;
+    let open_plan = plan_hls_media_playlist(BASE_URL, open).expect("open LL-HLS plan");
+    let mut accumulator = HlsLiveAccumulator::new();
+    let update = accumulator
+        .prepare_update(&open_plan)
+        .expect("prepare the open LL-HLS window");
+    accumulator
+        .commit_update_with_budget(update, 0, 0)
+        .expect("commit the open LL-HLS window");
+
+    let closed = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=2.0
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-PART:DURATION=0.5,URI="7.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="7.1.m4s"
+#EXT-X-PROGRAM-DATE-TIME:2026-12-29T16:42:00Z
+#EXTINF:1.0,
+7.mp4
+"#;
+    let closed_plan = plan_hls_media_playlist(BASE_URL, closed).expect("closed LL-HLS plan");
+    if let Err(error) = accumulator.prepare_update(&closed_plan) {
+        panic!("a parent date-time after the parts ended the capture: {error:?}");
+    }
+}
+
 #[test]
 fn live_accumulator_ignores_a_renumbered_stale_snapshot() {
     let mut accumulator = HlsLiveAccumulator::new();

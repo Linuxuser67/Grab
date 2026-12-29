@@ -1816,7 +1816,11 @@ fn collect_live_unit_delta(
                     return Err(ManifestError::LiveUnitOrderChanged);
                 }
                 if accumulator.segment_identities.get(index)
-                    != Some(&hls_segment_identity(segment, None, *discontinuity_epoch))
+                    != Some(&hls_live_ll_segment_identity(
+                        segment,
+                        None,
+                        *discontinuity_epoch,
+                    ))
                 {
                     return Err(ManifestError::LiveUnitIdentityChanged);
                 }

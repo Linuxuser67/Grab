@@ -2395,7 +2395,10 @@ audio/only.m3u8
         let source = selected_hls_source(preview, 0, None, None);
         let error = hls_master_plan(fresh, &source)
             .expect_err("an audio-only variant must not stand in for the video hint");
-        assert!(error.to_string().contains("variant is no longer available"), "{error}");
+        assert!(
+            error.to_string().contains("variant is no longer available"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2424,7 +2427,9 @@ video/1080.m3u8
         let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, Some(0), None);
         let error = hls_master_plan(fresh, &source).expect_err("removed audio must fail");
         assert!(
-            error.to_string().contains("audio rendition is no longer available"),
+            error
+                .to_string()
+                .contains("audio rendition is no longer available"),
             "{error}"
         );
     }
@@ -2462,7 +2467,9 @@ video/1080.m3u8
         let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, None, Some(0));
         let error = hls_master_plan(fresh, &source).expect_err("removed subtitle must fail");
         assert!(
-            error.to_string().contains("subtitle rendition is no longer available"),
+            error
+                .to_string()
+                .contains("subtitle rendition is no longer available"),
             "{error}"
         );
     }

@@ -622,8 +622,8 @@ fn clear_untrusted_optional_hls_subtitle(
 }
 
 #[cfg(test)]
-#[path = "manifest_runner/pre_muxed_hls_ts_tests.rs"]
-mod pre_muxed_hls_ts_tests;
+#[path = "manifest_runner/test_clusters.rs"]
+mod test_clusters;
 
 #[derive(Debug)]
 struct LiveHlsTrack {
@@ -1697,13 +1697,9 @@ fn split_manifest_track_connections(connections: usize) -> (usize, usize) {
     (total.div_ceil(2), total / 2)
 }
 
-#[cfg(test)]
-#[path = "manifest_runner/manifest_track_connection_tests.rs"]
-mod manifest_track_connection_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/parallel_manifest_track_tests.rs"]
-mod parallel_manifest_track_tests;
+
+
 
 /// Outcome of staging one optional HLS subtitle rendition.
 enum OptionalSubtitleStage {
@@ -3964,13 +3960,9 @@ fn pending_manifest_stop_intent(
     }
 }
 
-#[cfg(test)]
-#[path = "manifest_runner/incremental_hls_mux_result_tests.rs"]
-mod incremental_hls_mux_result_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/manifest_finalization_stop_tests.rs"]
-mod manifest_finalization_stop_tests;
+
+
 
 /// Only a separate audio track makes this a merge; a muxed video variant or a
 /// subtitle-only input is just finalization.
@@ -3991,9 +3983,7 @@ fn has_separate_audio_input(tracks: &Tracks) -> bool {
     )
 }
 
-#[cfg(test)]
-#[path = "manifest_runner/finalization_phase_tests.rs"]
-mod finalization_phase_tests;
+
 
 async fn finalize_manifest_download(
     context: ManifestFinalization<'_>,
@@ -4745,9 +4735,7 @@ fn manifest_subtitle_language(language: Option<&str>) -> &str {
         .unwrap_or("und")
 }
 
-#[cfg(test)]
-#[path = "manifest_runner/manifest_subtitle_language_tests.rs"]
-mod manifest_subtitle_language_tests;
+
 
 fn guard_hls_resources(
     parent_url: &str,
@@ -7861,34 +7849,18 @@ mod tests;
 #[path = "manifest_runner_integration_tests.rs"]
 mod integration_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/staged_file_inspection_tests.rs"]
-mod staged_file_inspection_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/staged_resource_size_tests.rs"]
-mod staged_resource_size_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/staged_file_atomic_tests.rs"]
-mod staged_file_atomic_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/manifest_preparation_stop_tests.rs"]
-mod manifest_preparation_stop_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/ffmpeg_rejected_input_tests.rs"]
-mod ffmpeg_rejected_input_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/byte_range_response_diagnostics_tests.rs"]
-mod byte_range_response_diagnostics_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/encrypted_init_tests.rs"]
-mod encrypted_init_tests;
 
-#[cfg(test)]
-#[path = "manifest_runner/estimated_total_tests.rs"]
-mod estimated_total_tests;
+
+
+
+
+
+
+
+

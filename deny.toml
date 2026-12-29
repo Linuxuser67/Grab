@@ -5,6 +5,11 @@
 [bans]
 # Keep duplicate versions visible without blocking unavoidable ecosystem splits.
 multiple-versions = "warn"
+# The TLS stack is rustls + aws-lc-rs by design (reqwest/primp/librqbit are
+# built with rustls only, and the release Flatpak ships no OpenSSL). Deny the
+# OpenSSL/native-tls crates so a transitive dependency cannot silently
+# reintroduce a second TLS implementation or its native build requirement.
+deny = ["openssl", "openssl-sys", "native-tls"]
 
 [licenses]
 version = 2

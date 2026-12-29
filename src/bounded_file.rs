@@ -84,6 +84,31 @@ pub(crate) fn read_owned_regular_file_bounded(
     read_bounded_inner(path, max_bytes, true)
 }
 
+/// Open a regular file for reading without following symlinks and without
+/// blocking on a special file swapped into the path.
+///
+/// `O_NONBLOCK` is essential: opening a FIFO without it blocks until a writer
+/// appears, so a staged path replaced by a FIFO after the plan was written
+/// would wedge a blocking-pool worker instead of failing the regular-file
+/// check below.
+pub(crate) fn open_regular_file_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path does not name a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 fn read_bounded_inner(
     path: &Path,
     max_bytes: usize,

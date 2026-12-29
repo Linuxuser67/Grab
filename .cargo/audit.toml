@@ -8,6 +8,20 @@
 #
 # The zip advisories (RUSTSEC-2026-0367/0368/0369) need no exemption
 # anymore: they are patched in zip >=9.0.0, and the lockfile now resolves
-# zip 9.9.0 (yt-dlp 2.10.0 no longer pins zip 8). Do not re-add them
-# blindly — a future zip advisory must reach the audit job.
-ignore = ["RUSTSEC-2026-0293"]
+# zip 9.10.1 (yt-dlp 2.11.2, which no longer pins zip 8). Do not re-add
+# them blindly — a future zip advisory must reach the audit job.
+#
+# RUSTSEC-2026-0543 (chrono unmaintained): no vulnerability is recorded and
+# no fixed release exists. Grab uses chrono only to parse and shift RFC 3339
+# program date-time values (manifest.rs); librqbit-dht, serde_with and
+# yt-dlp also pull it transitively. Revisit when the direct use moves to
+# jiff or an upstream replaces it.
+#
+# RUSTSEC-2024-0436 (paste unmaintained): no vulnerability and no fixed
+# release; it is a build-time proc-macro pulled transitively by lofty (audio
+# tags, via yt-dlp).
+ignore = [
+    "RUSTSEC-2026-0293",
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2024-0436",
+]

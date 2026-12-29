@@ -1,6 +1,8 @@
-# Explicit gitleaks configuration: pin the default ruleset in the repo so a
-# scanner upgrade can't silently change what counts as a leak. The scanner
-# binary version is pinned in .github/workflows/ci.yml — bump both together
-# (see the version-bump note there).
+# Explicit gitleaks configuration. `useDefault = true` extends the default
+# ruleset bundled with the pinned gitleaks binary (v8.30.1, checksum-pinned
+# in .github/workflows/ci.yml), so the effective ruleset is pinned by that
+# binary pin — this file does not freeze the rule list itself. Bump the
+# binary pin deliberately when a ruleset change is wanted, and add explicit
+# [[rules]] here only to override or extend the defaults.
 [extend]
 useDefault = true

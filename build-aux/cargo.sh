@@ -27,8 +27,15 @@ else
   profile_flag=""
   profile="debug"
 fi
-# shellcheck disable=SC2086
-cargo build --offline --locked $profile_flag \
-  ${CARGO_TARGET_DIR:+--target-dir "$CARGO_TARGET_DIR"}
+# Positional parameters keep a CARGO_TARGET_DIR containing spaces as a
+# single --target-dir value instead of splitting it into extra cargo args.
+set -- --offline --locked
+if [ -n "$profile_flag" ]; then
+  set -- "$@" "$profile_flag"
+fi
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  set -- "$@" --target-dir "$CARGO_TARGET_DIR"
+fi
+cargo build "$@"
 target_dir="${CARGO_TARGET_DIR:-$src/target}/$profile"
 cp "$target_dir/grab" "$out1"

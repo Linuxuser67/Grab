@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
+use crate::bounded_file::open_regular_file_no_follow;
+
 const CHECKPOINT_VERSION: u32 = 3;
 const PREVIOUS_CHECKPOINT_VERSION: u32 = 2;
 const LEGACY_CHECKPOINT_VERSION: u32 = 1;
@@ -1903,24 +1905,6 @@ async fn open_regular_file_no_follow_async(path: &Path) -> Result<tokio::fs::Fil
         .map_err(|error| format!("manifest file open task failed: {error}"))?
         .map_err(|error| format!("Could not safely open {display_path}: {error}"))?;
     Ok(tokio::fs::File::from_std(file))
-}
-
-fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, std::io::Error> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "path is not a regular file",
-        ));
-    }
-    Ok(file)
 }
 
 async fn hash_file_range(path: &Path, offset: u64, length: u64) -> Result<String, String> {

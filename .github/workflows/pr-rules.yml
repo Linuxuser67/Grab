@@ -24,17 +24,19 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
         run: |
           fail=0
 
-          # Bot PRs (dependabot/renovate/github-actions) carry no
-          # template body by design; exempt them explicitly.
-          case "$PR_AUTHOR" in
-            *dependabot*|*renovate*|*github-actions*)
-              echo "PR rules gate: bot author ($PR_AUTHOR) exempt."
-              exit 0
-              ;;
-          esac
+          # Bot-authored PRs (dependabot/renovate/github-actions and other
+          # GitHub App bots) carry no template body by design; exempt them
+          # explicitly. Match the account TYPE, not a substring of the login:
+          # a human account such as `dependabot-helper` must not inherit the
+          # exemption (GitHub's `user.type` is `Bot` only for App/bot accounts).
+          if [ "$PR_AUTHOR_TYPE" = "Bot" ]; then
+            echo "PR rules gate: bot author ($PR_AUTHOR) exempt."
+            exit 0
+          fi
 
           for heading in '## What' '## Why' '## Verification'; do
             if ! printf '%s\n' "$PR_BODY" | grep -qF "$heading"; then

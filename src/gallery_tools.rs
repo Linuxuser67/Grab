@@ -284,17 +284,9 @@ mod tests {
 
     #[tokio::test]
     async fn gallerydl_version_uses_shared_single_flight_cache() {
-        let base = std::env::temp_dir().join(format!(
-            "grab-gallery-version-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&base).unwrap();
-        let binary = base.join("gallery-dl");
-        let counter = base.join("counter");
+        let base = tempfile::tempdir().expect("create test directory");
+        let binary = base.path().join("gallery-dl");
+        let counter = base.path().join("counter");
         std::fs::write(
             &binary,
             format!(
@@ -312,7 +304,6 @@ mod tests {
         assert_eq!(first.unwrap(), "1.32.17");
         assert_eq!(second.unwrap(), "1.32.17");
         assert_eq!(std::fs::read(&counter).unwrap(), b"x");
-        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]
@@ -411,10 +402,10 @@ mod tests {
 
     #[test]
     fn sha256_file_matches_the_known_digest() {
-        let path = std::env::temp_dir().join("grab-sha-test");
+        let directory = tempfile::tempdir().expect("create test directory");
+        let path = directory.path().join("grab-sha-test");
         std::fs::write(&path, b"abc").unwrap();
         let got = sha256_file(&path);
-        let _ = std::fs::remove_file(&path);
         assert_eq!(
             got.unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

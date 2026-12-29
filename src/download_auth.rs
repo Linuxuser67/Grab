@@ -554,7 +554,8 @@ pub fn scrub_credentials(text: &str, credentials: Option<&LoginCredentials>) -> 
 }
 
 fn base64_urlsafe(bytes: &[u8]) -> String {
-    base64_encode(bytes).replace('+', "-").replace('/', "_")
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE.encode(bytes)
 }
 
 fn percent_encode_lower(value: &str) -> String {

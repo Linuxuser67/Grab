@@ -2990,6 +2990,101 @@ fn hls_key_iv_identity(key: &SharedKey, segment: &MediaSegment) -> String {
     )
 }
 
+/// MOUFLON rendition key advertised by a multivariant playlist
+/// (`#EXT-X-MOUFLON:PSCH:v2:<key>`). Origins that use it answer a keyless
+/// variant request with a short advert playlist instead of the media
+/// playlist, so the key has to travel on the variant URL.
+fn mouflon_variant_key(extra_tags: &[String]) -> Option<&str> {
+    extra_tags
+        .iter()
+        .filter_map(|tag| tag.strip_prefix("#EXT-X-MOUFLON:PSCH:v2:"))
+        .map(str::trim)
+        .find(|key| !key.is_empty())
+}
+
+/// Append the MOUFLON rendition key to a variant URL that carries none.
+fn with_mouflon_variant_key(mut url: Url, key: Option<&str>) -> Url {
+    let Some(key) = key else {
+        return url;
+    };
+    if url.query_pairs().any(|(name, _)| name == "pkey") {
+        return url;
+    }
+    url.query_pairs_mut()
+        .append_pair("psch", "v2")
+        .append_pair("pkey", key);
+    url
+}
+
+/// Replace a tag line's `URI="…"` attribute value with `uri`.
+fn hls_tag_line_with_uri(line: &str, uri: &str) -> Option<String> {
+    const ATTRIBUTE: &str = "URI=\"";
+    let start = line.find(ATTRIBUTE)? + ATTRIBUTE.len();
+    let rest = &line[start..];
+    let end = rest.find('"')?;
+    let mut out = String::with_capacity(line.len() + uri.len());
+    out.push_str(&line[..start]);
+    out.push_str(uri);
+    out.push_str(&rest[end..]);
+    Some(out)
+}
+
+/// Substitute MOUFLON media URIs (the proprietary `#EXT-X-MOUFLON:URI:<url>`
+/// line) onto the media unit that follows it.
+///
+/// Such a playlist lists the real resource in that line and leaves a decoy in
+/// the standard tag — the `URI` attribute of `#EXT-X-PART` or the bare URI
+/// after `#EXTINF` — and the decoy answers 404 for every unit, so a standard
+/// client downloads nothing. Playlists without the tag are returned unchanged
+/// by not being rewritten at all.
+fn rewrite_mouflon_media_uris(body: &[u8]) -> Option<Vec<u8>> {
+    const MOUFLON_URI_TAG: &str = "#EXT-X-MOUFLON:URI:";
+    if !body
+        .windows(MOUFLON_URI_TAG.len())
+        .any(|window| window == MOUFLON_URI_TAG.as_bytes())
+    {
+        return None;
+    }
+    let text = std::str::from_utf8(body).ok()?;
+    let mut out = Vec::with_capacity(body.len());
+    let mut pending: Option<&str> = None;
+    for line in text.split_inclusive('\n') {
+        let (content, ending) = match line.strip_suffix("\r\n") {
+            Some(rest) => (rest, "\r\n"),
+            None => match line.strip_suffix('\n') {
+                Some(rest) => (rest, "\n"),
+                None => (line, ""),
+            },
+        };
+        if let Some(uri) = content.strip_prefix(MOUFLON_URI_TAG) {
+            let uri = uri.trim();
+            if !uri.is_empty() {
+                pending = Some(uri);
+            }
+            // The proprietary line is carried on the media unit now.
+            continue;
+        }
+        let rewritten = pending.and_then(|uri| {
+            if content.starts_with("#EXT-X-PART:") {
+                hls_tag_line_with_uri(content, uri)
+            } else if !content.is_empty() && !content.starts_with('#') {
+                Some(uri.to_string())
+            } else {
+                None
+            }
+        });
+        if rewritten.is_some() {
+            pending = None;
+        }
+        // A non-media tag line between the MOUFLON line and its unit keeps
+        // the pending URI; only a consumed or replaced unit clears it.
+        let line = rewritten.as_deref().unwrap_or(content);
+        out.extend_from_slice(line.as_bytes());
+        out.extend_from_slice(ending.as_bytes());
+    }
+    Some(out)
+}
+
 fn hls_standard_live_segment_identity(segment: &MediaSegment, key: Option<&SharedKey>) -> String {
     let media_identity = standard_live_resource_identity(&segment.uri).unwrap_or(&segment.uri);
     let key_identity = key.map_or_else(String::new, |key| hls_key_iv_identity(key, segment));
@@ -4097,6 +4192,7 @@ pub(crate) fn parse_hls_master_playlist(
         tag.strip_prefix("#EXT-")
             .map(|rest| rest.split(':').next().unwrap_or(rest))
     }))?;
+    let mouflon_key = mouflon_variant_key(&master.extra_tags).map(str::to_string);
 
     // Session keys are optional preloading hints, not media-key substitutes.
     // Never fetch them, whatever their method/keyformat: the selected media
@@ -4213,7 +4309,10 @@ pub(crate) fn parse_hls_master_playlist(
             if variant.uri.is_empty() {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
-            let variant_url = resolve_resource_url(&base_url, &variant.uri)?;
+            let variant_url = with_mouflon_variant_key(
+                resolve_resource_url(&base_url, &variant.uri)?,
+                mouflon_key.as_deref(),
+            );
             let (width, height) = variant
                 .resolution
                 .map(|(width, height)| (Some(u64::from(width)), Some(u64::from(height))))
@@ -5242,6 +5341,8 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let expanded_body =
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);
+    let mouflon_body = rewrite_mouflon_media_uris(body);
+    let body = mouflon_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
     let base_url = parse_manifest_url(manifest_url)?;
     if base_url

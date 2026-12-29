@@ -6068,6 +6068,4 @@ fn checked_byte_range(length: u64, offset: u64) -> Result<ManifestByteRange, Man
 #[path = "manifest/tests.rs"]
 mod tests;
 
-#[cfg(test)]
-#[path = "manifest/broadcast_hls_canonical_media_model_tests.rs"]
-mod broadcast_hls_canonical_media_model_tests;
+

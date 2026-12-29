@@ -2,6 +2,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::bounded_file::open_regular_file_no_follow;
+
 /// Result of publishing a finalized native manifest output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManifestPublishOutcome {
@@ -70,26 +72,6 @@ fn identity_from_file(file: &std::fs::File) -> std::io::Result<DestinationIdenti
             "manifest publication rollback requires Unix file identities",
         ))
     }
-}
-
-fn open_regular_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        // O_NONBLOCK: a swapped-in FIFO must fail the regular-file check instead
-        // of blocking the publication worker.
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "staged source is not a regular file",
-        ));
-    }
-    Ok(file)
 }
 
 fn identity_from_path(path: &Path) -> std::io::Result<DestinationIdentity> {

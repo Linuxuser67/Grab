@@ -4044,14 +4044,12 @@ async fn run_incremental_hls_vod(
         abort_done = true;
         stop_intent = Some(intent);
     }
-    if let Some(intent @ (crate::video::StopIntent::Pause | crate::video::StopIntent::Discard)) =
-        stop_intent
-    {
-        return Ok(match intent {
-            crate::video::StopIntent::Pause => ManifestOutcome::Paused,
-            crate::video::StopIntent::Discard => ManifestOutcome::Aborted,
-            crate::video::StopIntent::Finish => unreachable!(),
-        });
+    if let Some(intent) = stop_intent {
+        match intent {
+            crate::video::StopIntent::Pause => return Ok(ManifestOutcome::Paused),
+            crate::video::StopIntent::Discard => return Ok(ManifestOutcome::Aborted),
+            crate::video::StopIntent::Finish => {}
+        }
     }
 
     // Browser captions take precedence over a native rendition. A mapped
@@ -4255,14 +4253,12 @@ async fn run_incremental_hls_vod(
         abort_done = true;
         stop_intent = Some(intent);
     }
-    if let Some(intent @ (crate::video::StopIntent::Pause | crate::video::StopIntent::Discard)) =
-        stop_intent
-    {
-        return Ok(match intent {
-            crate::video::StopIntent::Pause => ManifestOutcome::Paused,
-            crate::video::StopIntent::Discard => ManifestOutcome::Aborted,
-            crate::video::StopIntent::Finish => unreachable!(),
-        });
+    if let Some(intent) = stop_intent {
+        match intent {
+            crate::video::StopIntent::Pause => return Ok(ManifestOutcome::Paused),
+            crate::video::StopIntent::Discard => return Ok(ManifestOutcome::Aborted),
+            crate::video::StopIntent::Finish => {}
+        }
     }
     for result in &mut fetch_results {
         if matches!(result, Some(Err(_)))
@@ -4287,12 +4283,10 @@ async fn run_incremental_hls_vod(
             },
         );
     }
-    if mux_outcome != ManifestMuxOutcome::Finished {
-        return Ok(match mux_outcome {
-            ManifestMuxOutcome::Paused => ManifestOutcome::Paused,
-            ManifestMuxOutcome::Aborted => ManifestOutcome::Aborted,
-            ManifestMuxOutcome::Finished => unreachable!(),
-        });
+    match mux_outcome {
+        ManifestMuxOutcome::Paused => return Ok(ManifestOutcome::Paused),
+        ManifestMuxOutcome::Aborted => return Ok(ManifestOutcome::Aborted),
+        ManifestMuxOutcome::Finished => {}
     }
     for worker in &mut workers {
         let Some(receiver) = worker.complete_ready.take() else {

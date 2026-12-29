@@ -15,7 +15,10 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 pub fn init() {
     if parse_flag(std::env::var_os("GRAB_DEBUG_BACKEND").as_deref()) {
         ENABLED.store(true, Ordering::Relaxed);
-        eprintln!("[grab] GRAB_DEBUG_BACKEND=1: backend argv and stderr will be echoed");
+        tracing::info!(
+            target: "grab::backend",
+            "GRAB_DEBUG_BACKEND=1: backend argv and stderr will be echoed"
+        );
     }
 }
 
@@ -47,7 +50,57 @@ pub fn log_command(cmd: &tokio::process::Command) {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let args = redact_command_args(&raw_args);
-    eprintln!("[grab-backend] spawn: {program} {}", args.join(" "));
+    tracing::info!(
+        target: "grab::backend",
+        program = %redact_query_tokens(&program),
+        args = %args.join(" "),
+        "backend spawn"
+    );
+}
+
+/// Header names whose values can contain bearer credentials or session secrets.
+const SENSITIVE_HEADER_NAMES: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "x-access-token",
+    "x-refresh-token",
+    "x-session-token",
+    "x-csrf-token",
+];
+
+/// Redact one credential-bearing HTTP header argument or log line.
+fn redact_sensitive_header_line(text: &str) -> Option<String> {
+    let (name, _) = text.split_once(':')?;
+    let normalized = name.trim().to_ascii_lowercase();
+    if !SENSITIVE_HEADER_NAMES.contains(&normalized.as_str()) {
+        return None;
+    }
+    Some(format!("{}: (redacted)", name.trim()))
+}
+
+/// Redact URL tokens and credential-bearing HTTP headers in line-oriented output.
+fn redact_backend_text(text: &str) -> String {
+    let mut redacted = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (body, ending) = line
+            .strip_suffix('\n')
+            .map_or((line, ""), |body| (body, "\n"));
+        let body = body.strip_suffix('\r').map_or(body, |body| body);
+        let value = redact_sensitive_header_line(body)
+            .unwrap_or_else(|| redact_query_tokens(body));
+        redacted.push_str(&value);
+        if line.ends_with("\r\n") {
+            redacted.push_str("\r\n");
+        } else {
+            redacted.push_str(ending);
+        }
+    }
+    redacted
 }
 
 /// Redact secret-bearing argv values: extractor-arg values and the value
@@ -56,6 +109,7 @@ fn redact_command_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut redact_next_extractor_args = false;
     let mut redact_next_password = false;
+    let mut redact_next_header = false;
     for text in args {
         if redact_next_password {
             out.push("(redacted)".to_string());
@@ -63,6 +117,12 @@ fn redact_command_args(args: &[String]) -> Vec<String> {
         } else if redact_next_extractor_args {
             out.push(redact_extractor_args(text));
             redact_next_extractor_args = false;
+        } else if redact_next_header {
+            out.push(
+                redact_sensitive_header_line(text)
+                    .unwrap_or_else(|| redact_query_tokens(text)),
+            );
+            redact_next_header = false;
         } else if text == "--extractor-args" {
             out.push(text.clone());
             redact_next_extractor_args = true;
@@ -73,8 +133,22 @@ fn redact_command_args(args: &[String]) -> Vec<String> {
             redact_next_password = true;
         } else if text.starts_with("--password=") {
             out.push("--password=(redacted)".to_string());
+        } else if text == "--add-header" || text == "--header" {
+            out.push(text.clone());
+            redact_next_header = true;
+        } else if let Some(value) = text
+            .strip_prefix("--add-header=")
+            .or_else(|| text.strip_prefix("--header="))
+        {
+            let redacted = redact_sensitive_header_line(value)
+                .unwrap_or_else(|| redact_query_tokens(value));
+            let flag = text.split_once('=').map(|(flag, _)| flag).unwrap_or(text);
+            out.push(format!("{flag}={redacted}"));
         } else {
-            out.push(redact_query_tokens(text));
+            out.push(
+                redact_sensitive_header_line(text)
+                    .unwrap_or_else(|| redact_query_tokens(text)),
+            );
         }
     }
     out
@@ -188,9 +262,10 @@ fn redact_token_path_segments(path: &str) -> String {
 /// captured for parsing and the failure tail.
 pub fn echo_line(line: &str) {
     if enabled() {
-        eprintln!(
-            "[grab-backend] gallery-dl stderr: {}",
-            redact_query_tokens(line)
+        tracing::info!(
+            target: "grab::backend",
+            stderr = %redact_backend_text(line),
+            "gallery-dl stderr"
         );
     }
 }
@@ -200,10 +275,14 @@ pub fn echo_line(line: &str) {
 /// parsing, this only adds visibility.
 pub fn echo_stderr(chunk: &[u8]) {
     if enabled() {
-        use std::io::Write as _;
-        let raw = String::from_utf8_lossy(chunk);
-        let redacted = redact_query_tokens(&raw);
-        let _ = std::io::stderr().write_all(redacted.as_bytes());
+        // Raw chunks may split an Authorization/Cookie line across reads.
+        // Do not log their content; line-based diagnostics log complete,
+        // redacted values instead.
+        tracing::debug!(
+            target: "grab::backend",
+            bytes = chunk.len(),
+            "backend stderr chunk omitted"
+        );
     }
 }
 

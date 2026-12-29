@@ -106,7 +106,10 @@ fn ensure_gap_css() {
 }
 
 fn ensure_gap_css_for_display(display: Option<&gdk::Display>) {
-    let display = display.expect("grid gap CSS: no display");
+    let Some(display) = display else {
+        tracing::debug!("skipping gallery grid spacing CSS because no GDK display is available");
+        return;
+    };
     static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if ONCE.set(()).is_ok() {
         let provider = gtk4::CssProvider::new();

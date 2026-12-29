@@ -2314,9 +2314,10 @@ async fn poll_loop(
             }
         }
         let known_name = handle.name();
-        if should_suggest_name(suggested, known_name.as_deref(), stub) {
+        if let Some(name) = known_name
+            && should_suggest_name(suggested, Some(name.as_str()), stub)
+        {
             suggested = true;
-            let name = known_name.expect("predicate saw a name");
             let short = shorten_filename(&name);
             if sane_filename(&short) && tx.send(EngineMsg::SuggestName(short)).is_err() {
                 break;

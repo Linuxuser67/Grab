@@ -14,7 +14,17 @@ on:
         required: true
 
 jobs:
+  # Release gate: the tag's lockfile must pass the same advisory, license,
+  # banned-crate, and source scan the PR ran, at publish time.
+  audit:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/advisory-audit.yml
+    with:
+      ref: ${{ github.event.release.tag_name || inputs.tag }}
+
   bundle:
+    needs: audit
     permissions:
       contents: read
       id-token: write

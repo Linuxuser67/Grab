@@ -516,14 +516,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         use std::sync::{Arc, Mutex};
 
-        let dir = std::env::temp_dir().join(format!(
-            "grab-runner-per-file-progress-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).expect("create runner fixture directory");
-        let tool = dir.join("fake-gallery-dl.sh");
-        let first = dir.join("one.jpg");
-        let second = dir.join("two.jpg");
+        let dir = tempfile::tempdir().expect("create runner fixture directory");
+        let tool = dir.path().join("fake-gallery-dl.sh");
+        let first = dir.path().join("one.jpg");
+        let second = dir.path().join("two.jpg");
         let script = format!(
             "#!/bin/sh\n[ \"$PYTHONUNBUFFERED\" = \"1\" ] || exit 99\nprintf '%s\\n' \"@GRAB:$GRAB_GALLERY_EVENT_NONCE:START:{}\"\nprintf '@GRAB:%s:PROGRESS:50%%\\n' \"$GRAB_GALLERY_EVENT_NONCE\" >&2\nprintf '%s\\n' \"@GRAB:$GRAB_GALLERY_EVENT_NONCE:DONE:{}\"\nprintf '%s\\n' \"@GRAB:$GRAB_GALLERY_EVENT_NONCE:SKIP:{}\"\n",
             first.display(),
@@ -540,7 +536,7 @@ mod tests {
             referer: None,
             title: "Gallery".to_string(),
             file_count: Some(2),
-            dest_dir: dir.clone(),
+            dest_dir: dir.path().to_path_buf(),
             filter: GalleryFilter::All,
             cookies_browser: "none".to_string(),
             login: None,
@@ -598,8 +594,6 @@ mod tests {
         assert!(started_at < progress_at);
         assert!(progress_at < completed_at);
         assert!(completed_at < skipped_at);
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(unix)]
@@ -610,10 +604,9 @@ mod tests {
         // the guard's killpg is a no-op unless the child became a group
         // leader. A fake tool writes a heartbeat file every 200 ms; after
         // the abort the heartbeat must freeze.
-        let dir = std::env::temp_dir().join(format!("grab-runner-cancel-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let tool = dir.join("fake-gallery-dl.sh");
-        let log = dir.join("heartbeat");
+        let dir = tempfile::tempdir().expect("create runner fixture directory");
+        let tool = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("heartbeat");
         std::fs::write(
             &tool,
             format!(
@@ -632,7 +625,7 @@ mod tests {
             referer: None,
             title: "x".to_string(),
             file_count: None,
-            dest_dir: dir.clone(),
+            dest_dir: dir.path().to_path_buf(),
             filter: GalleryFilter::All,
             cookies_browser: "none".to_string(),
             login: None,
@@ -667,8 +660,6 @@ mod tests {
             "heartbeat must freeze once the future is dropped (process-group kill); \
              a surviving child would freshen it every 200 ms"
         );
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

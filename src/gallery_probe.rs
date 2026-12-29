@@ -1408,9 +1408,8 @@ mod tests {
     async fn streamed_enumerate_delivers_items_in_order() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("grab-stream-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-gallery-dl.sh");
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
         std::fs::write(
             &script,
             concat!(
@@ -1441,7 +1440,6 @@ mod tests {
             names.push(item.filename);
         }
         assert_eq!(names, ["1.jpg", "2.jpg"]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A receiver with one slot forces the producer to await each consumed item.
@@ -1450,10 +1448,8 @@ mod tests {
     async fn streamed_enumeration_backpressures_without_losing_items() {
         use std::os::unix::fs::PermissionsExt;
 
-        let directory =
-            std::env::temp_dir().join(format!("grab-stream-bounded-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let script = directory.join("fake-gallery-dl.sh");
+        let directory = tempfile::tempdir().expect("create test directory");
+        let script = directory.path().join("fake-gallery-dl.sh");
         std::fs::write(
             &script,
             r#"#!/bin/sh
@@ -1489,7 +1485,6 @@ done
         assert_eq!(names.len(), 12);
         assert_eq!(names.first().map(String::as_str), Some("1.jpg"));
         assert_eq!(names.last().map(String::as_str), Some("12.jpg"));
-        let _ = std::fs::remove_dir_all(&directory);
     }
 
     /// Streaming: items must reach the receiver while the child is still
@@ -1500,9 +1495,8 @@ done
     async fn streamed_enumerate_yields_items_before_exit() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("grab-stream-early-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-gallery-dl.sh");
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
         std::fs::write(
             &script,
             concat!(
@@ -1536,7 +1530,6 @@ done
         // Cancelling drops the future, which kills the sleeping child.
         handle.abort();
         let _ = handle.await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A non-zero exit after items were delivered must surface the error
@@ -1547,9 +1540,8 @@ done
     async fn streamed_enumerate_keeps_delivered_items_on_failed_exit() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("grab-stream-exit-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-gallery-dl.sh");
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
         std::fs::write(
             &script,
             concat!(
@@ -1574,7 +1566,6 @@ done
         assert!(result.is_err(), "non-zero exit must be an error");
         let item = rx.try_recv().expect("item delivered before the failure");
         assert_eq!(item.filename, "1.jpg");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A silent stream — jsonl drops the fatal error's `[-1]` message — must
@@ -1584,9 +1575,8 @@ done
     async fn streamed_enumerate_falls_back_to_document_mode() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("grab-fallback-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-gallery-dl.sh");
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
         std::fs::write(
             &script,
             concat!(
@@ -1618,7 +1608,6 @@ done
             .try_recv()
             .expect("fallback items must reach the receiver");
         assert_eq!(item.filename, "1.jpg");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The fallback's error must propagate: it is exactly the error the
@@ -1628,9 +1617,8 @@ done
     async fn streamed_enumerate_reports_fallback_error() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("grab-fallback-err-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-gallery-dl.sh");
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
         std::fs::write(
             &script,
             concat!(
@@ -1656,7 +1644,6 @@ done
         .await;
         assert!(result.is_err(), "a swallowed error must surface, not Ok(0)");
         assert!(rx.try_recv().is_err(), "no items were ever listed");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1982,11 +1969,9 @@ done
     async fn probe_passes_login_credentials_to_gallery_dl() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir =
-            std::env::temp_dir().join(format!("grab-probe-login-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-gallery-dl.sh");
-        let argvfile = dir.join("argv.txt");
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let argvfile = dir.path().join("argv.txt");
         std::fs::write(
             &script,
             format!(
@@ -2031,10 +2016,8 @@ done
     async fn probe_error_surfaces_stderr_login_message() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir =
-            std::env::temp_dir().join(format!("grab-probe-stderr-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-gallery-dl.sh");
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
         std::fs::write(
             &script,
             "#!/bin/sh\necho 'gallery-dl: AuthenticationError: login required' >&2\nexit 1\n",
@@ -2061,7 +2044,6 @@ done
             should_surface(&err),
             "surfaced probe error must pass the surfacing gate: {err}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2115,10 +2097,8 @@ done
     async fn enumerate_error_surfaces_stderr_login_message() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir =
-            std::env::temp_dir().join(format!("grab-enumerate-stderr-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-gallery-dl.sh");
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
         std::fs::write(
             &script,
             "#!/bin/sh\necho 'gallery-dl: AuthenticationError: login required' >&2\nexit 1\n",
@@ -2145,7 +2125,6 @@ done
             err.to_string().contains("login required"),
             "enumerate error must surface the stderr login message: {err}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Picker enumeration must carry the same card credentials as the probe.
@@ -2193,10 +2172,9 @@ done
     async fn probe_kills_child_when_future_dropped() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("grab-kill-drop-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-gallery-dl.sh");
-        let pidfile = dir.join("child.pid");
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let pidfile = dir.path().join("child.pid");
         std::fs::write(
             &script,
             format!(
@@ -2234,7 +2212,6 @@ done
         })
         .await
         .is_ok();
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(gone, "probe child (pid {pid}) survived the dropped future");
     }
 }

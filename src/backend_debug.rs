@@ -279,17 +279,6 @@ pub fn echo_stderr_lines(bytes: &[u8]) {
     }
 }
 
-/// A raw backend stderr read chunk is not necessarily a complete line.
-/// Never log its content because a chunk boundary can split a secret header.
-pub fn echo_stderr(chunk: &[u8]) {
-    if enabled() {
-        tracing::debug!(
-            target: "grab::backend",
-            bytes = chunk.len(),
-            "backend stderr chunk omitted"
-        );
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -260,6 +260,33 @@ mod tests {
     }
 
     #[test]
+    fn credential_header_values_are_redacted_from_command_args() {
+        let args: Vec<String> = [
+            "--add-header",
+            "Authorization: Bearer access-token",
+            "--add-header",
+            "Cookie: session=private-value",
+            "--header",
+            "Proxy-Authorization: Basic credentials",
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+
+        assert_eq!(
+            redact_command_args(&args),
+            vec![
+                "--add-header",
+                "Authorization: (redacted)",
+                "--add-header",
+                "Cookie: (redacted)",
+                "--header",
+                "Proxy-Authorization: (redacted)",
+            ]
+        );
+    }
+
+    #[test]
     fn command_url_redaction_hides_signed_query_and_fragment() {
         assert_eq!(
             redact_query_tokens("https://media.example/file?token=secret#segment"),

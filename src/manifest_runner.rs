@@ -4507,7 +4507,7 @@ async fn resolve_tracks_with_fallback(
     use crate::manifest_plan::ManifestDownloadPlan;
 
     let plan = crate::manifest_plan::download_plan(lookup, source)
-        .map_err(ManifestRunError::Unsupported)?;
+        .map_err(|error| ManifestRunError::Unsupported(error.to_string()))?;
     match plan {
         ManifestDownloadPlan::HlsMedia(video) => {
             guard_hls_resources(&source.url, &video, guarded_child_hosts)?;

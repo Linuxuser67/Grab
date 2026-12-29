@@ -2,11 +2,12 @@
 
 use gettextrs::gettext;
 use sha2::{Digest, Sha256};
+use thiserror::Error;
 use url::Url;
 
 use crate::manifest::{
     HlsAudioRendition, HlsMasterPlan, HlsPlan, HlsSubtitleRendition, HlsVariant,
-    dash::{DashPresentation, DashRepresentationPlan},
+    dash::{DashError, DashPresentation, DashRepresentationPlan},
 };
 use crate::manifest_types::{
     ManifestAudioChoice, ManifestChoice, ManifestLookup, ManifestSubtitleChoice,
@@ -41,6 +42,33 @@ pub(crate) enum ManifestDownloadPlan {
         audio: Option<Box<DashRepresentationPlan>>,
         subtitle: Option<Box<DashRepresentationPlan>>,
     },
+}
+
+/// A failure while re-applying a queued selection to a refreshed manifest.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub(crate) enum ManifestPlanError {
+    #[error("The stream manifest is no longer supported")]
+    UnsupportedManifestKind,
+    #[error("The selected HLS variant is no longer available")]
+    HlsVariantUnavailable,
+    #[error("The selected HLS audio rendition is no longer available")]
+    HlsAudioRenditionUnavailable,
+    #[error("The selected HLS subtitle rendition is no longer available")]
+    HlsSubtitleRenditionUnavailable,
+    #[error("{0}")]
+    DashVideo(#[source] DashError),
+    #[error("The selected DASH audio representation is no longer available")]
+    DashAudioRepresentationUnavailable,
+    #[error("{0}")]
+    DashAudio(#[source] DashError),
+    #[error("The selected DASH subtitle representation is no longer available")]
+    DashSubtitleRepresentationUnavailable,
+    #[error("{0}")]
+    DashSubtitle(#[source] DashError),
+    #[error("Native subtitles are not supported for live DASH presentations")]
+    UnsupportedLiveDashSubtitles,
+    #[error("The selected representation is not valid for this manifest")]
+    InvalidRepresentationForManifest,
 }
 
 /// Infer a supported output container from a DASH representation MIME type.
@@ -778,7 +806,7 @@ fn resolve_hls_audio_rendition<'a>(
     variant: &HlsVariant,
     selected_key: &str,
     hint: Option<&HlsRenditionHint>,
-) -> Result<&'a HlsAudioRendition, String> {
+) -> Result<&'a HlsAudioRendition, ManifestPlanError> {
     let selected = hls_audio_rendition_by_key(renditions, selected_key)
         .or_else(|| {
             hint.and_then(|hint| {
@@ -792,9 +820,9 @@ fn resolve_hls_audio_rendition<'a>(
                 })
             })
         })
-        .ok_or_else(|| "The selected HLS audio rendition is no longer available".to_string())?;
+        .ok_or(ManifestPlanError::HlsAudioRenditionUnavailable)?;
     if variant.audio_group.as_deref() != Some(selected.group_id.as_str()) {
-        return Err("The selected HLS audio rendition is no longer available".to_string());
+        return Err(ManifestPlanError::HlsAudioRenditionUnavailable);
     }
     Ok(selected)
 }
@@ -805,7 +833,7 @@ fn resolve_hls_subtitle_rendition<'a>(
     variant: &HlsVariant,
     selected_key: &str,
     hint: Option<&HlsRenditionHint>,
-) -> Result<&'a HlsSubtitleRendition, String> {
+) -> Result<&'a HlsSubtitleRendition, ManifestPlanError> {
     let selected = hls_subtitle_rendition_by_key(renditions, selected_key)
         .or_else(|| {
             hint.and_then(|hint| {
@@ -819,9 +847,9 @@ fn resolve_hls_subtitle_rendition<'a>(
                 })
             })
         })
-        .ok_or_else(|| "The selected HLS subtitle rendition is no longer available".to_string())?;
+        .ok_or(ManifestPlanError::HlsSubtitleRenditionUnavailable)?;
     if variant.subtitles_group.as_deref() != Some(selected.group_id.as_str()) {
-        return Err("The selected HLS subtitle rendition is no longer available".to_string());
+        return Err(ManifestPlanError::HlsSubtitleRenditionUnavailable);
     }
     Ok(selected)
 }
@@ -831,12 +859,17 @@ fn resolve_hls_subtitle_rendition<'a>(
 /// The returned plan contains the selected representation and all DASH
 /// resources, or the HLS child-playlist URLs that the runner fetches before
 /// executing the media playlists.
+///
+/// # Errors
+/// Returns a typed selection error when the manifest kind, representation, or
+/// selected rendition is no longer available. DASH planning errors retain the
+/// underlying `DashError` as their source.
 pub(crate) fn download_plan(
     lookup: ManifestLookup,
     source: &ManifestSource,
-) -> Result<ManifestDownloadPlan, String> {
+) -> Result<ManifestDownloadPlan, ManifestPlanError> {
     if lookup.kind() != source.kind {
-        return Err("The stream manifest is no longer supported".to_string());
+        return Err(ManifestPlanError::UnsupportedManifestKind);
     }
 
     match (lookup.manifest, source.kind) {
@@ -847,7 +880,7 @@ pub(crate) fn download_plan(
         }
         (NativeManifest::HlsMaster(master), ManifestKind::Hls) => {
             let variant = reselect_hls_variant(&master, source)
-                .ok_or_else(|| "The selected HLS variant is no longer available".to_string())?;
+                .ok_or(ManifestPlanError::HlsVariantUnavailable)?;
             let selection = source.hls_selection.as_ref();
             let selected_audio = match source.audio_key.as_deref() {
                 Some(audio_key) => Some(resolve_hls_audio_rendition(
@@ -922,16 +955,13 @@ pub(crate) fn download_plan(
                 &dash,
                 source.representation_key.as_str(),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(ManifestPlanError::DashVideo)?;
             let selected_audio = match source.audio_key.as_deref() {
                 Some(audio_key) => Some(
                     dash.audio_representations
                         .iter()
                         .find(|track| track.matches_key(audio_key))
-                        .ok_or_else(|| {
-                            "The selected DASH audio representation is no longer available"
-                                .to_string()
-                        })?,
+                        .ok_or(ManifestPlanError::DashAudioRepresentationUnavailable)?,
                 ),
                 None => dash.default_audio(),
             };
@@ -946,28 +976,22 @@ pub(crate) fn download_plan(
                     };
                     crate::manifest::dash::plan_dash_representation(&dash, plan_key)
                         .map(Box::new)
-                        .map_err(|error| error.to_string())
+                        .map_err(ManifestPlanError::DashAudio)
                 })
                 .transpose()?;
             let subtitle = match source.subtitle_key.as_deref() {
                 Some(_) if matches!(&dash.presentation, DashPresentation::Dynamic(_)) => {
-                    return Err(
-                        "Native subtitles are not supported for live DASH presentations"
-                            .to_string(),
-                    );
+                    return Err(ManifestPlanError::UnsupportedLiveDashSubtitles);
                 }
                 Some(key) => {
                     let track = dash
                         .subtitle_representations
                         .iter()
                         .find(|track| track.matches_key(key))
-                        .ok_or_else(|| {
-                            "The selected DASH subtitle representation is no longer available"
-                                .to_string()
-                        })?;
+                        .ok_or(ManifestPlanError::DashSubtitleRepresentationUnavailable)?;
                     Some(Box::new(
                         crate::manifest::dash::plan_dash_representation(&dash, &track.key)
-                            .map_err(|error| error.to_string())?,
+                            .map_err(ManifestPlanError::DashSubtitle)?,
                     ))
                 }
                 None => None,
@@ -978,7 +1002,7 @@ pub(crate) fn download_plan(
                 subtitle,
             })
         }
-        _ => Err("The selected representation is not valid for this manifest".to_string()),
+        _ => Err(ManifestPlanError::InvalidRepresentationForManifest),
     }
 }
 
@@ -2238,7 +2262,7 @@ video/480.m3u8
     fn hls_master_plan(
         body: &[u8],
         source: &ManifestSource,
-    ) -> Result<HlsMasterDownloadPlan, String> {
+    ) -> Result<HlsMasterDownloadPlan, ManifestPlanError> {
         match download_plan(hls_lookup(body), source)? {
             ManifestDownloadPlan::HlsMaster(plan) => Ok(*plan),
             _ => panic!("expected an HLS master download plan"),
@@ -2371,7 +2395,7 @@ audio/only.m3u8
         let source = selected_hls_source(preview, 0, None, None);
         let error = hls_master_plan(fresh, &source)
             .expect_err("an audio-only variant must not stand in for the video hint");
-        assert!(error.contains("variant is no longer available"), "{error}");
+        assert!(error.to_string().contains("variant is no longer available"), "{error}");
     }
 
     #[test]
@@ -2400,7 +2424,7 @@ video/1080.m3u8
         let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, Some(0), None);
         let error = hls_master_plan(fresh, &source).expect_err("removed audio must fail");
         assert!(
-            error.contains("audio rendition is no longer available"),
+            error.to_string().contains("audio rendition is no longer available"),
             "{error}"
         );
     }
@@ -2423,7 +2447,7 @@ video/1080.m3u8
         let error =
             hls_master_plan(fresh, &source).expect_err("another audio group must not be used");
         assert!(
-            error.contains("audio rendition is no longer available"),
+            error.to_string().contains("audio rendition is no longer available"),
             "{error}"
         );
     }
@@ -2438,7 +2462,7 @@ video/1080.m3u8
         let source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, None, Some(0));
         let error = hls_master_plan(fresh, &source).expect_err("removed subtitle must fail");
         assert!(
-            error.contains("subtitle rendition is no longer available"),
+            error.to_string().contains("subtitle rendition is no longer available"),
             "{error}"
         );
     }

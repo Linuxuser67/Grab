@@ -508,9 +508,9 @@ pub(crate) fn http_client_and_policy_with_jar(
 }
 
 fn same_origin(left: &url::Url, right: &url::Url) -> bool {
-    left.scheme() == right.scheme()
-        && left.host_str() == right.host_str()
-        && left.port_or_known_default() == right.port_or_known_default()
+    // `origin()` normalizes the host and the scheme's default port, which is
+    // exactly the comparison this policy needs.
+    left.origin() == right.origin()
 }
 
 /// Reason a manually followed redirect was rejected.

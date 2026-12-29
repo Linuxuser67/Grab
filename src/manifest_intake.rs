@@ -2273,16 +2273,14 @@ fn hls_probe_content_range(response: &reqwest::Response) -> Option<(u64, u64, Op
         .get(reqwest::header::CONTENT_RANGE)?
         .to_str()
         .ok()?;
-    let range = value.strip_prefix("bytes ")?;
-    let (actual_range, total) = range.split_once('/')?;
-    let (start, end) = actual_range.split_once('-')?;
-    let start = start.parse::<u64>().ok()?;
-    let end = end.parse::<u64>().ok()?;
-    let total = (total != "*").then(|| total.parse::<u64>().ok()).flatten();
-    if total.is_none() && !range.ends_with("/*") {
-        return None;
+    match crate::content_range::parse_content_range(value)? {
+        crate::content_range::ParsedContentRange::Satisfied {
+            first_byte,
+            last_byte,
+            complete_length,
+        } => Some((first_byte, last_byte, complete_length)),
+        crate::content_range::ParsedContentRange::Unsatisfied { .. } => None,
     }
-    Some((start, end, total))
 }
 
 fn hls_probe_content_range_matches(

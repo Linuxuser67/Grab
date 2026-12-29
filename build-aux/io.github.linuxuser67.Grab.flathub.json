@@ -36,8 +36,8 @@
         {
           "type": "git",
           "url": "https://github.com/Linuxuser67/Grab.git",
-          "tag": "6.7.3",
-          "commit": "f7c377364e3832c8d75806d8afbbe0233b35832f"
+          "tag": "6.7.4",
+          "commit": "412b698f5c81c3236e5d11a19716fd432979c4b2"
         },
         "cargo-sources.json",
         {

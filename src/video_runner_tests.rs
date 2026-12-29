@@ -1827,10 +1827,16 @@ async fn playlist_drain_join_is_bounded_when_pipe_owners_outlive_the_child() {
 
 #[cfg(unix)]
 #[test]
-fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
+fn run_ytdlp_attempt_logs_stderr_when_backend_debug_is_enabled() {
     const CHILD_BINARY_ENV: &str = "GRAB_TEST_YTDLP_ATTEMPT_ECHO_BINARY";
 
     if let Some(binary) = std::env::var_os(CHILD_BINARY_ENV) {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .try_init()
+            .expect("install backend debug test subscriber");
         crate::backend_debug::init();
         let binary = std::path::PathBuf::from(binary);
         let argv = vec!["--".to_string(), "file:///tmp/video".to_string()];
@@ -1871,7 +1877,7 @@ fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
         std::env::current_exe().expect("locate current Rust test executable"),
     )
     .arg("--nocapture")
-    .arg("run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled")
+    .arg("run_ytdlp_attempt_logs_stderr_when_backend_debug_is_enabled")
     .env(CHILD_BINARY_ENV, &binary)
     .env("GRAB_DEBUG_BACKEND", "1")
     .output()
@@ -1884,7 +1890,7 @@ fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
     );
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("video-attempt-debug-stderr-marker"),
-        "run_ytdlp_attempt must echo backend stderr when GRAB_DEBUG_BACKEND=1; stderr was: {}",
+        "run_ytdlp_attempt must emit its stderr line through tracing when GRAB_DEBUG_BACKEND=1; stderr was: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1892,7 +1898,7 @@ fn run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled() {
         std::env::current_exe().expect("locate current Rust test executable"),
     )
     .arg("--nocapture")
-    .arg("run_ytdlp_attempt_echoes_stderr_when_backend_debug_is_enabled")
+    .arg("run_ytdlp_attempt_logs_stderr_when_backend_debug_is_enabled")
     .env(CHILD_BINARY_ENV, &binary)
     .env_remove("GRAB_DEBUG_BACKEND")
     .output()

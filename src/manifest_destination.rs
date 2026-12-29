@@ -26,10 +26,10 @@ struct ManifestDestinationError {
 }
 
 impl ManifestDestinationError {
-    fn from_io_error(message: String, _source: std::io::Error) -> Self {
+    fn from_io_error(message: String, source: std::io::Error) -> Self {
         Self {
             message,
-            source: None,
+            source: Some(source),
         }
     }
 }

@@ -1815,6 +1815,8 @@ mod tests {
             "https://example.com/ubuntu.iso",
             "https://example.com/download?file=x.torrent",
             "https://example.com/torrent/x",
+            // A hidden file called `.torrent` has no extension to match.
+            "https://example.com/.torrent",
             "magnet:?xt=urn:btih:abc",
         ];
         for raw in no {

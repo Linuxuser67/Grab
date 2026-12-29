@@ -192,59 +192,15 @@ jobs:
         run: ./build-aux/check-release-consistency.py
       - run: python3 build-aux/test-gen-cargo-sources.py
       - run: ./build-aux/gen-cargo-sources.py --check
-  # Read-only secret and supply-chain scanning: gitleaks over the full
-  # history, cargo-audit against the RustSec advisory DB, and cargo-deny
-  # checks for duplicate versions, licenses, and dependency sources. Scanner
-  # versions are pinned so upstream releases cannot silently change verdicts.
+  # Read-only secret and supply-chain scanning runs in the shared
+  # advisory-audit workflow (also the release gate): gitleaks over the full
+  # history, cargo-audit against the RustSec advisory DB with every warning
+  # class denied, and cargo-deny for bans, licenses, and sources. Scanner
+  # versions are pinned there so upstream releases cannot silently change
+  # verdicts.
   audit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # gitleaks scans history; the default shallow checkout would
-          # hide every commit but the last.
-          fetch-depth: 0
-          # Don't persist the token in git config: least privilege for a
-          # read-only scan job.
-          persist-credentials: false
-      - name: Install gitleaks
-        run: |
-          # Scanner pins are NOT Dependabot-tracked: bump the version, URL and
-          # sha256 together when a new gitleaks release lands (and the
-          # [extend] useDefault pin in .gitleaks.toml if the ruleset changed).
-          curl --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 180 --connect-timeout 20 --max-time 60 -sSL --fail -H 'Accept: application/octet-stream' https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o /tmp/gitleaks.tgz
-          # Pinned hash, cross-checked against the vendor-published
-          # gitleaks_8.30.1_checksums.txt: a swapped release asset fails here.
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tgz" | sha256sum -c -
-          tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
-          chmod +x /usr/local/bin/gitleaks
-      - run: gitleaks detect --source . -v
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - name: Install cargo-audit
-        run: |
-          # Scanner pins are NOT Dependabot-tracked: bump the version, URL and
-          # sha256 together when a new cargo-audit release lands.
-          curl --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 180 --connect-timeout 20 --max-time 60 -sSL --fail -H 'Accept: application/octet-stream' https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz -o /tmp/cargo-audit.tgz
-          # Pinned hash (no vendor checksums published for this asset; the
-          # extracted binary was verified to report 0.23.0): a swapped
-          # release asset fails here instead of running unverified.
-          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  /tmp/cargo-audit.tgz" | sha256sum -c -
-          tar -xzf /tmp/cargo-audit.tgz -C /tmp
-          install -m 755 /tmp/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0/cargo-audit /usr/local/bin/cargo-audit
-      - run: cargo audit
-      - name: Install cargo-deny
-        # Keep this aligned with deny.toml's configuration schema. Bump
-        # deliberately after checking the new release's changelog.
-        run: |
-          curl --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 180 --connect-timeout 20 --max-time 60 -sSL --fail https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.1/cargo-deny-0.22.1-x86_64-unknown-linux-musl.tar.gz -o /tmp/cargo-deny.tgz
-          # Pinned hash of the release asset (the extracted binary was
-          # verified to report 0.22.1): a swapped asset fails here instead of
-          # running unverified, matching the gitleaks/cargo-audit pins.
-          echo "13f7e825e9cb811c2f8de63f29b0f45851dfb53004029f0f2501af524728364d  /tmp/cargo-deny.tgz" | sha256sum -c -
-          tar -xzf /tmp/cargo-deny.tgz -C /tmp
-          install -m 755 /tmp/cargo-deny-0.22.1-x86_64-unknown-linux-musl/cargo-deny /usr/local/bin/cargo-deny
-          cargo-deny --version
-      # cargo-audit owns RustSec advisory scanning; avoid running the
-      # overlapping cargo-deny advisory check a second time.
-      - run: cargo deny check bans licenses sources
+    permissions:
+      contents: read
+    uses: ./.github/workflows/advisory-audit.yml
+    with:
+      ref: ${{ github.sha }}

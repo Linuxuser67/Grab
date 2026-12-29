@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.1" type="development" date="2026-12-29">
+      <description>
+        <ul>
+          <li>Live LL-HLS: a unit is no longer compared by its program date-time when the overlap is matched against what the capture already holds. An origin lists a segment&apos;s parts before the parent&apos;s date-time, so the capture ended at the first segment that closed after it started.</li>
+          <li>HLS rendition keys: a multivariant playlist&apos;s advertised key travels on the variant URL, and a media playlist&apos;s proprietary resource line replaces the decoy URI the standard tag carries, so those streams download instead of fetching a placeholder.</li>
+          <li>Refused manifest tokens: when the media edge rejects a token (claims denied, or the session already in use) Grab re-reads the manifest URL from the source page once and retries.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.4" date="2026-12-29">
       <description>
         <ul>

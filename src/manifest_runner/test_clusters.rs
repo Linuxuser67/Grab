@@ -567,3 +567,217 @@ mod manifest_finalization_stop_tests {
     }
 }
 
+#[cfg(test)]
+mod finalization_phase_tests {
+    use super::*;
+    
+    #[test]
+    fn pre_muxed_output_is_always_finalizing() {
+        assert_eq!(
+            finalization_phase(
+                ManifestFinalizationMode::PublishPreMuxedDestinationPart,
+                true
+            ),
+            "Finalizing downloaded stream…"
+        );
+    }
+    
+    #[test]
+    fn concatenated_hls_ts_publication_is_finalizing() {
+        assert_eq!(
+            finalization_phase(ManifestFinalizationMode::PublishConcatenatedHlsTs, true),
+            "Finalizing downloaded stream…"
+        );
+    }
+    
+    #[test]
+    fn single_stream_mux_is_finalizing() {
+        assert_eq!(
+            finalization_phase(ManifestFinalizationMode::MuxStagedTracks, false),
+            "Finalizing downloaded stream…"
+        );
+    }
+    
+    #[test]
+    fn separate_audio_mux_is_merging() {
+        assert_eq!(
+            finalization_phase(ManifestFinalizationMode::MuxStagedTracks, true),
+            "Merging audio and video…"
+        );
+    }
+    
+    #[test]
+    fn subtitle_only_mux_is_finalizing() {
+        assert_eq!(
+            finalization_phase(ManifestFinalizationMode::MuxStagedTracks, false),
+            "Finalizing downloaded stream…"
+        );
+    }
+    
+    #[test]
+    fn restored_live_dash_phase_follows_local_audio_state() {
+        let with_audio = Tracks::DashLiveOffline { has_audio: true };
+        assert_eq!(
+            finalization_phase(
+                ManifestFinalizationMode::MuxStagedTracks,
+                has_separate_audio_input(&with_audio)
+            ),
+            "Merging audio and video…"
+        );
+    
+        let without_audio = Tracks::DashLiveOffline { has_audio: false };
+        assert_eq!(
+            finalization_phase(
+                ManifestFinalizationMode::MuxStagedTracks,
+                has_separate_audio_input(&without_audio)
+            ),
+            "Finalizing downloaded stream…"
+        );
+    }
+}
+
+#[cfg(test)]
+mod manifest_subtitle_language_tests {
+    use super::manifest_subtitle_language;
+    
+    #[test]
+    fn only_safe_bounded_language_tags_are_used_in_sidecar_names() {
+        assert_eq!(manifest_subtitle_language(Some("en-US")), "en-US");
+        assert_eq!(manifest_subtitle_language(Some("")), "und");
+        assert_eq!(manifest_subtitle_language(Some("../ar")), "und");
+        assert_eq!(manifest_subtitle_language(None), "und");
+    }
+}
+
+#[cfg(test)]
+mod staged_file_inspection_tests {
+    use super::*;
+    
+    #[tokio::test]
+    async fn staged_file_inspection_distinguishes_missing_regular_and_nonregular_paths() {
+        let directory = tempfile::tempdir().expect("create staging directory");
+        let missing = directory.path().join("missing");
+        assert!(
+            inspect_staged_regular_file(&missing)
+                .await
+                .expect("inspect missing staged file")
+                .is_none()
+        );
+    
+        let regular = directory.path().join("regular");
+        tokio::fs::write(&regular, b"staged")
+            .await
+            .expect("write regular staged file");
+        assert!(
+            inspect_staged_regular_file(&regular)
+                .await
+                .expect("inspect regular staged file")
+                .is_some()
+        );
+    
+        let nonregular = directory.path().join("directory");
+        tokio::fs::create_dir(&nonregular)
+            .await
+            .expect("create non-regular staged path");
+        assert!(matches!(
+            inspect_staged_regular_file(&nonregular).await,
+            Err(StagedFileError::NotRegularFile)
+        ));
+    }
+}
+
+#[cfg(test)]
+mod staged_resource_size_tests {
+    use super::*;
+    
+    #[test]
+    fn staged_resource_size_validation_covers_bounds_ranges_and_keys() {
+        assert!(staged_resource_size_ok(1, None, false));
+        assert!(!staged_resource_size_ok(0, None, false));
+        assert!(!staged_resource_size_ok(
+            MAX_RESOURCE_BYTES + 1,
+            None,
+            false
+        ));
+    
+        let range = ManifestByteRange {
+            offset: 16,
+            length: 32,
+        };
+        assert!(staged_resource_size_ok(32, Some(range), false));
+        assert!(!staged_resource_size_ok(31, Some(range), false));
+    
+        assert!(staged_resource_size_ok(16, None, true));
+        assert!(!staged_resource_size_ok(15, None, true));
+    }
+}
+
+#[cfg(test)]
+mod staged_file_atomic_tests {
+    #[tokio::test]
+    async fn replace_publishes_new_contents_without_a_missing_target_window() {
+        let directory = tempfile::tempdir().expect("create staging directory");
+        let target = directory.path().join("local.m3u8");
+        tokio::fs::write(&target, b"old playlist")
+            .await
+            .expect("write existing playlist");
+    
+        crate::staged_file::write_staged_file_atomic(
+            directory.path(),
+            "local.m3u8.part",
+            "local.m3u8",
+            b"new playlist",
+            crate::staged_file::StagedPublish::Replace,
+        )
+        .await
+        .expect("atomically replace playlist");
+    
+        assert_eq!(
+            tokio::fs::read(&target)
+                .await
+                .expect("read published playlist"),
+            b"new playlist"
+        );
+        assert!(
+            tokio::fs::symlink_metadata(directory.path().join("local.m3u8.part"))
+                .await
+                .is_err(),
+            "the temporary file must be renamed away"
+        );
+    }
+    
+    #[tokio::test]
+    async fn no_replace_keeps_existing_target_and_removes_temporary_file() {
+        let directory = tempfile::tempdir().expect("create staging directory");
+        let target = directory.path().join("marker");
+        tokio::fs::write(&target, b"existing marker")
+            .await
+            .expect("write existing marker");
+    
+        assert!(
+            crate::staged_file::write_staged_file_atomic(
+                directory.path(),
+                "marker.part",
+                "marker",
+                b"new marker",
+                crate::staged_file::StagedPublish::NoReplace,
+            )
+            .await
+            .is_err(),
+            "no-replace publication must reject an existing target"
+        );
+        assert_eq!(
+            tokio::fs::read(&target)
+                .await
+                .expect("read existing marker"),
+            b"existing marker"
+        );
+        assert!(
+            tokio::fs::symlink_metadata(directory.path().join("marker.part"))
+                .await
+                .is_err(),
+            "failed publication must clean its temporary file"
+        );
+    }
+}
+

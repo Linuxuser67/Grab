@@ -1685,7 +1685,7 @@ fn txt_endpoint_without_a_hint_keeps_the_plain_file_fallback() {
 #[cfg(test)]
 mod extracted_test_clusters {
     use super::*;
-    
+
     #[cfg(test)]
     mod opaque_resource_arbitration_tests {
         use super::{
@@ -1696,15 +1696,15 @@ mod extracted_test_clusters {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::Duration;
-        
+
         struct DropFlag(Arc<AtomicBool>);
-        
+
         impl Drop for DropFlag {
             fn drop(&mut self) {
                 self.0.store(true, Ordering::SeqCst);
             }
         }
-        
+
         fn pending_direct_probe(
             dropped: Arc<AtomicBool>,
         ) -> impl std::future::Future<Output = DirectResourceOutcome> {
@@ -1714,15 +1714,16 @@ mod extracted_test_clusters {
                 std::future::pending::<DirectResourceOutcome>().await
             }
         }
-        
+
         #[tokio::test]
         async fn definitive_extractor_success_drops_the_losing_probe() {
             let dropped = Arc::new(AtomicBool::new(false));
-            let result = arbitrate_opaque_resource_lookup(pending_direct_probe(dropped.clone()), async {
-                Ok(MediaLookupOutcome::Gallery(Vec::new()))
-            })
-            .await;
-        
+            let result =
+                arbitrate_opaque_resource_lookup(pending_direct_probe(dropped.clone()), async {
+                    Ok(MediaLookupOutcome::Gallery(Vec::new()))
+                })
+                .await;
+
             assert!(matches!(
                 result,
                 OpaqueLookupDecision::Extractors(Ok(MediaLookupOutcome::Gallery(_)))
@@ -1732,7 +1733,7 @@ mod extracted_test_clusters {
                 "the unused direct probe must be cancelled"
             );
         }
-        
+
         #[tokio::test]
         async fn successful_video_extractor_is_not_held_for_the_full_mime_probe_budget() {
             let video = VideoLookupResult {
@@ -1770,7 +1771,7 @@ mod extracted_test_clusters {
                 ),
             )
             .await;
-        
+
             assert!(
                 matches!(result, Ok(OpaqueLookupDecision::Extractors(Ok(_)))),
                 "a successful video extraction must finish without waiting for the full MIME probe"
@@ -1784,7 +1785,7 @@ mod extracted_test_clusters {
                 "the abandoned MIME probe must be cancelled"
             );
         }
-        
+
         #[tokio::test]
         async fn extractor_failure_waits_for_a_positive_direct_file_probe() {
             let result = arbitrate_opaque_resource_lookup(
@@ -1795,13 +1796,13 @@ mod extracted_test_clusters {
                 async { Err(MediaLookupFailure::Failed("extractor failed".to_string())) },
             )
             .await;
-        
+
             assert!(matches!(
                 result,
                 OpaqueLookupDecision::DirectFile(content_type) if content_type == "video/mp4"
             ));
         }
-        
+
         #[tokio::test]
         async fn successful_video_extraction_waits_for_a_manifest_mime_probe() {
             let video = VideoLookupResult {
@@ -1832,13 +1833,13 @@ mod extracted_test_clusters {
                 async { Ok(MediaLookupOutcome::Video(Box::new(video))) },
             )
             .await;
-        
+
             assert!(matches!(
                 result,
                 OpaqueLookupDecision::Manifest(crate::extension_server::ManifestHint::Hls)
             ));
         }
-        
+
         #[tokio::test]
         async fn extractor_failure_waits_for_a_manifest_mime_probe() {
             let result = arbitrate_opaque_resource_lookup(
@@ -1849,21 +1850,21 @@ mod extracted_test_clusters {
                 async { Err(MediaLookupFailure::Failed("extractor failed".to_string())) },
             )
             .await;
-        
+
             assert!(matches!(
                 result,
                 OpaqueLookupDecision::Manifest(crate::extension_server::ManifestHint::Hls)
             ));
         }
     }
-    
+
     #[cfg(test)]
     mod manifest_filename_tests {
         use crate::download::DownloadManager;
         use crate::media_types::ManifestContainer;
-        
+
         const SOURCE_URL: &str = "https://cdn.example.test/stream.m3u8";
-        
+
         fn manifest_filename(filename: &str, container: Option<ManifestContainer>) -> String {
             DownloadManager::manifest_filename_for_container(
                 Some(filename),
@@ -1871,7 +1872,7 @@ mod extracted_test_clusters {
                 container.unwrap_or(ManifestContainer::Mkv),
             )
         }
-        
+
         #[test]
         fn preview_uses_the_same_selected_container_suffix_as_enqueue() {
             assert_eq!(
@@ -1884,7 +1885,7 @@ mod extracted_test_clusters {
             );
             assert_eq!(manifest_filename("Stream.mkv", None), "Stream.mkv");
         }
-        
+
         #[test]
         fn manifest_container_suffix_does_not_follow_a_stale_or_user_typed_extension() {
             assert_eq!(

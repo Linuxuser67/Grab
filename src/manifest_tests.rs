@@ -5886,14 +5886,14 @@ video/720.m3u8
 #[cfg(test)]
 mod broadcast_hls_canonical_media_model_tests {
     use super::*;
-    
+
     #[test]
     fn standard_hls_plan_preserves_decimal_seconds_precision() {
         const EXPECTED: f64 = 1.123_456_789;
         let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:1.123456789,\nsegment.ts\n#EXT-X-ENDLIST\n";
         let playlist = parse_hls_media_playlist(body).expect("valid high-precision media playlist");
         let actual = playlist.segments[0].duration.get();
-    
+
         assert!(
             (actual - EXPECTED).abs() < 1e-9,
             "the canonical HLS model must not round segment durations through f32: {actual}"
@@ -5915,7 +5915,7 @@ mod broadcast_hls_canonical_media_model_tests {
             raw_error.to_string().contains("secret"),
             "fixture must exercise the upstream diagnostic that echoes its input line"
         );
-    
+
         let error = parse_hls_media_playlist(body)
             .expect_err("an invalid PART duration must be rejected by the media parser");
         let message = error.to_string();

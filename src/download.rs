@@ -70,8 +70,6 @@ fn format_gettext_template(template: &str, vars: &[(&str, &str)]) -> String {
     output
 }
 
-
-
 /// Re-register the network restriction persisted for a guarded queue row.
 /// Keep the download and gallery restore paths identical as the policy evolves.
 fn recheck_public_host(url: &str, kind: &str) -> Result<(), String> {
@@ -208,8 +206,6 @@ fn collection_child_status_detail(
         (_, DownloadStatus::Scheduled) => gettext("Scheduled"),
     }
 }
-
-
 
 /// A removal whose cleanup is still draining; `worker_abort` is absent when
 /// no worker had to be awaited.
@@ -697,8 +693,6 @@ impl RemovedSnapshot {
 fn saturating_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
-
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RestoreState {
@@ -4412,8 +4406,6 @@ impl DownloadManager {
 #[cfg(test)]
 #[path = "download_tests.rs"]
 mod tests;
-
-
 
 #[cfg(all(test, unix))]
 mod stamp_contained_mtime_tests {

@@ -6706,5 +6706,3 @@ fn refresh_gallery_info(v: &VideoStep, title: &str, count_label: &str) {
 #[cfg(test)]
 #[path = "inline_add_tests.rs"]
 mod tests;
-
-

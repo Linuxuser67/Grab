@@ -1693,10 +1693,6 @@ fn split_manifest_track_connections(connections: usize) -> (usize, usize) {
     (total.div_ceil(2), total / 2)
 }
 
-
-
-
-
 /// Outcome of staging one optional HLS subtitle rendition.
 enum OptionalSubtitleStage {
     /// The user stopped the transfer before the subtitle completed.
@@ -3956,10 +3952,6 @@ fn pending_manifest_stop_intent(
     }
 }
 
-
-
-
-
 /// Only a separate audio track makes this a merge; a muxed video variant or a
 /// subtitle-only input is just finalization.
 fn finalization_phase(mode: ManifestFinalizationMode, has_separate_audio: bool) -> &'static str {
@@ -3978,8 +3970,6 @@ fn has_separate_audio_input(tracks: &Tracks) -> bool {
             | Tracks::DashLiveOffline { has_audio: true }
     )
 }
-
-
 
 async fn finalize_manifest_download(
     context: ManifestFinalization<'_>,
@@ -4730,8 +4720,6 @@ fn manifest_subtitle_language(language: Option<&str>) -> &str {
         })
         .unwrap_or("und")
 }
-
-
 
 fn guard_hls_resources(
     parent_url: &str,
@@ -7844,19 +7832,3 @@ mod tests;
 #[cfg(test)]
 #[path = "manifest_runner_integration_tests.rs"]
 mod integration_tests;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

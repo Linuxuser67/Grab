@@ -2452,7 +2452,9 @@ video/1080.m3u8
         let error =
             hls_master_plan(fresh, &source).expect_err("another audio group must not be used");
         assert!(
-            error.to_string().contains("audio rendition is no longer available"),
+            error
+                .to_string()
+                .contains("audio rendition is no longer available"),
             "{error}"
         );
     }

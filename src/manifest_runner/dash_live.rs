@@ -4,15 +4,13 @@ use super::*;
 
 pub(super) async fn dash_live_state_exists(directory: &Path) -> Result<bool, ManifestRunError> {
     let path = directory.join(DASH_LIVE_STATE_NAME);
-    match tokio::fs::symlink_metadata(&path).await {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            Err(ManifestRunError::Failed(
-                "The staged dynamic DASH state is not a regular file".to_string(),
-            ))
-        }
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(ManifestRunError::Failed(format!(
+    match super::inspect_staged_regular_file(&path).await {
+        Ok(Some(_)) => Ok(true),
+        Ok(None) => Ok(false),
+        Err(super::StagedFileError::NotRegularFile) => Err(ManifestRunError::Failed(
+            "The staged dynamic DASH state is not a regular file".to_string(),
+        )),
+        Err(super::StagedFileError::Io(error)) => Err(ManifestRunError::Failed(format!(
             "Could not inspect dynamic DASH staging state: {error}"
         ))),
     }
@@ -685,54 +683,17 @@ pub(super) async fn write_dash_live_state(track: &DashLiveTrack) -> Result<(), M
         ));
     }
 
-    let target = track.directory.join(DASH_LIVE_STATE_NAME);
-    match tokio::fs::symlink_metadata(&target).await {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            return Err(ManifestRunError::Failed(
-                "The staged dynamic DASH state is not a regular file".to_string(),
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(ManifestRunError::Failed(format!(
-                "Could not inspect dynamic DASH staging state: {error}"
-            )));
-        }
-    }
-
-    let part = track
-        .directory
-        .join(format!("{DASH_LIVE_STATE_NAME}.next.part"));
-    remove_regular_file_if_present(&part)
-        .await
-        .map_err(ManifestRunError::Failed)?;
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&part)
-        .await
-        .map_err(|error| {
-            ManifestRunError::Failed(format!("Could not create dynamic DASH state: {error}"))
-        })?;
-    if let Err(error) = file.write_all(&bytes).await {
-        drop(file);
-        let _ = remove_regular_file_if_present(&part).await;
-        return Err(ManifestRunError::Failed(format!(
-            "Could not write dynamic DASH state: {error}"
-        )));
-    }
-    if let Err(error) = file.sync_all().await {
-        drop(file);
-        let _ = remove_regular_file_if_present(&part).await;
-        return Err(ManifestRunError::Failed(format!(
-            "Could not flush dynamic DASH state: {error}"
-        )));
-    }
-    drop(file);
-    tokio::fs::rename(&part, &target).await.map_err(|error| {
-        ManifestRunError::Failed(format!("Could not publish dynamic DASH state: {error}"))
-    })?;
+    // The shared staged writer owns the exclusive temp file, the flush, the
+    // regular-file guard on the target, and the temporary cleanup.
+    crate::staged_file::write_staged_file_atomic(
+        &track.directory,
+        &format!("{DASH_LIVE_STATE_NAME}.next.part"),
+        DASH_LIVE_STATE_NAME,
+        &bytes,
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await
+    .map_err(ManifestRunError::Failed)?;
     sync_staging_directory(&track.directory)
         .await
         .map_err(ManifestRunError::Failed)

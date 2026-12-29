@@ -91,8 +91,7 @@ fn redact_backend_text(text: &str) -> String {
             .strip_suffix('\n')
             .map_or((line, ""), |body| (body, "\n"));
         let body = body.strip_suffix('\r').map_or(body, |body| body);
-        let value = redact_sensitive_header_line(body)
-            .unwrap_or_else(|| redact_query_tokens(body));
+        let value = redact_sensitive_header_line(body).unwrap_or_else(|| redact_query_tokens(body));
         redacted.push_str(&value);
         if line.ends_with("\r\n") {
             redacted.push_str("\r\n");
@@ -119,8 +118,7 @@ fn redact_command_args(args: &[String]) -> Vec<String> {
             redact_next_extractor_args = false;
         } else if redact_next_header {
             out.push(
-                redact_sensitive_header_line(text)
-                    .unwrap_or_else(|| redact_query_tokens(text)),
+                redact_sensitive_header_line(text).unwrap_or_else(|| redact_query_tokens(text)),
             );
             redact_next_header = false;
         } else if text == "--extractor-args" {
@@ -140,14 +138,13 @@ fn redact_command_args(args: &[String]) -> Vec<String> {
             .strip_prefix("--add-header=")
             .or_else(|| text.strip_prefix("--header="))
         {
-            let redacted = redact_sensitive_header_line(value)
-                .unwrap_or_else(|| redact_query_tokens(value));
+            let redacted =
+                redact_sensitive_header_line(value).unwrap_or_else(|| redact_query_tokens(value));
             let flag = text.split_once('=').map(|(flag, _)| flag).unwrap_or(text);
             out.push(format!("{flag}={redacted}"));
         } else {
             out.push(
-                redact_sensitive_header_line(text)
-                    .unwrap_or_else(|| redact_query_tokens(text)),
+                redact_sensitive_header_line(text).unwrap_or_else(|| redact_query_tokens(text)),
             );
         }
     }

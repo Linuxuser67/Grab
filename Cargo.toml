@@ -93,7 +93,7 @@ gettext-rs = "0.9"
 yt-dlp = { version = ">=2.11.2, <2.11.3", default-features = false, features = ["rustls", "cache-memory", "cache-redb"] }
 libc = "0.2.192"
 # Keep the PSL snapshot explicit: its rules change cookie-domain validation.
-psl = "=2.1.281"
+psl = "=2.1.284"
 # Safe wrappers for Linux no-replace renameat2 operations.
 rustix = { version = "1.1.7", features = ["fs", "process"] }
 thiserror = "2.0.24"

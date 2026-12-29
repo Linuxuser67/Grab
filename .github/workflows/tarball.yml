@@ -24,7 +24,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/advisory-audit.yml
     with:
-      ref: ${{ github.event.release.tag_name || inputs.tag }}
+      revision: ${{ github.event.release.tag_name || inputs.tag }}
 
   build-tarball:
     needs: audit

@@ -1257,17 +1257,7 @@ fn same_handoff_origin(a: &str, b: &str) -> bool {
     let (Ok(a), Ok(b)) = (url::Url::parse(a), url::Url::parse(b)) else {
         return false;
     };
-    fn effective_port(url: &url::Url) -> Option<u16> {
-        url.port().or(match url.scheme() {
-            "https" => Some(443),
-            "http" => Some(80),
-            _ => None,
-        })
-    }
-    a.scheme() == b.scheme()
-        && a.host_str().map(|h| h.to_ascii_lowercase())
-            == b.host_str().map(|h| h.to_ascii_lowercase())
-        && effective_port(&a) == effective_port(&b)
+    a.origin() == b.origin()
 }
 
 /// Staged entry for `url`, if any. Exact URL first, then the newest staged

@@ -183,7 +183,7 @@ pub(crate) fn ensure_plan(
     let path = staging.join(PLAN_FILE);
     match read_plan(&path) {
         Ok(Some(existing)) if existing_plan_matches(&existing, &plan) => {
-            return sync_staging_directory(staging);
+            return sync_staging_directory(staging).map_err(String::from);
         }
         Ok(Some(_)) => {
             return Err(
@@ -363,7 +363,7 @@ fn write_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(),
         Ok(_) => {}
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
             return match read_plan(path)? {
-                Some(existing) if existing == *plan => sync_staging_directory(staging),
+                Some(existing) if existing == *plan => sync_staging_directory(staging).map_err(String::from),
                 _ => Err(
                     "The manifest destination plan changed during initialization; existing data was preserved"
                         .to_string(),
@@ -378,7 +378,7 @@ fn write_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(),
             ));
         }
     }
-    sync_staging_directory(staging)
+    sync_staging_directory(staging).map_err(String::from)
 }
 
 /// Persist or locate a separate destination part for one consecutive
@@ -581,7 +581,7 @@ fn replace_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(
             error.error
         )
     })?;
-    sync_staging_directory(staging)
+    sync_staging_directory(staging).map_err(String::from)
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -1066,7 +1066,7 @@ fn remove_owned_part_path(
         .map_err(|error| format!("Could not sync destination directory: {error}"))?;
     fs::remove_file(&owner_path)
         .map_err(|error| format!("Could not remove manifest part ownership record: {error}"))?;
-    sync_staging_directory(staging)
+    sync_staging_directory(staging).map_err(String::from)
 }
 
 /// Verify a destination part on a blocking worker.
@@ -1333,7 +1333,7 @@ fn write_part_owner(
             )
         })?;
     }
-    sync_staging_directory(staging)
+    sync_staging_directory(staging).map_err(String::from)
 }
 
 #[cfg(test)]

@@ -781,3 +781,435 @@ mod staged_file_atomic_tests {
     }
 }
 
+#[cfg(test)]
+mod manifest_preparation_stop_tests {
+    use super::*;
+    
+    #[tokio::test]
+    async fn stop_intent_drops_pending_manifest_lookup() {
+        struct DropNotice(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropNotice {
+            fn drop(&mut self) {
+                if let Some(sender) = self.0.take() {
+                    let _ = sender.send(());
+                }
+            }
+        }
+    
+        let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel();
+        let (started_sender, started_receiver) = tokio::sync::oneshot::channel();
+        let (dropped_sender, dropped_receiver) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let mut abort = stop_receiver;
+            let operation = async move {
+                let _drop_notice = DropNotice(Some(dropped_sender));
+                let _ = started_sender.send(());
+                std::future::pending::<()>().await;
+            };
+            await_manifest_operation_or_stop(&mut abort, operation).await
+        });
+    
+        started_receiver.await.expect("manifest lookup must start");
+        stop_sender
+            .send(crate::video::StopIntent::Pause)
+            .expect("manifest preparation receiver must remain active");
+        assert_eq!(
+            task.await.expect("stop race task must complete"),
+            Err(crate::video::StopIntent::Pause)
+        );
+        dropped_receiver
+            .await
+            .expect("stop intent must drop the pending manifest lookup");
+    }
+}
+
+#[cfg(test)]
+mod ffmpeg_rejected_input_tests {
+    use super::ffmpeg_rejected_input;
+    
+    #[test]
+    fn recognizes_input_demuxer_and_container_header_rejections() {
+        for message in [
+            "Invalid data found when processing input",
+            "moov atom not found",
+            "EBML header parsing failed",
+            "Error reading header",
+            "Could not find codec parameters for stream 0",
+        ] {
+            assert!(ffmpeg_rejected_input(message), "message: {message}");
+        }
+    }
+    
+    #[test]
+    fn does_not_classify_output_or_storage_failures_as_input_rejections() {
+        assert!(!ffmpeg_rejected_input("No space left on device"));
+        assert!(!ffmpeg_rejected_input("Could not write header"));
+        assert!(!ffmpeg_rejected_input("Unknown encoder"));
+    }
+}
+
+#[cfg(test)]
+mod byte_range_response_diagnostics_tests {
+    use super::{
+        EngineMsg, ManifestRunError, Resource, build_resource_request, resource_status_error,
+        validate_byte_range_response, validate_resource_response,
+    };
+    use crate::manifest::ManifestByteRange;
+    
+    const REQUESTED: ManifestByteRange = ManifestByteRange {
+        offset: 10,
+        length: 5,
+    };
+    
+    #[test]
+    fn non_transient_http_resource_rejections_keep_extractor_fallback_eligible() {
+        for status in [
+            reqwest::StatusCode::UNAUTHORIZED,
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::NOT_FOUND,
+            reqwest::StatusCode::GONE,
+        ] {
+            let error = resource_status_error(status);
+            assert!(
+                matches!(&error, ManifestRunError::Unsupported(_)),
+                "HTTP {status} should reject the native attempt without retrying"
+            );
+            assert!(
+                matches!(error.into_engine_message(), EngineMsg::ManifestFallback(_)),
+                "HTTP {status} should allow yt-dlp fallback"
+            );
+        }
+    }
+    
+    #[test]
+    fn reports_http_status_for_rejected_range_requests() {
+        let forbidden = validate_byte_range_response(
+            reqwest::StatusCode::FORBIDDEN,
+            None,
+            REQUESTED,
+            "a byte-range segment",
+        )
+        .expect_err("403 must reject the native range transfer");
+        assert!(matches!(
+            &forbidden,
+            ManifestRunError::Unsupported(message)
+                if message.contains("HTTP 403") && message.contains("bytes 10-14")
+        ));
+        assert!(matches!(
+            forbidden.into_engine_message(),
+            EngineMsg::ManifestFallback(_)
+        ));
+    
+        let ignored = validate_byte_range_response(
+            reqwest::StatusCode::OK,
+            None,
+            REQUESTED,
+            "a byte-range segment",
+        )
+        .expect_err("200 means the server ignored the Range request");
+        assert!(matches!(
+            ignored,
+            ManifestRunError::Unsupported(message)
+                if message.contains("HTTP 200") && message.contains("expected HTTP 206")
+        ));
+    }
+    
+    #[test]
+    fn preserves_retry_classification_for_transient_range_statuses() {
+        let error = validate_byte_range_response(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            None,
+            REQUESTED,
+            "an HLS byte range",
+        )
+        .expect_err("503 must remain retryable");
+        assert!(matches!(
+            error,
+            ManifestRunError::Retryable(message)
+                if message.contains("HTTP 503") && message.contains("bytes 10-14")
+        ));
+    }
+    
+    #[test]
+    fn distinguishes_missing_and_mismatched_content_range() {
+        let missing = validate_byte_range_response(
+            reqwest::StatusCode::PARTIAL_CONTENT,
+            None,
+            REQUESTED,
+            "a byte-range segment",
+        )
+        .expect_err("206 without Content-Range is invalid");
+        assert!(matches!(
+            missing,
+            ManifestRunError::Unsupported(message)
+                if message.contains("HTTP 206") && message.contains("missing Content-Range")
+        ));
+    
+        let mismatched = validate_byte_range_response(
+            reqwest::StatusCode::PARTIAL_CONTENT,
+            Some("bytes 0-4/100"),
+            REQUESTED,
+            "a byte-range segment",
+        )
+        .expect_err("206 for a different range is invalid");
+        assert!(matches!(
+            mismatched,
+            ManifestRunError::Unsupported(message)
+                if message.contains("HTTP 206") && message.contains("invalid or mismatched Content-Range")
+        ));
+    }
+    
+    #[test]
+    fn unrequested_partial_content_is_fallback_eligible_for_all_resource_paths() {
+        for description in ["stream segment", "HLS fragment"] {
+            let error = validate_resource_response(
+                reqwest::StatusCode::PARTIAL_CONTENT,
+                None,
+                Some(5),
+                None,
+                description,
+                "a byte-range segment",
+            )
+            .expect_err("206 without a requested range must be rejected");
+            assert!(
+                matches!(&error, ManifestRunError::Unsupported(_)),
+                "{description}: {error:?}"
+            );
+            assert!(
+                matches!(error.into_engine_message(), EngineMsg::ManifestFallback(_)),
+                "{description}: 206 must permit extractor fallback"
+            );
+        }
+    }
+    
+    #[test]
+    fn declared_resource_size_limit_has_the_same_fallback_classification() {
+        let too_large = super::MAX_RESOURCE_BYTES + 1;
+        for description in ["stream segment", "HLS fragment"] {
+            let error = validate_resource_response(
+                reqwest::StatusCode::OK,
+                None,
+                Some(too_large),
+                None,
+                description,
+                "a byte-range segment",
+            )
+            .expect_err("an oversized resource must be rejected");
+            assert!(
+                matches!(&error, ManifestRunError::Unsupported(_)),
+                "{description}: {error:?}"
+            );
+            assert!(
+                matches!(error.into_engine_message(), EngineMsg::ManifestFallback(_)),
+                "{description}: oversized response must permit extractor fallback"
+            );
+        }
+    }
+    
+    #[test]
+    fn resource_request_builder_sets_the_same_range_header() {
+        let resource = Resource {
+            url: url::Url::parse("https://example.invalid/media.m4s").unwrap(),
+            range: Some(REQUESTED),
+            filename: "media.m4s".to_string(),
+            key: false,
+        };
+        let request = build_resource_request(&reqwest::Client::new(), &resource, "stream segment")
+            .expect("valid byte range")
+            .build()
+            .expect("valid request");
+        assert_eq!(
+            request.headers().get(reqwest::header::RANGE).unwrap(),
+            "bytes=10-14"
+        );
+    }
+    
+    #[test]
+    fn resource_request_builder_rejects_empty_ranges_consistently() {
+        let resource = Resource {
+            url: url::Url::parse("https://example.invalid/media.m4s").unwrap(),
+            range: Some(ManifestByteRange {
+                offset: 0,
+                length: 0,
+            }),
+            filename: "media.m4s".to_string(),
+            key: false,
+        };
+        let error = match build_resource_request(&reqwest::Client::new(), &resource, "HLS fragment") {
+            Err(error) => error,
+            Ok(_) => panic!("empty ranges must be rejected"),
+        };
+        assert!(matches!(error, ManifestRunError::Unsupported(_)));
+    }
+    
+    #[test]
+    fn accepts_matching_content_range() {
+        assert!(
+            validate_byte_range_response(
+                reqwest::StatusCode::PARTIAL_CONTENT,
+                Some("bytes 10-14/100"),
+                REQUESTED,
+                "a byte-range segment",
+            )
+            .is_ok()
+        );
+    }
+}
+
+#[cfg(test)]
+mod encrypted_init_tests {
+    use super::*;
+    
+    #[tokio::test]
+    async fn init_decryption_is_idempotent_across_attempts() {
+        use aws_lc_rs::cipher::{
+            AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
+        };
+        use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+    
+        let directory = tempfile::tempdir().expect("create init fixture directory");
+        let init_path = directory.path().join("init-dec.bin");
+        let key_path = directory.path().join("key-dec.bin");
+        let key = [7_u8; 16];
+        let iv = [9_u8; 16];
+        let plaintext = b"init section payload, not a multiple of sixteen".to_vec();
+        std::fs::write(&key_path, key).expect("write key");
+        let unbound = UnboundCipherKey::new(&AES_128, &key).expect("build key");
+        let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("build encryptor");
+        let mut buffer = plaintext.clone();
+        encrypting
+            .less_safe_encrypt(
+                &mut buffer,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&iv)),
+            )
+            .expect("encrypt fixture");
+        std::fs::write(&init_path, &buffer).expect("write ciphertext init");
+    
+        for attempt in 0..2 {
+            decrypt_init_file(&init_path, &key_path, &iv)
+                .await
+                .expect("decrypt the init");
+            assert_eq!(
+                std::fs::read(&init_path).expect("read init"),
+                plaintext,
+                "attempt {attempt} yields the same plaintext"
+            );
+        }
+        assert!(
+            std::fs::symlink_metadata(init_path.with_extension("bin.ct")).is_ok(),
+            "the ciphertext is kept so retries never decrypt plaintext"
+        );
+    }
+}
+
+#[cfg(test)]
+mod estimated_total_tests {
+    use super::*;
+    
+    fn hls_plan(body: &[u8]) -> HlsPlan {
+        crate::manifest::plan_hls_media_playlist("https://cdn.example.test/media.m3u8", body)
+            .expect("test HLS playlist should plan")
+    }
+    
+    fn hls_tracks(video: HlsPlan, audio: Option<HlsPlan>) -> Tracks {
+        Tracks::Hls {
+            video: Box::new(video),
+            audio: audio.map(Box::new),
+            subtitle: None,
+            subtitle_language: None,
+            subtitle_metadata: None,
+            subtitle_format: SubtitleFormat::Text,
+        }
+    }
+    
+    fn dash_plan(body: &str) -> DashRepresentationPlan {
+        let parsed =
+            crate::manifest::dash::parse_dash_manifest("https://cdn.example.test/manifest.mpd", body)
+                .expect("test DASH manifest should parse");
+        crate::manifest::dash::plan_dash_representation(&parsed, &parsed.video_representations[0].key)
+            .expect("test DASH representation should expand")
+    }
+    
+    #[test]
+    fn hls_estimate_uses_extinf_durations_and_declared_bitrate() {
+        let plan = hls_plan(
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-BITRATE:800\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXT-X-ENDLIST\n",
+        );
+        assert_eq!(plan.declared_bitrate_kbps, Some(800));
+        assert_eq!(hls_plan_estimated_bytes(&plan), Some(2_000_000));
+    }
+    
+    #[test]
+    fn hls_estimate_falls_back_to_the_selected_variant_bandwidth() {
+        let mut plan = hls_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXT-X-ENDLIST\n",
+        );
+        assert_eq!(hls_plan_estimated_bytes(&plan), None, "no bitrate source");
+        plan.variant_bandwidth_bps = Some(1_000_000);
+        assert_eq!(hls_plan_estimated_bytes(&plan), Some(2_500_000));
+    
+        // The declared EXT-X-BITRATE is preferred over the variant bandwidth.
+        plan.declared_bitrate_kbps = Some(800);
+        assert_eq!(hls_plan_estimated_bytes(&plan), Some(2_000_000));
+    }
+    
+    #[test]
+    fn hls_live_plan_has_no_estimate() {
+        let plan =
+            hls_plan(b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-BITRATE:800\n#EXTINF:2,\na.ts\n");
+        assert!(plan.is_live);
+        assert_eq!(hls_plan_estimated_bytes(&plan), None);
+        assert_eq!(estimated_manifest_total(&hls_tracks(plan, None)), None);
+    }
+    
+    #[test]
+    fn dash_estimate_uses_duration_and_bandwidth() {
+        let plan = dash_plan(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S"><Period duration="PT10S"><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate duration="5" media="v-$Number$.m4s"/><Representation id="v1" bandwidth="800000"/></AdaptationSet></Period></MPD>"#,
+        );
+        assert_eq!(plan.duration, Duration::from_secs(10));
+        assert_eq!(dash_plan_estimated_bytes(&plan), Some(1_000_000));
+    }
+    
+    #[test]
+    fn dash_dynamic_plan_has_no_estimate() {
+        let parsed = crate::manifest::dash::parse_dash_manifest_at(
+            "https://cdn.example.test/manifest.mpd",
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" minimumUpdatePeriod="PT1S" timeShiftBufferDepth="PT20S"><Period start="PT0S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentTemplate timescale="1" startNumber="1" duration="4" initialization="init.webm" media="seg-$Number$.webm" availabilityTimeOffset="4" availabilityTimeComplete="false"/><Representation id="v1" bandwidth="800000"/></AdaptationSet></Period></MPD>"#,
+            std::time::UNIX_EPOCH + Duration::from_secs(120),
+        )
+        .expect("dynamic DASH should parse");
+        let plan = crate::manifest::dash::plan_dash_representation(
+            &parsed,
+            &parsed.video_representations[0].live_key,
+        )
+        .expect("dynamic representation should expand");
+        assert_eq!(dash_plan_estimated_bytes(&plan), None);
+    }
+    
+    #[test]
+    fn estimates_sum_tracks_saturate_and_stay_within_the_transfer_limit() {
+        let video = hls_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-BITRATE:800\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXT-X-ENDLIST\n",
+        );
+        let audio = hls_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-BITRATE:400\n#EXTINF:5,\na.aac\n#EXTINF:5,\nb.aac\n#EXT-X-ENDLIST\n",
+        );
+        assert_eq!(
+            estimated_manifest_total(&hls_tracks(video, Some(audio))),
+            Some(2_500_000)
+        );
+    
+        // Extreme inputs saturate instead of wrapping, and the aggregate is
+        // capped at the native transfer limit.
+        assert_eq!(estimated_media_bytes(Duration::MAX, u64::MAX), u64::MAX / 8);
+        let mut huge =
+            hls_plan(b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXT-X-ENDLIST\n");
+        huge.declared_bitrate_kbps = Some(u64::MAX / 1000);
+        assert_eq!(
+            estimated_manifest_total(&hls_tracks(huge, None)),
+            Some(MAX_MANIFEST_DOWNLOAD_BYTES)
+        );
+    }
+}
+

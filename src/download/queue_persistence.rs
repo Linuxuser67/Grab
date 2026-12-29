@@ -175,8 +175,7 @@ impl DownloadManager {
         };
         let seq = next_queue_write_seq();
         match run_queue_persist_blocking(move || {
-            Self::serialize_snapshot(queue)
-                .is_some_and(|text| Self::write_queue_file(&text, seq))
+            Self::serialize_snapshot(queue).is_some_and(|text| Self::write_queue_file(&text, seq))
         })
         .await
         {

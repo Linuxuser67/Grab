@@ -1807,7 +1807,7 @@ impl DownloadManager {
         // between would otherwise restore a full-size file with
         // no bitmap, and a 416 would pass it off as complete on
         // filesystems that zero-fill instead of leaving holes.
-        if !this.persist_queue_sync() {
+        if !this.persist_queue_durable().await {
             let detail = gettext("Could not persist download queue");
             return this.fail_attempt(
                 item,
@@ -1970,7 +1970,7 @@ impl DownloadManager {
             }
         };
         if let Some(state) = state {
-            if !this.persist_queue_sync() {
+            if !this.persist_queue_durable().await {
                 // Bitmap not durable: roll the in-memory copy back and do not
                 // truncate against it. The segmented attempt keeps its
                 // intact bitmap.
@@ -2010,7 +2010,7 @@ impl DownloadManager {
                     if let Some(state) = this.segment_state.borrow_mut().get_mut(&id) {
                         *state = SegmentState::new(state.total);
                     }
-                    if !this.persist_queue_sync() {
+                    if !this.persist_queue_durable().await {
                         this.release_dest(&path);
                         let detail = gettext("Could not persist download queue");
                         if mark_attempt_failed(item, &detail) {
@@ -2138,7 +2138,7 @@ impl DownloadManager {
                 Ok(Ok(PrefixTruncation::CompletedPrefix)) => {
                     this.release_dest(&path);
                     this.segment_state.borrow_mut().remove(&id);
-                    if !this.persist_queue_sync() {
+                    if !this.persist_queue_durable().await {
                         let detail = gettext("Could not persist download queue");
                         if mark_attempt_failed(item, &detail) {
                             this.torrent_pieces.borrow_mut().remove(&id);
@@ -2153,7 +2153,7 @@ impl DownloadManager {
                 }
                 Ok(Ok(PrefixTruncation::ResetFromZero(file))) => {
                     this.segment_state.borrow_mut().remove(&id);
-                    if !this.persist_queue_sync() {
+                    if !this.persist_queue_durable().await {
                         this.release_dest(&path);
                         let detail = gettext("Could not persist download queue");
                         if mark_attempt_failed(item, &detail) {
@@ -2195,7 +2195,7 @@ impl DownloadManager {
                                 "could not reset unsafe segmented file before single-stream fallback"
                             );
                             this.invalidate_started_destination(id);
-                            this.persist_queue_sync();
+                            this.persist_queue_durable().await;
                             let detail = gettext(
                                 "Could not reset unsafe segmented file before single-stream fallback: {error}",
                             )
@@ -2217,7 +2217,7 @@ impl DownloadManager {
                                 "segmented-file zero-reset worker failed before single-stream fallback"
                             );
                             this.invalidate_started_destination(id);
-                            this.persist_queue_sync();
+                            this.persist_queue_durable().await;
                             let detail = gettext(
                                 "Segmented-file zero-reset worker failed before single-stream fallback",
                             );
@@ -2244,7 +2244,7 @@ impl DownloadManager {
                     );
                     this.segment_state.borrow_mut().remove(&id);
                     this.invalidate_started_destination(id);
-                    this.persist_queue_sync();
+                    this.persist_queue_durable().await;
                     let detail = gettext(
                         "Could not truncate segmented file before single-stream fallback: {error}",
                     )
@@ -2265,7 +2265,7 @@ impl DownloadManager {
                     );
                     this.segment_state.borrow_mut().remove(&id);
                     this.invalidate_started_destination(id);
-                    this.persist_queue_sync();
+                    this.persist_queue_durable().await;
                     let detail = gettext(
                         "Segmented-file truncation worker failed before single-stream fallback",
                     );
@@ -2279,7 +2279,7 @@ impl DownloadManager {
             }
         } else {
             this.segment_state.borrow_mut().remove(&id);
-            if !this.persist_queue_sync() {
+            if !this.persist_queue_durable().await {
                 let detail = gettext("Could not persist download queue");
                 if mark_attempt_failed(item, &detail) {
                     this.torrent_pieces.borrow_mut().remove(&id);

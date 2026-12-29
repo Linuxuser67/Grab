@@ -7,7 +7,7 @@ use super::{
 };
 #[cfg(not(test))]
 use crate::runtime::tokio_rt;
-use gtk4::glib;
+use gtk4::{gio, glib};
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(test))]
 use std::time::Duration;
@@ -60,6 +60,15 @@ fn ensure_private_queue_dir(parent: &std::path::Path) -> bool {
     {
         std::fs::create_dir_all(parent).is_ok()
     }
+}
+
+/// Run queue serialization and disk I/O on a worker, never on the GTK caller.
+pub(super) async fn run_queue_persist_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    gio::spawn_blocking(work)
+        .await
+        .map_err(|error| format!("Queue persistence worker failed: {error:?}"))
 }
 
 impl DownloadManager {
@@ -148,15 +157,38 @@ impl DownloadManager {
         }
     }
 
-    /// Persist synchronously on the calling thread.
+    /// Persist a forced queue snapshot before an acknowledgement or file mutation.
     ///
-    /// Only for segment-lifecycle transitions whose acks gate file
-    /// operations (SegmentsInit preallocation, prefix truncation,
-    /// single-stream fallback): the queue file must be durable before
-    /// the ack or the file change, unlike the coalesced async path.
-    /// Returns false when the queue file could not be made durable
-    /// (restore not ready, serialization failed, or the write failed):
-    /// ack-gated callers must not proceed on false.
+    /// The GTK-owned snapshot and its generation are captured on the main
+    /// context. JSON serialization and the complete durable file replacement
+    /// run on a blocking worker, while this future waits for the write result.
+    /// Returns false when restore is not ready, serialization fails, or the
+    /// worker cannot make the snapshot durable.
+    pub(super) async fn persist_queue_durable(&self) -> bool {
+        if self.restore_state.get() != RestoreState::Ready {
+            self.restore_dirty.set(true);
+            return false;
+        }
+
+        let Some(queue) = self.snapshot_queue_inner(true) else {
+            return false;
+        };
+        let seq = next_queue_write_seq();
+        match run_queue_persist_blocking(move || {
+            Self::serialize_snapshot(queue).is_some_and(|text| Self::write_queue_file(&text, seq))
+        })
+        .await
+        {
+            Ok(durable) => durable,
+            Err(error) => {
+                tracing::error!(error = %error, "download queue persistence worker failed");
+                false
+            }
+        }
+    }
+
+    /// Deterministic synchronous persistence for unit tests.
+    #[cfg(test)]
     pub(super) fn persist_queue_sync(&self) -> bool {
         if self.restore_state.get() != RestoreState::Ready {
             self.restore_dirty.set(true);

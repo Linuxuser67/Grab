@@ -374,7 +374,9 @@ fn write_plan(
         )
     })?;
     if contents.len() > MAX_PLAN_BYTES {
-        return Err("The manifest destination plan exceeds its size limit".to_string().into());
+        return Err("The manifest destination plan exceeds its size limit"
+            .to_string()
+            .into());
     }
     let mut temporary = tempfile::NamedTempFile::new_in(staging).map_err(|error| {
         ManifestDestinationError::with_source(
@@ -1366,14 +1368,12 @@ fn read_part_owner(path: &Path) -> Result<Option<PartOwner>, ManifestDestination
             ));
         }
     };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| {
-            ManifestDestinationError::with_source(
-                format!("Manifest part ownership record is invalid: {error}"),
-                error,
-            )
-        })
+    serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Manifest part ownership record is invalid: {error}"),
+            error,
+        )
+    })
 }
 
 #[cfg(test)]

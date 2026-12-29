@@ -38,6 +38,16 @@ fn main() {
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
         .expect("AppStream metainfo filename must be UTF-8");
+    // This name is spliced into the generated GResource XML below. Refuse
+    // anything but a plain filename so a stray `&`, `<`, or path separator
+    // fails here with a clear message instead of writing a malformed manifest.
+    assert!(
+        !metainfo_name.is_empty()
+            && metainfo_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')),
+        "GRAB_METAINFO_FILE must name a plain ASCII file (letters, digits, '.', '-', '_'): {metainfo_name:?}"
+    );
     let resource_template = std::fs::read_to_string(manifest_dir.join("data/grab.gresource.xml"))
         .expect("could not read the GResource manifest");
     let source_entry = "data/io.github.linuxuser67.Grab.metainfo.xml.in";
@@ -74,6 +84,13 @@ fn main() {
     // meson build passes it as GRAB_PREFIX, dev/test builds fall back to
     // the source po/ dir at runtime (no .mo there, so gettext is a no-op).
     let prefix = std::env::var("GRAB_PREFIX").unwrap_or_else(|_| "/usr".to_string());
+    // Build-script directives are line-oriented: a newline (or NUL) in the
+    // prefix would start a new `cargo:` directive, so refuse it instead of
+    // letting a crafted GRAB_PREFIX inject rustc flags or env values.
+    assert!(
+        !prefix.contains(['\n', '\r', '\0']),
+        "GRAB_PREFIX must not contain newline or NUL characters: {prefix:?}"
+    );
     println!(
         "cargo:rustc-env=GRAB_LOCALEDIR={}/share/locale",
         prefix.trim_end_matches('/')

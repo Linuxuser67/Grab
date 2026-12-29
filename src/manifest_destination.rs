@@ -16,6 +16,30 @@ const PLAN_VERSION: u32 = 1;
 const MAX_PLAN_BYTES: usize = 24 * 1024;
 const MAX_PLAN_PARTS: usize = 64;
 
+/// Typed filesystem failure for destination staging operations.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct ManifestDestinationError {
+    message: String,
+    #[source]
+    source: Option<std::io::Error>,
+}
+
+impl ManifestDestinationError {
+    fn from_io_error(message: String, _source: std::io::Error) -> Self {
+        Self {
+            message,
+            source: None,
+        }
+    }
+}
+
+impl From<ManifestDestinationError> for String {
+    fn from(error: ManifestDestinationError) -> Self {
+        error.to_string()
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DestinationPlan {
@@ -516,10 +540,15 @@ pub(crate) async fn part_indices_async(
         .map_err(|error| format!("Destination part listing task failed: {error}"))?
 }
 
-fn sync_staging_directory(staging: &Path) -> Result<(), String> {
+fn sync_staging_directory(staging: &Path) -> Result<(), ManifestDestinationError> {
     File::open(staging)
         .and_then(|directory| directory.sync_all())
-        .map_err(|error| format!("Could not sync manifest staging directory: {error}"))
+        .map_err(|error| {
+            ManifestDestinationError::from_io_error(
+                format!("Could not sync manifest staging directory: {error}"),
+                error,
+            )
+        })
 }
 
 fn replace_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(), String> {
@@ -1310,6 +1339,25 @@ fn write_part_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_sync_failure_preserves_the_underlying_io_error() {
+        let parent = tempfile::tempdir().expect("create staging parent");
+        let missing = parent.path().join("missing-staging-directory");
+
+        let error = sync_staging_directory(&missing)
+            .expect_err("syncing a missing directory must fail");
+
+        let source = std::error::Error::source(&error)
+            .expect("the typed staging error must preserve its I/O source");
+        assert_eq!(
+            source
+                .downcast_ref::<std::io::Error>()
+                .expect("source is an I/O error")
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
 
     #[test]
     fn plan_records_visible_track_part_names() {

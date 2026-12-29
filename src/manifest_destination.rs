@@ -16,6 +16,50 @@ const PLAN_VERSION: u32 = 1;
 const MAX_PLAN_BYTES: usize = 24 * 1024;
 const MAX_PLAN_PARTS: usize = 64;
 
+/// Typed filesystem failure for destination staging operations.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct ManifestDestinationError {
+    message: String,
+    #[source]
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl ManifestDestinationError {
+    fn message(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    fn with_source<E>(message: String, source: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self {
+            message,
+            source: Some(Box::new(source)),
+        }
+    }
+
+    fn from_io_error(message: String, source: std::io::Error) -> Self {
+        Self::with_source(message, source)
+    }
+}
+
+impl From<String> for ManifestDestinationError {
+    fn from(message: String) -> Self {
+        Self::message(message)
+    }
+}
+
+impl From<ManifestDestinationError> for String {
+    fn from(error: ManifestDestinationError) -> Self {
+        error.to_string()
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DestinationPlan {
@@ -159,7 +203,7 @@ pub(crate) fn ensure_plan(
     let path = staging.join(PLAN_FILE);
     match read_plan(&path) {
         Ok(Some(existing)) if existing_plan_matches(&existing, &plan) => {
-            return sync_staging_directory(staging);
+            return sync_staging_directory(staging).map_err(String::from);
         }
         Ok(Some(_)) => {
             return Err(
@@ -168,10 +212,10 @@ pub(crate) fn ensure_plan(
             );
         }
         Ok(None) => {}
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     }
 
-    write_plan(staging, &path, &plan)
+    write_plan(staging, &path, &plan).map_err(String::from)
 }
 
 fn safe_file_name(name: &str) -> bool {
@@ -287,7 +331,7 @@ fn existing_plan_matches(existing: &DestinationPlan, expected: &DestinationPlan)
             .all(|part| expected.parts.iter().any(|base| base.track == part.track))
 }
 
-fn read_plan(path: &Path) -> Result<Option<DestinationPlan>, String> {
+fn read_plan(path: &Path) -> Result<Option<DestinationPlan>, ManifestDestinationError> {
     let bytes = match crate::bounded_file::read_owned_regular_file_bounded(path, MAX_PLAN_BYTES) {
         Ok(bytes) => bytes,
         Err(crate::bounded_file::BoundedFileError::Io(error))
@@ -296,45 +340,75 @@ fn read_plan(path: &Path) -> Result<Option<DestinationPlan>, String> {
             return Ok(None);
         }
         Err(error) => {
-            return Err(format!(
-                "Could not safely read manifest destination metadata {}: {error}",
-                path.display()
+            return Err(ManifestDestinationError::with_source(
+                format!(
+                    "Could not safely read manifest destination metadata {}: {error}",
+                    path.display()
+                ),
+                error,
             ));
         }
     };
     let plan = serde_json::from_slice(&bytes).map_err(|error| {
-        format!(
-            "Manifest destination metadata {} is invalid: {error}",
-            path.display()
+        ManifestDestinationError::with_source(
+            format!(
+                "Manifest destination metadata {} is invalid: {error}",
+                path.display()
+            ),
+            error,
         )
     })?;
     Ok(Some(plan))
 }
 
-fn write_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(), String> {
+fn write_plan(
+    staging: &Path,
+    path: &Path,
+    plan: &DestinationPlan,
+) -> Result<(), ManifestDestinationError> {
     validate_plan_parts(plan)?;
-    let contents = serde_json::to_vec(plan)
-        .map_err(|error| format!("Could not encode manifest destination metadata: {error}"))?;
+    let contents = serde_json::to_vec(plan).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not encode manifest destination metadata: {error}"),
+            error,
+        )
+    })?;
     if contents.len() > MAX_PLAN_BYTES {
-        return Err("The manifest destination plan exceeds its size limit".to_string());
+        return Err("The manifest destination plan exceeds its size limit"
+            .to_string()
+            .into());
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(staging)
-        .map_err(|error| format!("Could not create manifest destination metadata: {error}"))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(staging).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not create manifest destination metadata: {error}"),
+            error,
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         temporary
             .as_file()
             .set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("Could not secure manifest destination metadata: {error}"))?;
+            .map_err(|error| {
+                ManifestDestinationError::with_source(
+                    format!("Could not secure manifest destination metadata: {error}"),
+                    error,
+                )
+            })?;
     }
-    temporary
-        .write_all(&contents)
-        .map_err(|error| format!("Could not write manifest destination metadata: {error}"))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| format!("Could not sync manifest destination metadata: {error}"))?;
+    temporary.write_all(&contents).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not write manifest destination metadata: {error}"),
+            error,
+        )
+    })?;
+    temporary.as_file().sync_all().map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not sync manifest destination metadata: {error}"),
+            error,
+        )
+    })?;
     match temporary.persist_noclobber(path) {
         Ok(_) => {}
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -342,15 +416,19 @@ fn write_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(),
                 Some(existing) if existing == *plan => sync_staging_directory(staging),
                 _ => Err(
                     "The manifest destination plan changed during initialization; existing data was preserved"
-                        .to_string(),
+                        .to_string()
+                        .into(),
                 ),
             };
         }
         Err(error) => {
-            return Err(format!(
-                "Could not publish manifest destination metadata {}: {}",
-                path.display(),
-                error.error
+            return Err(ManifestDestinationError::with_source(
+                format!(
+                    "Could not publish manifest destination metadata {}: {}",
+                    path.display(),
+                    error.error
+                ),
+                error.error,
             ));
         }
     }
@@ -516,40 +594,72 @@ pub(crate) async fn part_indices_async(
         .map_err(|error| format!("Destination part listing task failed: {error}"))?
 }
 
-fn sync_staging_directory(staging: &Path) -> Result<(), String> {
+fn sync_staging_directory(staging: &Path) -> Result<(), ManifestDestinationError> {
     File::open(staging)
         .and_then(|directory| directory.sync_all())
-        .map_err(|error| format!("Could not sync manifest staging directory: {error}"))
+        .map_err(|error| {
+            ManifestDestinationError::from_io_error(
+                format!("Could not sync manifest staging directory: {error}"),
+                error,
+            )
+        })
 }
 
-fn replace_plan(staging: &Path, path: &Path, plan: &DestinationPlan) -> Result<(), String> {
+fn replace_plan(
+    staging: &Path,
+    path: &Path,
+    plan: &DestinationPlan,
+) -> Result<(), ManifestDestinationError> {
     validate_plan_parts(plan)?;
-    let contents = serde_json::to_vec(plan)
-        .map_err(|error| format!("Could not encode manifest destination metadata: {error}"))?;
+    let contents = serde_json::to_vec(plan).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not encode manifest destination metadata: {error}"),
+            error,
+        )
+    })?;
     if contents.len() > MAX_PLAN_BYTES {
-        return Err("The manifest destination plan exceeds its size limit".to_string());
+        return Err("The manifest destination plan exceeds its size limit"
+            .to_string()
+            .into());
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(staging)
-        .map_err(|error| format!("Could not create manifest destination metadata: {error}"))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(staging).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not create manifest destination metadata: {error}"),
+            error,
+        )
+    })?;
     #[cfg(unix)]
     {
         temporary
             .as_file()
             .set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("Could not secure manifest destination metadata: {error}"))?;
+            .map_err(|error| {
+                ManifestDestinationError::with_source(
+                    format!("Could not secure manifest destination metadata: {error}"),
+                    error,
+                )
+            })?;
     }
-    temporary
-        .write_all(&contents)
-        .map_err(|error| format!("Could not write manifest destination metadata: {error}"))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| format!("Could not sync manifest destination metadata: {error}"))?;
+    temporary.write_all(&contents).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not write manifest destination metadata: {error}"),
+            error,
+        )
+    })?;
+    temporary.as_file().sync_all().map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not sync manifest destination metadata: {error}"),
+            error,
+        )
+    })?;
     temporary.persist(path).map_err(|error| {
-        format!(
-            "Could not replace manifest destination metadata {}: {}",
-            path.display(),
-            error.error
+        ManifestDestinationError::with_source(
+            format!(
+                "Could not replace manifest destination metadata {}: {}",
+                path.display(),
+                error.error
+            ),
+            error.error,
         )
     })?;
     sync_staging_directory(staging)
@@ -1037,7 +1147,7 @@ fn remove_owned_part_path(
         .map_err(|error| format!("Could not sync destination directory: {error}"))?;
     fs::remove_file(&owner_path)
         .map_err(|error| format!("Could not remove manifest part ownership record: {error}"))?;
-    sync_staging_directory(staging)
+    sync_staging_directory(staging).map_err(String::from)
 }
 
 /// Verify a destination part on a blocking worker.
@@ -1135,7 +1245,7 @@ fn create_owned_part(
     destination_key: &str,
     file_name: &str,
     replace_existing: bool,
-) -> Result<File, String> {
+) -> Result<File, ManifestDestinationError> {
     let file = create_part_file(path)?;
     let identity = file_identity(&file)?;
     let owner = PartOwner {
@@ -1149,7 +1259,10 @@ fn create_owned_part(
     if let Err(error) = write_part_owner(staging, owner_path, &owner, replace_existing) {
         return match remove_created_part(path, identity) {
             Ok(()) => Err(error),
-            Err(cleanup_error) => Err(format!("{error}; {cleanup_error}")),
+            Err(cleanup_error) => Err(ManifestDestinationError::with_source(
+                format!("{error}; {cleanup_error}"),
+                error,
+            )),
         };
     }
     Ok(file)
@@ -1242,7 +1355,7 @@ fn open_part_no_follow(path: &Path) -> Result<File, String> {
     })
 }
 
-fn read_part_owner(path: &Path) -> Result<Option<PartOwner>, String> {
+fn read_part_owner(path: &Path) -> Result<Option<PartOwner>, ManifestDestinationError> {
     let bytes = match crate::bounded_file::read_owned_regular_file_bounded(path, MAX_PLAN_BYTES) {
         Ok(bytes) => bytes,
         Err(crate::bounded_file::BoundedFileError::Io(error))
@@ -1251,15 +1364,21 @@ fn read_part_owner(path: &Path) -> Result<Option<PartOwner>, String> {
             return Ok(None);
         }
         Err(error) => {
-            return Err(format!(
-                "Could not safely read manifest part ownership {}: {error}",
-                path.display()
+            return Err(ManifestDestinationError::with_source(
+                format!(
+                    "Could not safely read manifest part ownership {}: {error}",
+                    path.display()
+                ),
+                error,
             ));
         }
     };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| format!("Manifest part ownership record is invalid: {error}"))
+    serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Manifest part ownership record is invalid: {error}"),
+            error,
+        )
+    })
 }
 
 #[cfg(test)]
@@ -1271,36 +1390,62 @@ fn write_part_owner(
     path: &Path,
     owner: &PartOwner,
     replace_existing: bool,
-) -> Result<(), String> {
+) -> Result<(), ManifestDestinationError> {
     #[cfg(test)]
     if FAIL_PART_OWNER_WRITE.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err("injected manifest part ownership write failure".to_string());
+        return Err("injected manifest part ownership write failure"
+            .to_string()
+            .into());
     }
-    let bytes = serde_json::to_vec(owner)
-        .map_err(|error| format!("Could not encode manifest part ownership: {error}"))?;
-    let mut temporary = tempfile::NamedTempFile::new_in(staging)
-        .map_err(|error| format!("Could not create manifest part ownership record: {error}"))?;
+    let bytes = serde_json::to_vec(owner).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not encode manifest part ownership: {error}"),
+            error,
+        )
+    })?;
+    let mut temporary = tempfile::NamedTempFile::new_in(staging).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not create manifest part ownership record: {error}"),
+            error,
+        )
+    })?;
     #[cfg(unix)]
     temporary
         .as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("Could not secure manifest part ownership record: {error}"))?;
-    temporary
-        .write_all(&bytes)
-        .map_err(|error| format!("Could not write manifest part ownership record: {error}"))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| format!("Could not sync manifest part ownership record: {error}"))?;
+        .map_err(|error| {
+            ManifestDestinationError::with_source(
+                format!("Could not secure manifest part ownership record: {error}"),
+                error,
+            )
+        })?;
+    temporary.write_all(&bytes).map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not write manifest part ownership record: {error}"),
+            error,
+        )
+    })?;
+    temporary.as_file().sync_all().map_err(|error| {
+        ManifestDestinationError::with_source(
+            format!("Could not sync manifest part ownership record: {error}"),
+            error,
+        )
+    })?;
     if replace_existing {
         temporary.persist(path).map_err(|error| {
-            format!("Could not update manifest part ownership: {}", error.error)
+            ManifestDestinationError::with_source(
+                format!("Could not update manifest part ownership: {}", error.error),
+                error.error,
+            )
         })?;
     } else {
         temporary.persist_noclobber(path).map_err(|error| {
-            format!(
-                "Could not durably record manifest part ownership: {}",
-                error.error
+            ManifestDestinationError::with_source(
+                format!(
+                    "Could not durably record manifest part ownership: {}",
+                    error.error
+                ),
+                error.error,
             )
         })?;
     }
@@ -1310,6 +1455,25 @@ fn write_part_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_sync_failure_preserves_the_underlying_io_error() {
+        let parent = tempfile::tempdir().expect("create staging parent");
+        let missing = parent.path().join("missing-staging-directory");
+
+        let error =
+            sync_staging_directory(&missing).expect_err("syncing a missing directory must fail");
+
+        let source = std::error::Error::source(&error)
+            .expect("the typed staging error must preserve its I/O source");
+        assert_eq!(
+            source
+                .downcast_ref::<std::io::Error>()
+                .expect("source is an I/O error")
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
 
     #[test]
     fn plan_records_visible_track_part_names() {

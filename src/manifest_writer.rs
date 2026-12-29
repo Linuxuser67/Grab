@@ -18,6 +18,46 @@ const MAX_TRACK_BYTES: u64 = 1 << 40;
 pub(crate) const MAX_RESOURCE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 1024 * 1024;
 
+/// Typed failure for ordered manifest-writer and journal operations.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub(super) struct ManifestWriterError {
+    message: String,
+    #[source]
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl ManifestWriterError {
+    fn message(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    fn with_source<E>(message: String, source: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self {
+            message,
+            source: Some(Box::new(source)),
+        }
+    }
+}
+
+impl From<String> for ManifestWriterError {
+    fn from(message: String) -> Self {
+        Self::message(message)
+    }
+}
+
+impl From<ManifestWriterError> for String {
+    fn from(error: ManifestWriterError) -> Self {
+        error.to_string()
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static DROP_PART_BEFORE_REOPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -648,10 +688,13 @@ impl OrderedTrackWriter {
                     )
                     .await
                 }
-                None => match remove_regular_file_if_present(&part).await {
+                None => match remove_regular_file_if_present(&part)
+                    .await
+                    .map_err(String::from)
+                {
                     // Keep the unlink durable: a resurrected short part would
                     // fail the checkpoint length check on the next attempt.
-                    Ok(()) => sync_directory(directory).await,
+                    Ok(()) => sync_directory(directory).await.map_err(String::from),
                     Err(error) => Err(error),
                 },
             };
@@ -1296,7 +1339,7 @@ pub(crate) async fn cleanup_destination_part_for_index(
         part_index,
     )
     .await?;
-    sync_directory(staging).await
+    sync_directory(staging).await.map_err(String::from)
 }
 
 /// Return the resource prefix proven durable by the ordered writer.
@@ -1895,21 +1938,35 @@ async fn load_checkpoint(
     }
 }
 
-async fn open_regular_file_no_follow_async(path: &Path) -> Result<tokio::fs::File, String> {
+async fn open_regular_file_no_follow_async(
+    path: &Path,
+) -> Result<tokio::fs::File, ManifestWriterError> {
     let display_path = path.display().to_string();
     crate::bounded_file::open_regular_file_no_follow_async(path)
         .await
-        .map_err(|error| format!("Could not safely open {display_path}: {error}"))
+        .map_err(|error| {
+            ManifestWriterError::with_source(
+                format!("Could not safely open {display_path}: {error}"),
+                error,
+            )
+        })
 }
 
-async fn hash_file_range(path: &Path, offset: u64, length: u64) -> Result<String, String> {
+async fn hash_file_range(
+    path: &Path,
+    offset: u64,
+    length: u64,
+) -> Result<String, ManifestWriterError> {
     let mut file = open_regular_file_no_follow_async(path).await?;
     file.seek(std::io::SeekFrom::Start(offset))
         .await
         .map_err(|error| {
-            format!(
-                "Could not seek in {} for manifest byte verification: {error}",
-                path.display()
+            ManifestWriterError::with_source(
+                format!(
+                    "Could not seek in {} for manifest byte verification: {error}",
+                    path.display()
+                ),
+                error,
             )
         })?;
     let mut remaining = length;
@@ -1921,9 +1978,12 @@ async fn hash_file_range(path: &Path, offset: u64, length: u64) -> Result<String
         file.read_exact(&mut buffer[..chunk_length])
             .await
             .map_err(|error| {
-                format!(
-                    "Could not read {} for manifest byte verification: {error}",
-                    path.display()
+                ManifestWriterError::with_source(
+                    format!(
+                        "Could not read {} for manifest byte verification: {error}",
+                        path.display()
+                    ),
+                    error,
                 )
             })?;
         digest.update(&buffer[..chunk_length]);
@@ -1947,56 +2007,88 @@ async fn persist_checkpoint(
     checkpoint_path: &Path,
     directory: &Path,
     checkpoint: &WriterCheckpoint,
-) -> Result<(), String> {
-    let bytes = serde_json::to_vec(checkpoint)
-        .map_err(|error| format!("Could not encode the manifest writer checkpoint: {error}"))?;
+) -> Result<(), ManifestWriterError> {
+    let bytes = serde_json::to_vec(checkpoint).map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not encode the manifest writer checkpoint: {error}"),
+            error,
+        )
+    })?;
     let checkpoint_name = checkpoint_path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| "The manifest checkpoint filename is invalid".to_string())?;
+        .ok_or_else(|| {
+            ManifestWriterError::message("The manifest checkpoint filename is invalid")
+        })?;
     let temporary = directory.join(format!("{checkpoint_name}.tmp"));
     remove_regular_file_if_present(&temporary).await?;
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut file = options
-        .open(&temporary)
-        .await
-        .map_err(|error| format!("Could not create the manifest writer checkpoint: {error}"))?;
-    file.write_all(&bytes)
-        .await
-        .map_err(|error| format!("Could not write the manifest writer checkpoint: {error}"))?;
-    file.sync_all()
-        .await
-        .map_err(|error| format!("Could not sync the manifest writer checkpoint: {error}"))?;
+    let mut file = options.open(&temporary).await.map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not create the manifest writer checkpoint: {error}"),
+            error,
+        )
+    })?;
+    file.write_all(&bytes).await.map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not write the manifest writer checkpoint: {error}"),
+            error,
+        )
+    })?;
+    file.sync_all().await.map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not sync the manifest writer checkpoint: {error}"),
+            error,
+        )
+    })?;
     drop(file);
     tokio::fs::rename(&temporary, checkpoint_path)
         .await
-        .map_err(|error| format!("Could not publish the manifest writer checkpoint: {error}"))?;
+        .map_err(|error| {
+            ManifestWriterError::with_source(
+                format!("Could not publish the manifest writer checkpoint: {error}"),
+                error,
+            )
+        })?;
     sync_directory(directory).await
 }
 
-async fn sync_directory(directory: &Path) -> Result<(), String> {
-    let directory_file = tokio::fs::File::open(directory)
-        .await
-        .map_err(|error| format!("Could not open {}: {error}", directory.display()))?;
-    directory_file
-        .sync_all()
-        .await
-        .map_err(|error| format!("Could not sync {}: {error}", directory.display()))
+async fn sync_directory(directory: &Path) -> Result<(), ManifestWriterError> {
+    let directory_file = tokio::fs::File::open(directory).await.map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not open {}: {error}", directory.display()),
+            error,
+        )
+    })?;
+    directory_file.sync_all().await.map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not sync {}: {error}", directory.display()),
+            error,
+        )
+    })
 }
 
-async fn remove_regular_file_if_present(path: &Path) -> Result<(), String> {
+async fn remove_regular_file_if_present(path: &Path) -> Result<(), ManifestWriterError> {
     match tokio::fs::symlink_metadata(path).await {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            Err("A manifest writer staging path is not a regular file".to_string())
+            Err("A manifest writer staging path is not a regular file"
+                .to_string()
+                .into())
         }
-        Ok(_) => tokio::fs::remove_file(path)
-            .await
-            .map_err(|error| format!("Could not remove {}: {error}", path.display())),
+        Ok(_) => tokio::fs::remove_file(path).await.map_err(|error| {
+            ManifestWriterError::with_source(
+                format!("Could not remove {}: {error}", path.display()),
+                error,
+            )
+        }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("Could not inspect {}: {error}", path.display())),
+        Err(error) => Err(ManifestWriterError::with_source(
+            format!("Could not inspect {}: {error}", path.display()),
+            error,
+        )),
     }
 }
 
@@ -2004,9 +2096,13 @@ fn safe_filename(filename: &str) -> bool {
     crate::file_names::is_single_component(filename) && !filename.contains('\\')
 }
 
-fn plan_fingerprint(resources: &[String]) -> Result<String, String> {
-    let encoded = serde_json::to_vec(resources)
-        .map_err(|error| format!("Could not encode the manifest resource plan: {error}"))?;
+fn plan_fingerprint(resources: &[String]) -> Result<String, ManifestWriterError> {
+    let encoded = serde_json::to_vec(resources).map_err(|error| {
+        ManifestWriterError::with_source(
+            format!("Could not encode the manifest resource plan: {error}"),
+            error,
+        )
+    })?;
     let digest = Sha256::digest(encoded);
     let mut fingerprint = String::with_capacity(digest.len() * 2);
     for byte in digest {

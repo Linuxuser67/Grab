@@ -1927,6 +1927,70 @@ video/720.m3u8
     }
 
     #[test]
+    fn download_plan_classifies_a_stale_hls_audio_rendition() {
+        let mut source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, Some(0), None);
+        source.audio_key = Some("missing-audio-rendition".into());
+        source.hls_selection = None;
+
+        let error = download_plan(hls_lookup(HLS_RESELECTION_PREVIEW), &source)
+            .expect_err("a removed selected audio rendition must remain distinguishable");
+        assert!(matches!(
+            error,
+            ManifestPlanError::HlsAudioRenditionUnavailable
+        ));
+    }
+
+    #[test]
+    fn download_plan_classifies_a_stale_hls_subtitle_rendition() {
+        let mut source = selected_hls_source(HLS_RESELECTION_PREVIEW, 0, None, Some(0));
+        source.subtitle_key = Some("missing-subtitle-rendition".into());
+        source.hls_selection = None;
+
+        let error = download_plan(hls_lookup(HLS_RESELECTION_PREVIEW), &source)
+            .expect_err("a removed selected subtitle rendition must remain distinguishable");
+        assert!(matches!(
+            error,
+            ManifestPlanError::HlsSubtitleRenditionUnavailable
+        ));
+    }
+
+    #[test]
+    fn dash_download_plan_retains_the_underlying_dash_error() {
+        let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S">
+  <Period duration="PT10S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <SegmentTemplate duration="5" media="video-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="1000000" codecs="avc1.64001f"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let dash = crate::manifest::dash::parse_dash_manifest(
+            "https://cdn.example.test/manifest.mpd",
+            body,
+        )
+        .expect("valid static DASH presentation");
+        let video_key = ManifestRepresentationKey::from(dash.video_representations[0].key.clone());
+        let lookup = ManifestLookup {
+            source_url: "https://cdn.example.test/manifest.mpd".to_string(),
+            content_type_identified: false,
+            manifest: NativeManifest::Dash(dash),
+        };
+        let mut source = lookup
+            .selected_source(&video_key, None, None)
+            .expect("selected DASH video");
+        source.representation_key = "removed-video-representation".into();
+
+        let error = download_plan(lookup, &source)
+            .expect_err("a missing DASH representation must retain its error category");
+        assert!(matches!(&error, ManifestPlanError::DashVideo(_)));
+        assert_eq!(
+            std::error::Error::source(&error)
+                .and_then(|source| source.downcast_ref::<crate::manifest::dash::DashError>()),
+            Some(&crate::manifest::dash::DashError::UnsupportedAddressing)
+        );
+    }
+
+    #[test]
     fn dash_output_container_uses_the_selected_representation_mime_type() {
         assert_eq!(
             dash_output_container(Some("video/mp2t")),
@@ -2108,7 +2172,10 @@ video/720.m3u8
             hls_selection: None,
         };
 
-        assert!(download_plan(lookup, &source).is_err());
+        assert!(matches!(
+            download_plan(lookup, &source),
+            Err(ManifestPlanError::HlsVariantUnavailable)
+        ));
     }
 
     const HLS_RESELECTION_PREVIEW: &[u8] = br##"#EXTM3U

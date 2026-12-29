@@ -950,3 +950,70 @@ fn queue_visible_child_selects_no_results_when_filtered_empty() {
     assert_eq!(super::queue_visible_child(true, 0, 2, 0), "list");
     assert_eq!(super::queue_visible_child(true, 0, 0, 3), "list");
 }
+
+/// The URL entry must not be squeezed beside the option controls at Grab's
+/// 360 px minimum window width.
+#[test]
+#[ignore = "needs a display; run under Xvfb (see ci.yml)"]
+fn inline_add_url_row_stacks_at_minimum_window_width() {
+    // SAFETY: UI tests run serially; no other thread reads these variables
+    // while this process-global setup runs.
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", env!("GRAB_SCHEMA_DIR"));
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+    }
+    gtk4::init().expect("gtk::init (run under Xvfb)");
+
+    let app = libadwaita::Application::builder()
+        .application_id("io.github.linuxuser67.Grab.NarrowUrlRowTest")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk4::gio::Cancellable>)
+        .expect("register test application before building its window");
+
+    let settings = crate::settings::AppSettings::new();
+    let _ = settings.set_int(crate::settings::key::WINDOW_WIDTH, 360);
+    let _ = settings.set_int(crate::settings::key::WINDOW_HEIGHT, 600);
+    let manager = crate::download::DownloadManager::new(
+        gtk4::gio::ListStore::new::<crate::download::DownloadItem>(),
+        settings.clone(),
+    );
+    let toasts = std::rc::Rc::new(libadwaita::ToastOverlay::new());
+    let (window, _search_toggle, add_card) =
+        crate::window::build_window(&app, manager, settings, toasts);
+    let url_bar = find_widget_by_name(window.upcast_ref(), "inline-add-url-bar")
+        .expect("the inline URL row exists")
+        .downcast::<gtk4::Box>()
+        .expect("the inline URL row is a GtkBox");
+    let url_entry = find_widget_by_name(window.upcast_ref(), "inline-add-url-entry")
+        .expect("the URL entry exists")
+        .downcast::<gtk4::Entry>()
+        .expect("the URL field is a GtkEntry");
+
+    add_card.toggle();
+    window.present();
+
+    let context = gtk4::glib::MainContext::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < deadline && url_bar.width() == 0 {
+        while context.pending() {
+            context.iteration(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drain_gtk_events();
+
+    assert_eq!(
+        url_bar.orientation(),
+        gtk4::Orientation::Vertical,
+        "the narrow window layout must stack the URL entry and its controls"
+    );
+    assert!(
+        url_entry.width() >= 300,
+        "the URL entry should retain at least 300 px at the 360 px minimum window, got {}",
+        url_entry.width()
+    );
+
+    window.destroy();
+    drain_gtk_events();
+}

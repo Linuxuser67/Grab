@@ -3715,10 +3715,12 @@ fn build_url_controls() -> UrlControls {
     // GtkEntry icon API): it looks up the URL. The collection actions slide
     // in after lookup through the existing GtkRevealer transition.
     let url_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    url_bar.set_widget_name("inline-add-url-bar");
     let url_entry = gtk4::Entry::builder()
         .placeholder_text(gettext("Paste a download link"))
         .hexpand(true)
         .build();
+    url_entry.set_widget_name("inline-add-url-entry");
     url_entry.set_input_purpose(gtk4::InputPurpose::Url);
     // Tick icon inside the entry: managed by sync_entry_icon (tick while
     // idle with text, spinner paintable while looking up, none otherwise).

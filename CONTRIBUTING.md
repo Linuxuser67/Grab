@@ -79,8 +79,9 @@ the template, not that the ticks are truthful — review still
 verifies substance. To make the gate block merges (not just fail
 CI), a maintainer must also require the `PR rules` status check in
 branch protection for `main` (repo Settings → Branches; that setting
-lives outside the repo). Bot PRs (dependabot/renovate/github-actions)
-are exempt in the workflow.
+lives outside the repo). PRs authored by a GitHub bot account
+(`github.event.pull_request.user.type == "Bot"`, e.g. dependabot, renovate,
+github-actions) are exempt in the workflow.
 
 ## UI changes
 

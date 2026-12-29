@@ -1352,6 +1352,9 @@ struct ManifestFetchOptions {
     max_bytes: usize,
 }
 
+/// Upper bound for the source page HTML re-read for a fresh manifest token.
+const MAX_SOURCE_PAGE_BYTES: usize = 4 * 1024 * 1024;
+
 /// One deadline shared by every request a manifest lookup makes: retries and
 /// fallback clients consume the same budget instead of each getting a fresh
 /// request timeout.
@@ -2784,6 +2787,100 @@ async fn send_manifest_request_once(
         .map_err(|error| manifest_request_error("Could not retrieve the stream manifest", error))
 }
 
+/// Whether the media edge refused the manifest *token* rather than the shape
+/// of the request. The edge states the reason in `x-reason`: `claims_denied`
+/// when the token's claims are not satisfied (the session cookies are missing)
+/// and `session_duplicated` while the page's own player still holds it.
+fn manifest_token_refused(response: &reqwest::Response) -> bool {
+    if response.status() != reqwest::StatusCode::FORBIDDEN {
+        return false;
+    }
+    response
+        .headers()
+        .get("x-reason")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|reason| {
+            reason.contains("claims_denied") || reason.contains("session_duplicated")
+        })
+}
+
+/// Fresh manifest URL re-read from the source page after a token refusal.
+///
+/// The page mints a new token on every load, so the manifest URL it embeds
+/// replaces the one the edge just refused. Only a manifest on the refused
+/// URL's host and path is accepted: nothing else in the page may steer the
+/// download to a different resource.
+fn fresh_manifest_url_from_page(html: &str, stale: &Url) -> Option<Url> {
+    let host = stale.host_str()?;
+    // The page carries its manifest URL inside a JSON payload, which escapes
+    // the separators (`\u002D`, `\u003D`, `\/`).
+    let unescaped = html
+        .replace("\\u002D", "-")
+        .replace("\\u003D", "=")
+        .replace("\\/", "/");
+    for (index, _) in unescaped.match_indices("http") {
+        let candidate = &unescaped[index..];
+        let end = candidate
+            .find(|character: char| {
+                character.is_whitespace()
+                    || matches!(character, '"' | '\'' | ',' | '>' | '<' | '\\')
+            })
+            .unwrap_or(candidate.len());
+        let raw = candidate[..end].trim_end_matches([',', ';', ')']);
+        let Ok(url) = Url::parse(raw) else {
+            continue;
+        };
+        if url.scheme() != "https" || url.host_str() != Some(host) || &url == stale {
+            continue;
+        }
+        if url.path() != stale.path() {
+            continue;
+        }
+        return Some(url);
+    }
+    None
+}
+
+/// Re-fetch the source page and retry the manifest once with the token it
+/// carries. Returns `None` when there is no source page, no fresh URL, or the
+/// retry is refused too.
+async fn refreshed_manifest_response(
+    client: &reqwest::Client,
+    origin_context: Option<&ManifestOriginContext>,
+    stale: &Url,
+    deadline: LookupDeadline,
+) -> Option<reqwest::Response> {
+    let page_url = Url::parse(origin_context?.source_page.as_deref()?).ok()?;
+    let page_response = client
+        .get(page_url)
+        .timeout(deadline.remaining().ok()?)
+        .send()
+        .await
+        .ok()?;
+    if !page_response.status().is_success() {
+        return None;
+    }
+    let page =
+        read_bounded_response_with_limit(page_response, MAX_SOURCE_PAGE_BYTES, "source page")
+            .await
+            .ok()?;
+    let html = String::from_utf8_lossy(&page);
+    let fresh = fresh_manifest_url_from_page(&html, stale)?;
+    tracing::debug!(
+        host = %fresh.host_str().unwrap_or_default(),
+        "retrying the manifest with the token re-read from the source page"
+    );
+    send_manifest_request_once(
+        client,
+        origin_context,
+        true,
+        &fresh,
+        deadline.remaining().ok()?,
+    )
+    .await
+    .ok()
+}
+
 async fn fetch_manifest_once_with_options(
     client: &reqwest::Client,
     source_header_fallback: Option<&reqwest::Client>,
@@ -2825,6 +2922,16 @@ async fn fetch_manifest_once_with_options(
         } else {
             response
         }
+    } else {
+        response
+    };
+    // The edge can refuse a token the source page minted while it is still
+    // well formed (see `manifest_token_refused`). The page issues a fresh one
+    // on every load, so re-read it once before giving up on the response.
+    let response = if manifest_token_refused(&response) {
+        refreshed_manifest_response(client, origin_context, requested_url, deadline)
+            .await
+            .unwrap_or(response)
     } else {
         response
     };
@@ -3005,6 +3112,46 @@ mod tests {
     use crate::manifest_plan::{
         hls_audio_rendition_key, hls_audio_rendition_keys, hls_variant_key, hls_variant_keys,
     };
+
+    /// A token refused by the media edge is replaced by re-reading the page
+    /// that minted it. Its JSON escapes the separators, so the scan has to
+    /// unescape before matching, and it must only accept the same manifest.
+    #[test]
+    fn a_refused_token_is_replaced_by_the_one_the_source_page_embeds() {
+        // The page mints a fresh token for the same manifest: same edge host,
+        // same path, only the token differs.
+        let stale = Url::parse(
+            "https://edge7-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=OLD",
+        )
+        .expect("stale manifest URL");
+        let page = r#"<script>window.__config = {"hls_source": "https://edge7\u002Dsof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token\u003DNEW", "poster": "https://edge7-sof.live.mmcdn.com/img.jpg"}</script>"#;
+        assert_eq!(
+            fresh_manifest_url_from_page(page, &stale).map(|url| url.to_string()),
+            Some(
+                "https://edge7-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=NEW"
+                    .to_string()
+            ),
+            "the page's own manifest URL replaces the refused one"
+        );
+    }
+
+    #[test]
+    fn a_page_link_to_another_resource_or_host_is_not_a_refresh() {
+        let stale = Url::parse(
+            "https://edge3-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=OLD",
+        )
+        .expect("stale manifest URL");
+        let other_host =
+            r#""https://other.example.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=NEW""#;
+        assert_eq!(fresh_manifest_url_from_page(other_host, &stale), None);
+        let other_path = r#""https://edge3-sof.live.mmcdn.com/other/room/llhls.m3u8?token=NEW""#;
+        assert_eq!(fresh_manifest_url_from_page(other_path, &stale), None);
+        let same_url = r#""https://edge3-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/llhls.m3u8?token=OLD""#;
+        assert_eq!(fresh_manifest_url_from_page(same_url, &stale), None);
+        let image_only =
+            r#""https://edge3-sof.live.mmcdn.com/v1/edge/streams/origin.room.01ABC/poster.jpg""#;
+        assert_eq!(fresh_manifest_url_from_page(image_only, &stale), None);
+    }
 
     #[tokio::test]
     async fn hls_probe_cross_origin_redirect_uses_header_free_fallback() {

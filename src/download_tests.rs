@@ -15024,6 +15024,7 @@ mod extracted_test_clusters {
     #[cfg(test)]
     mod sizing_guard_tests {
         use super::*;
+        use pretty_assertions::assert_eq;
 
         #[test]
         fn sizing_guard_balances_the_counter_when_dropped() {
@@ -15044,6 +15045,7 @@ mod extracted_test_clusters {
     #[cfg(test)]
     mod gettext_template_tests {
         use super::*;
+        use pretty_assertions::assert_eq;
 
         #[test]
         fn inserted_values_are_not_rescanned_as_placeholders() {
@@ -15073,6 +15075,7 @@ mod extracted_test_clusters {
     #[cfg(test)]
     mod collection_projection_tests {
         use super::*;
+        use pretty_assertions::assert_eq;
 
         #[test]
         fn restore_status_policy_preserves_gallery_and_playlist_semantics() {

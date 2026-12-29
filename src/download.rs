@@ -47,10 +47,6 @@ impl Drop for SizingGuard {
     }
 }
 
-#[cfg(test)]
-#[path = "download/test_clusters.rs"]
-mod test_clusters;
-
 /// Substitute translated message placeholders in one pass. Inserted remote
 /// filenames and error text are never scanned again for placeholder syntax.
 fn format_gettext_template(template: &str, vars: &[(&str, &str)]) -> String {

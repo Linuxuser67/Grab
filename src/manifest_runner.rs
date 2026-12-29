@@ -621,10 +621,6 @@ fn clear_untrusted_optional_hls_subtitle(
     was_selected
 }
 
-#[cfg(test)]
-#[path = "manifest_runner/test_clusters.rs"]
-mod test_clusters;
-
 #[derive(Debug)]
 struct LiveHlsTrack {
     /// Effective post-redirect playlist URL used for resource resolution and polling.
@@ -7842,7 +7838,7 @@ async fn run_ffmpeg_with_offsets_timeout(
 }
 
 #[cfg(test)]
-#[path = "manifest_runner/tests.rs"]
+#[path = "manifest_runner_tests.rs"]
 mod tests;
 
 #[cfg(test)]

@@ -808,10 +808,6 @@ async fn arbitrate_opaque_resource_lookup(
     }
 }
 
-#[cfg(test)]
-#[path = "inline_add/test_clusters.rs"]
-mod test_clusters;
-
 /// Resolve native HLS/DASH manifests or opaque direct resources alongside
 /// the established yt-dlp/gallery-dl lookup.
 ///
@@ -6708,7 +6704,7 @@ fn refresh_gallery_info(v: &VideoStep, title: &str, count_label: &str) {
 }
 
 #[cfg(test)]
-#[path = "inline_add/tests.rs"]
+#[path = "inline_add_tests.rs"]
 mod tests;
 
 

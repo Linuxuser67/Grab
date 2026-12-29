@@ -6065,7 +6065,7 @@ fn checked_byte_range(length: u64, offset: u64) -> Result<ManifestByteRange, Man
 }
 
 #[cfg(test)]
-#[path = "manifest/tests.rs"]
+#[path = "manifest_tests.rs"]
 mod tests;
 
 

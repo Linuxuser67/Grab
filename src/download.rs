@@ -48,8 +48,8 @@ impl Drop for SizingGuard {
 }
 
 #[cfg(test)]
-#[path = "download/sizing_guard_tests.rs"]
-mod sizing_guard_tests;
+#[path = "download/test_clusters.rs"]
+mod test_clusters;
 
 /// Substitute translated message placeholders in one pass. Inserted remote
 /// filenames and error text are never scanned again for placeholder syntax.
@@ -74,9 +74,7 @@ fn format_gettext_template(template: &str, vars: &[(&str, &str)]) -> String {
     output
 }
 
-#[cfg(test)]
-#[path = "download/gettext_template_tests.rs"]
-mod gettext_template_tests;
+
 
 /// Re-register the network restriction persisted for a guarded queue row.
 /// Keep the download and gallery restore paths identical as the policy evolves.
@@ -215,9 +213,7 @@ fn collection_child_status_detail(
     }
 }
 
-#[cfg(test)]
-#[path = "download/collection_projection_tests.rs"]
-mod collection_projection_tests;
+
 
 /// A removal whose cleanup is still draining; `worker_abort` is absent when
 /// no worker had to be awaited.
@@ -706,9 +702,7 @@ fn saturating_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-#[cfg(test)]
-#[path = "download/saturating_count_tests.rs"]
-mod saturating_count_tests;
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RestoreState {
@@ -4423,9 +4417,7 @@ impl DownloadManager {
 #[path = "download_tests.rs"]
 mod tests;
 
-#[cfg(test)]
-#[path = "download/probe_json_key_tests.rs"]
-mod probe_json_key_tests;
+
 
 #[cfg(all(test, unix))]
 mod stamp_contained_mtime_tests {

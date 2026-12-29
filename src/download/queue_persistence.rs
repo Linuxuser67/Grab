@@ -62,7 +62,6 @@ fn ensure_private_queue_dir(parent: &std::path::Path) -> bool {
     }
 }
 
-
 /// Test seam for verifying that queue disk work is dispatched away from the
 /// GTK caller. The implementation is made blocking in the production fix.
 #[cfg(test)]

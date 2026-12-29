@@ -1474,7 +1474,9 @@ fn truncate_to_prefix_inner(
         Some(_) if error.kind() == std::io::ErrorKind::NotFound => {
             PrefixTruncationError::Destination(DestinationProblem::Disappeared)
         }
-        Some(_) if error.kind() == std::io::ErrorKind::FilesystemLoop => {
+        // The ELOOP comparison stays on the raw errno: ErrorKind::FilesystemLoop
+        // is still unstable (`io_error_more`), so error.kind() cannot be used.
+        Some(_) if error.raw_os_error() == Some(libc::ELOOP) => {
             PrefixTruncationError::Destination(DestinationProblem::Replaced)
         }
         _ => PrefixTruncationError::Io(error),
@@ -1671,7 +1673,7 @@ impl DestinationProblem {
 fn destination_open_error(error: std::io::Error, claimed: bool) -> AttemptFail {
     if claimed && error.kind() == std::io::ErrorKind::NotFound {
         AttemptFail::Destination(DestinationProblem::Disappeared)
-    } else if claimed && error.kind() == std::io::ErrorKind::FilesystemLoop {
+    } else if claimed && error.raw_os_error() == Some(libc::ELOOP) {
         AttemptFail::Destination(DestinationProblem::Replaced)
     } else {
         AttemptFail::Retryable(format!("Cannot write file: {error}"))

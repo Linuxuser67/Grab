@@ -28,11 +28,10 @@ fn pending_direct_probe(
 #[tokio::test]
 async fn definitive_extractor_success_drops_the_losing_probe() {
     let dropped = Arc::new(AtomicBool::new(false));
-    let result =
-        arbitrate_opaque_resource_lookup(pending_direct_probe(dropped.clone()), async {
-            Ok(MediaLookupOutcome::Gallery(Vec::new()))
-        })
-        .await;
+    let result = arbitrate_opaque_resource_lookup(pending_direct_probe(dropped.clone()), async {
+        Ok(MediaLookupOutcome::Gallery(Vec::new()))
+    })
+    .await;
 
     assert!(matches!(
         result,

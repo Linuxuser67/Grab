@@ -475,8 +475,7 @@ async fn ffmpeg_hls_staging_allows_local_playlist_reload_and_limits_child_segmen
     let directory = tempfile::tempdir().expect("create FFmpeg argument test directory");
     let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
     let output = directory.path().join("output.mp4");
-    let args =
-        run_ffmpeg_recording_args(&ffmpeg, &output, None, SubtitleOutput::default()).await;
+    let args = run_ffmpeg_recording_args(&ffmpeg, &output, None, SubtitleOutput::default()).await;
 
     assert!(
         args.windows(2)
@@ -604,8 +603,7 @@ fn destination_part_demuxer_matches_the_assembled_container() {
         plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\naudio.aac\n#EXT-X-ENDLIST\n");
     let packed_mp3 =
         plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\naudio.mp3\n#EXT-X-ENDLIST\n");
-    let opaque =
-        plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment\n#EXT-X-ENDLIST\n");
+    let opaque = plan("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment\n#EXT-X-ENDLIST\n");
     assert_eq!(plain_ts.output_container(), Some(ManifestContainer::Ts));
     assert_eq!(fmp4.output_container(), Some(ManifestContainer::Mp4));
     assert_eq!(packed_aac.output_container(), None);
@@ -648,16 +646,12 @@ fn destination_part_demuxer_matches_the_assembled_container() {
 #[test]
 fn destination_part_demuxer_follows_a_dash_webm_plan() {
     let body = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/webm"><SegmentTemplate duration="1" media="v-$Number$.webm"/><Representation id="v1" bandwidth="1000"/></AdaptationSet></Period></MPD>"#;
-    let dash = crate::manifest::dash::parse_dash_manifest(
-        "https://cdn.example.test/manifest.mpd",
-        body,
-    )
-    .expect("static WebM DASH should parse");
-    let plan = crate::manifest::dash::plan_dash_representation(
-        &dash,
-        &dash.video_representations[0].key,
-    )
-    .expect("WebM representation should expand");
+    let dash =
+        crate::manifest::dash::parse_dash_manifest("https://cdn.example.test/manifest.mpd", body)
+            .expect("static WebM DASH should parse");
+    let plan =
+        crate::manifest::dash::plan_dash_representation(&dash, &dash.video_representations[0].key)
+            .expect("WebM representation should expand");
     assert_eq!(
         destination_part_demuxer(TrackKind::Video, None, Some(&plan)),
         "matroska"
@@ -1314,13 +1308,9 @@ segment-2.ts
     );
     server.await.expect("HLS fragment server task");
 
-    let part = crate::manifest_destination::part_path(
-        staging.path(),
-        &destination,
-        84,
-        TrackKind::Video,
-    )
-    .expect("resolve visible HLS destination part");
+    let part =
+        crate::manifest_destination::part_path(staging.path(), &destination, 84, TrackKind::Video)
+            .expect("resolve visible HLS destination part");
     let mut expected = first;
     expected.extend_from_slice(&second);
     assert_eq!(
@@ -1879,8 +1869,7 @@ async fn assert_aes128_hls_vod_output(
         resource.url = Url::parse(&format!("http://{address}/{name}"))
             .expect("set local AES-128 fixture resource URL");
     }
-    let source_first_video_pts_seconds = if native_subtitle_format == Some(SubtitleFormat::Text)
-    {
+    let source_first_video_pts_seconds = if native_subtitle_format == Some(SubtitleFormat::Text) {
         let source_probe = tokio::process::Command::new("ffprobe")
             .args([
                 "-v",
@@ -2872,14 +2861,8 @@ async fn discontinuous_clear_fmp4_vod_grows_owned_destination_part_while_fetchin
     let destination_dir = tempfile::tempdir().expect("create fMP4 HLS destination directory");
     let destination = destination_dir.path().join("discontinuous-vod.mp4");
     let item_id = 91;
-    crate::manifest_destination::ensure_plan(
-        staging.path(),
-        &destination,
-        item_id,
-        false,
-        false,
-    )
-    .expect("persist fMP4 destination ownership plan");
+    crate::manifest_destination::ensure_plan(staging.path(), &destination, item_id, false, false)
+        .expect("persist fMP4 destination ownership plan");
     let part_path = crate::manifest_destination::part_path_async(
         staging.path().to_path_buf(),
         destination.clone(),
@@ -3128,8 +3111,8 @@ async fn separate_audio_fmp4_vod_grows_one_owned_destination_part_while_fetching
         String::from_utf8_lossy(&audio_generated.stderr)
     );
 
-    let video_playlist = std::fs::read_to_string(&video_playlist_path)
-        .expect("read generated fMP4 video playlist");
+    let video_playlist =
+        std::fs::read_to_string(&video_playlist_path).expect("read generated fMP4 video playlist");
     let second_video_segment = video_playlist
         .rfind("#EXTINF:")
         .expect("video fixture has a second segment");
@@ -3288,14 +3271,8 @@ async fn separate_audio_fmp4_vod_grows_one_owned_destination_part_while_fetching
         tempfile::tempdir().expect("create multi-rendition destination directory");
     let destination = destination_dir.path().join("separate-audio-vod.mp4");
     let item_id = 92;
-    crate::manifest_destination::ensure_plan(
-        staging.path(),
-        &destination,
-        item_id,
-        true,
-        false,
-    )
-    .expect("persist multi-rendition destination ownership plan");
+    crate::manifest_destination::ensure_plan(staging.path(), &destination, item_id, true, false)
+        .expect("persist multi-rendition destination ownership plan");
     let part_path = crate::manifest_destination::part_path_async(
         staging.path().to_path_buf(),
         destination.clone(),
@@ -3554,13 +3531,9 @@ segment-2.m4s
         "the ordered writer reports every committed resource"
     );
 
-    let part = crate::manifest_destination::part_path(
-        staging.path(),
-        &destination,
-        85,
-        TrackKind::Video,
-    )
-    .expect("resolve visible fMP4 destination part");
+    let part =
+        crate::manifest_destination::part_path(staging.path(), &destination, 85, TrackKind::Video)
+            .expect("resolve visible fMP4 destination part");
     assert_eq!(
         downloaded.load(Ordering::Relaxed),
         (init.len() + first.len() + second.len()) as u64
@@ -3876,9 +3849,8 @@ async fn static_dash_fetches_concurrently_and_writes_in_manifest_order() {
         crate::manifest::dash::parse_dash_manifest("https://example.test/manifest.mpd", body)
             .expect("parse static DASH fixture");
     let representation_key = parsed.video_representations[0].key.clone();
-    let mut plan =
-        crate::manifest::dash::plan_dash_representation(&parsed, &representation_key)
-            .expect("plan video representation");
+    let mut plan = crate::manifest::dash::plan_dash_representation(&parsed, &representation_key)
+        .expect("plan video representation");
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -3999,13 +3971,9 @@ async fn static_dash_fetches_concurrently_and_writes_in_manifest_order() {
 
     assert_eq!(maximum.load(Ordering::Relaxed), 2);
     assert_eq!(downloaded.load(Ordering::Relaxed), 10);
-    let part = crate::manifest_destination::part_path(
-        staging.path(),
-        &destination,
-        42,
-        TrackKind::Video,
-    )
-    .expect("resolve assembled DASH part");
+    let part =
+        crate::manifest_destination::part_path(staging.path(), &destination, 42, TrackKind::Video)
+            .expect("resolve assembled DASH part");
     assert_eq!(
         tokio::fs::read(part)
             .await
@@ -4027,13 +3995,9 @@ async fn static_dash_fetches_concurrently_and_writes_in_manifest_order() {
         !video_dir.join("video-track.mp4.checkpoint.json").exists(),
         "track checkpoint should be removed from its track directory"
     );
-    let part_path = crate::manifest_destination::part_path(
-        staging.path(),
-        &destination,
-        42,
-        TrackKind::Video,
-    )
-    .expect("resolve destination part after cleanup");
+    let part_path =
+        crate::manifest_destination::part_path(staging.path(), &destination, 42, TrackKind::Video)
+            .expect("resolve destination part after cleanup");
     let part_name = part_path
         .file_name()
         .and_then(|name| name.to_str())
@@ -4389,8 +4353,8 @@ fn manifest_child_guard_rejects_private_hosts_for_untrusted_sources() {
         "manifest-private-guard.fixture.invalid"
     ));
 
-    let child_url = Url::parse("https://127.0.0.1/segment.m4s")
-        .expect("private manifest child URL is valid");
+    let child_url =
+        Url::parse("https://127.0.0.1/segment.m4s").expect("private manifest child URL is valid");
     let mut seen_hosts = crate::download_net::PublicResolutionSet::default();
     let error = guard_manifest_child_url(parent_url, &child_url, &mut seen_hosts)
         .expect_err("untrusted manifests must not reach private hosts");
@@ -4664,9 +4628,7 @@ async fn browser_fingerprint_retry_serves_a_rejected_resource() {
             .await
             .expect("read rejected request");
         socket
-            .write_all(
-                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            )
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await
             .expect("write rejection");
         let (mut socket, _) = listener.accept().await.expect("accept retried request");
@@ -4765,9 +4727,7 @@ async fn browser_fingerprint_retry_uses_the_url_that_rejected_the_resource() {
         let request = read_headers(&mut socket).await;
         assert!(request.contains("/blocked"), "rejected request: {request}");
         socket
-            .write_all(
-                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            )
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await
             .expect("write rejection");
 

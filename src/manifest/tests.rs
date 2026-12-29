@@ -139,8 +139,7 @@ fn rejects_ll_hls_media_only_tags_in_multivariant_playlists() {
     for tag in media_only_tags {
         let body = format!("#EXTM3U\n{tag}\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n");
         assert!(
-            validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Master)
-                .is_err(),
+            validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Master).is_err(),
             "media-only tag {tag:?} must not appear in a multivariant playlist"
         );
     }
@@ -168,8 +167,7 @@ fn rejects_repeated_part_inf_server_control_and_skip_tags() {
             "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n{tags}#EXTINF:1,\nsegment.ts\n"
         );
         assert!(
-            validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Media)
-                .is_err(),
+            validate_rfc8216_playlist_structure(body.as_bytes(), HlsPlaylistKind::Media).is_err(),
             "{name} must not occur more than once in a media playlist"
         );
     }
@@ -482,9 +480,8 @@ fn inherits_all_same_origin_query_parameters_without_utf8_assumptions() {
         "https://cdn.example.test/master.m3u8?t=opaque&s=signature&e=129600&f=418899&srv=server&i=0.4&sp=500&p1=one&p2=two&asn=327934&%FF=opaque",
     )
     .expect("signed parent URL");
-    let mut child =
-        Url::parse("https://cdn.example.test/video/index.m3u8?f=child-value&child=1")
-            .expect("child URL");
+    let mut child = Url::parse("https://cdn.example.test/video/index.m3u8?f=child-value&child=1")
+        .expect("child URL");
     inherit_query_parameters_same_origin(&parent, &mut child);
     assert_eq!(
         child.query(),
@@ -502,18 +499,16 @@ fn inherits_all_same_origin_query_parameters_without_utf8_assumptions() {
 
 #[test]
 fn redirect_inherits_parent_query_only_when_the_redirect_drops_it() {
-    let parent = Url::parse(
-        "https://cdn.example.test/master.m3u8?token=A&session=X&label=a%20b&tilde=~",
-    )
-    .expect("parent URL");
+    let parent =
+        Url::parse("https://cdn.example.test/master.m3u8?token=A&session=X&label=a%20b&tilde=~")
+            .expect("parent URL");
 
     let mut explicit = Url::parse("https://cdn.example.test/redirected.m3u8?token=B")
         .expect("redirect URL with an explicit query");
     inherit_query_parameters_same_origin_on_redirect(&parent, &mut explicit);
     assert_eq!(explicit.query(), Some("token=B"));
 
-    let mut dropped =
-        Url::parse("https://cdn.example.test/redirected.m3u8").expect("redirect URL");
+    let mut dropped = Url::parse("https://cdn.example.test/redirected.m3u8").expect("redirect URL");
     inherit_query_parameters_same_origin_on_redirect(&parent, &mut dropped);
     assert_eq!(
         dropped.query(),
@@ -789,8 +784,8 @@ fn mixed_case_playlist_types_and_benign_extension_tags_are_accepted() {
     assert!(!event_plan.end_list);
 
     let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-ALLOW-CACHE:NO\n#EXT-X-BITRATE:1200\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n";
-    let plan = plan_hls_media_playlist(BASE_URL, body)
-        .expect("benign extension tags should be ignored");
+    let plan =
+        plan_hls_media_playlist(BASE_URL, body).expect("benign extension tags should be ignored");
     assert_eq!(plan.resources.len(), 1);
     let local = String::from_utf8(plan.local_playlist_bytes().expect("local playlist"))
         .expect("local playlist is UTF-8");
@@ -1128,8 +1123,7 @@ segment-2.m4s
 segment.m4s
 #EXT-X-ENDLIST
 "#;
-    let plan =
-        plan_hls_media_playlist(BASE_URL, ranged).expect("ranged fMP4 playlist should plan");
+    let plan = plan_hls_media_playlist(BASE_URL, ranged).expect("ranged fMP4 playlist should plan");
     assert!(!plan.is_incremental_clear_vod_candidate());
 
     let encrypted = br#"#EXTM3U
@@ -1141,8 +1135,8 @@ segment.m4s
 segment.m4s
 #EXT-X-ENDLIST
 "#;
-    let plan = plan_hls_media_playlist(BASE_URL, encrypted)
-        .expect("encrypted fMP4 playlist should plan");
+    let plan =
+        plan_hls_media_playlist(BASE_URL, encrypted).expect("encrypted fMP4 playlist should plan");
     assert!(!plan.is_incremental_clear_vod_candidate());
 
     let plain = br#"#EXTM3U
@@ -1155,8 +1149,7 @@ segment-1.m4s
 segment-2.m4s
 #EXT-X-ENDLIST
 "#;
-    let plan =
-        plan_hls_media_playlist(BASE_URL, plain).expect("simple fMP4 playlist should plan");
+    let plan = plan_hls_media_playlist(BASE_URL, plain).expect("simple fMP4 playlist should plan");
     assert!(!plan.is_incremental_clear_vod_candidate());
     assert!(plan.is_destination_assemblable_candidate());
 }
@@ -1217,9 +1210,7 @@ fn parser_bounds_video_rendition_expansion_before_materializing_variants() {
     // A second dimension makes the old implementation materialize the
     // rendition cross-product before it reaches the post-collect limit.
     for _ in 0..=MAX_HLS_MASTER_VARIANTS {
-        body.push_str(
-            "#EXT-X-STREAM-INF:BANDWIDTH=1000000,VIDEO=\"angles\"\nvideo/main.m3u8\n",
-        );
+        body.push_str("#EXT-X-STREAM-INF:BANDWIDTH=1000000,VIDEO=\"angles\"\nvideo/main.m3u8\n");
     }
 
     assert!(matches!(
@@ -1284,9 +1275,8 @@ fn required_rendition_attributes_skip_rendition_and_dependent_variants() {
         let body = format!(
             "#EXTM3U\n#EXT-X-VERSION:12\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-req\",NAME=\"English req\",URI=\"{{$missing}}.m3u8\",{attribute}\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio-req\"\nvideo-req.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\nvideo.m3u8\n"
         );
-        let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes()).unwrap_or_else(|_| {
-            panic!("sibling rendition and variant must survive {attribute}")
-        });
+        let plan = parse_hls_master_playlist(BASE_URL, body.as_bytes())
+            .unwrap_or_else(|_| panic!("sibling rendition and variant must survive {attribute}"));
         assert_eq!(
             plan.variants.len(),
             1,
@@ -1343,8 +1333,8 @@ fn default_rendition_without_autoselect_attribute_is_valid() {
 video.m3u8
 "#;
 
-    let plan = parse_hls_master_playlist(BASE_URL, body)
-        .expect("AUTOSELECT is optional when DEFAULT=YES");
+    let plan =
+        parse_hls_master_playlist(BASE_URL, body).expect("AUTOSELECT is optional when DEFAULT=YES");
     assert!(plan.audio_renditions[0].is_default);
     assert!(!plan.audio_renditions[0].is_autoselect);
 }
@@ -1734,9 +1724,8 @@ fn identity_aes_128_session_keys_are_hints_and_media_keys_remain_authoritative()
         "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/media.key\",IV=0x00000000000000000000000000000001\n",
         "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/media.key\",IV=0x00000000000000000000000000000001,KEYFORMAT=\"identity\"\n",
     ] {
-        let master = format!(
-            "#EXTM3U\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
-        );
+        let master =
+            format!("#EXTM3U\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n");
         let plan = parse_hls_master_playlist(BASE_URL, master.as_bytes())
             .expect("identity AES-128 session-key hints should be accepted");
         assert_eq!(plan.variants.len(), 1);
@@ -1774,9 +1763,8 @@ fn unsupported_hls_session_key_methods_and_formats_are_unused_hints() {
         "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"keys/media.key\"\n",
         "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"keys/media.key\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n",
     ] {
-        let master = format!(
-            "#EXTM3U\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n"
-        );
+        let master =
+            format!("#EXTM3U\n{session_key_tag}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvideo.m3u8\n");
         let plan = parse_hls_master_playlist(BASE_URL, master.as_bytes())
             .expect("unused session-key hints must not reject the master");
         assert_eq!(plan.variants.len(), 1);
@@ -1799,8 +1787,7 @@ one.ts
 #EXT-X-ENDLIST
 "#;
     assert_eq!(
-        plan_hls_media_playlist("https://cdn.example.test/path/video.m3u8", sample_aes_media)
-            .err(),
+        plan_hls_media_playlist("https://cdn.example.test/path/video.m3u8", sample_aes_media).err(),
         Some(ManifestError::UnsupportedEncryption),
         "SAMPLE-AES media encryption still falls back behind a SAMPLE-AES hint"
     );
@@ -2056,8 +2043,7 @@ fn completed_local_live_capture_rebuilds_without_remote_resources() {
     let local_bytes = accumulator
         .local_playlist_bytes()
         .expect("serialize committed local capture");
-    let restored =
-        HlsPlan::from_local_capture(BASE_URL, &local_bytes).expect("rebuild local plan");
+    let restored = HlsPlan::from_local_capture(BASE_URL, &local_bytes).expect("rebuild local plan");
 
     assert!(!restored.is_live);
     assert!(restored.end_list);
@@ -2480,8 +2466,7 @@ fn live_accumulator_preserves_last_commit_when_byte_limit_is_reached() {
     let bytes = accumulator
         .local_playlist_bytes()
         .expect("serialize the last committed playlist");
-    let playlist =
-        parse_local_hls_media_playlist(&bytes).expect("parse last committed playlist");
+    let playlist = parse_local_hls_media_playlist(&bytes).expect("parse last committed playlist");
     assert_eq!(playlist.segments.len(), 1);
     assert!(playlist.segments[0].uri.starts_with("segment-000650-"));
 }
@@ -2558,8 +2543,8 @@ fn every_discontinuity_tag_contributes_to_the_following_segment_epoch() {
     let restored_bytes = restored
         .local_playlist_bytes()
         .expect("serialize the restored local capture");
-    let (restored_counts, trailing_count) = hls_discontinuity_tag_counts(&restored_bytes)
-        .expect("count restored discontinuity tags");
+    let (restored_counts, trailing_count) =
+        hls_discontinuity_tag_counts(&restored_bytes).expect("count restored discontinuity tags");
     assert_eq!(restored_counts, [0, 2, 3]);
     assert_eq!(trailing_count, 0);
 }
@@ -4159,8 +4144,7 @@ three.m4s
     let bytes = plan
         .local_playlist_bytes()
         .expect("local playlist should serialize");
-    let parsed =
-        parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
+    let parsed = parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
     let map_names = parsed
         .segments
         .iter()
@@ -4215,8 +4199,7 @@ two.ts
     let bytes = plan
         .local_playlist_bytes()
         .expect("playlist should serialize");
-    let parsed =
-        parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
+    let parsed = parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
     assert_eq!(parsed.version, 3);
     assert_eq!(parsed.target_duration, 3);
 }
@@ -4235,8 +4218,8 @@ shared.ts
 shared.ts
 #EXT-X-ENDLIST
 "#;
-    let plan = plan_hls_media_playlist(BASE_URL, vod)
-        .expect("ranged encrypted VOD playlist should plan");
+    let plan =
+        plan_hls_media_playlist(BASE_URL, vod).expect("ranged encrypted VOD playlist should plan");
     assert!(!plan.is_live);
     assert!(
         plan.is_incremental_aes128_mpegts_vod_candidate(),
@@ -4272,8 +4255,7 @@ one.ts
     let bytes = plan
         .local_playlist_bytes()
         .expect("playlist should serialize");
-    let parsed =
-        parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
+    let parsed = parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
     let parsed_keys = resolved_hls_segment_keys(&parsed).expect("resolve staged keys");
     assert!(
         parsed_keys[0]
@@ -4314,17 +4296,15 @@ two.ts
     assert_eq!(parsed.msn.value(), 17);
     assert_eq!(parsed.segments.len(), 1);
     assert!(parsed.segments[0].uri.starts_with("segment-"));
-    assert!(
-        resolved_hls_segment_keys(&parsed).expect("resolve staged identity keys")[0].is_some()
-    );
+    assert!(resolved_hls_segment_keys(&parsed).expect("resolve staged identity keys")[0].is_some());
     assert!(parsed.playlist_type.is_none());
     assert!(!parsed.endlist);
 
     let complete = plan
         .local_playlist_prefix_bytes(2, HlsPlaylistFinality::Complete)
         .expect("complete source playlist should serialize with ENDLIST");
-    let parsed = parse_local_hls_media_playlist(&complete)
-        .expect("complete local playlist should parse");
+    let parsed =
+        parse_local_hls_media_playlist(&complete).expect("complete local playlist should parse");
     assert_eq!(parsed.segments.len(), 2);
     assert!(parsed.endlist);
 
@@ -4349,15 +4329,13 @@ fn complete_local_snapshot_can_finalize_a_bounded_live_playlist() {
 #EXTINF:2,
 one.ts
 "#;
-    let plan = plan_hls_media_playlist(BASE_URL, body)
-        .expect("live snapshot should produce a local plan");
+    let plan =
+        plan_hls_media_playlist(BASE_URL, body).expect("live snapshot should produce a local plan");
     assert!(!plan.end_list, "the source snapshot is still live");
 
     let bytes = plan
         .local_playlist_prefix_bytes(1, HlsPlaylistFinality::Complete)
-        .expect(
-            "the complete local snapshot can be finalized independently of source live state",
-        );
+        .expect("the complete local snapshot can be finalized independently of source live state");
     let parsed =
         parse_local_hls_media_playlist(&bytes).expect("finalized local playlist should parse");
     assert_eq!(parsed.segments.len(), 1);
@@ -4459,8 +4437,7 @@ third.m4s
     let bytes = plan
         .local_playlist_bytes()
         .expect("local playlist should serialize");
-    let parsed =
-        parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
+    let parsed = parse_local_hls_media_playlist(&bytes).expect("serialized playlist should parse");
     assert_eq!(parsed.segments.len(), 3);
     let parsed_keys = resolved_hls_segment_keys(&parsed).expect("resolve local identity keys");
     assert!(parsed_keys.iter().all(|key| {
@@ -4778,8 +4755,7 @@ segment.m4s
 fn local_live_journal_restore_rejects_encrypted_initialization_maps() {
     let init_url =
         Url::parse("https://cdn.example.test/init.mp4").expect("valid init resource URL");
-    let key_url =
-        Url::parse("https://cdn.example.test/key.bin").expect("valid key resource URL");
+    let key_url = Url::parse("https://cdn.example.test/key.bin").expect("valid key resource URL");
     let segment_url =
         Url::parse("https://cdn.example.test/200.m4s").expect("valid segment resource URL");
     let init_name = resource_filename("init", None, &init_url, None);
@@ -4935,9 +4911,8 @@ fn clear_map_before_key_stamp_round_trips_through_writer_provenance() {
     } else {
         JournalProvenance::StampedClearMap
     };
-    let restored =
-        HlsLiveAccumulator::from_local_playlist_bytes_provenance(&staged, provenance)
-            .expect("journal stamped by the writer must restore");
+    let restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(&staged, provenance)
+        .expect("journal stamped by the writer must restore");
     assert_eq!(restored.segment_count(), 2);
 }
 
@@ -5401,8 +5376,7 @@ a.ts
         .expect("NONE followed by an identity key must plan");
     assert!(
         plan.resources.iter().any(|resource| {
-            resource.kind == HlsResourceKind::Key
-                && resource.url.path().ends_with("identity.key")
+            resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("identity.key")
         }),
         "the identity key (last wins) must be the planned key resource"
     );
@@ -5438,8 +5412,7 @@ a.ts
         .expect("identity key remains usable when the vendor alternative comes first");
     assert!(
         plan.resources.iter().any(|resource| {
-            resource.kind == HlsResourceKind::Key
-                && resource.url.path().ends_with("identity.key")
+            resource.kind == HlsResourceKind::Key && resource.url.path().ends_with("identity.key")
         }),
         "the identity key must be fetched regardless of alternative declaration order"
     );
@@ -5622,8 +5595,8 @@ fn declared_vod_playlist_without_end_list_is_finite() {
 #[test]
 fn accepts_ordinary_live_playlists_without_end_list() {
     let body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\none.ts\n";
-    let plan = plan_hls_media_playlist(BASE_URL, body)
-        .expect("ordinary live playlists remain supported");
+    let plan =
+        plan_hls_media_playlist(BASE_URL, body).expect("ordinary live playlists remain supported");
     assert!(plan.is_live);
     assert!(!plan.end_list);
 }
@@ -5679,10 +5652,9 @@ one.ts
 
 #[test]
 fn same_origin_query_inheritance_preserves_encoding_and_child_overrides() {
-    let parent = Url::parse(
-        "https://cdn.example.test/master.m3u8?t=opaque&s=parent%2Fsignature&e=86400",
-    )
-    .expect("signed parent URL");
+    let parent =
+        Url::parse("https://cdn.example.test/master.m3u8?t=opaque&s=parent%2Fsignature&e=86400")
+            .expect("signed parent URL");
     let mut child =
         Url::parse("https://cdn.example.test/video/index.m3u8?quality=1080&s=child-signature")
             .expect("child URL");
@@ -5762,23 +5734,20 @@ segment.ts?quality=1080&t=child-token
 
 #[test]
 fn media_resource_cache_reuses_bytes_after_signature_rotation() {
-    let first =
-        Url::parse("https://cdn.example.test/seg/1.m4s?quality=1080&sig=old&expires=100")
-            .expect("first signed resource URL");
+    let first = Url::parse("https://cdn.example.test/seg/1.m4s?quality=1080&sig=old&expires=100")
+        .expect("first signed resource URL");
     let refreshed =
         Url::parse("https://cdn.example.test/seg/1.m4s?quality=1080&expires=200&sig=new")
             .expect("refreshed signed resource URL");
     let different_variant =
         Url::parse("https://cdn.example.test/seg/1.m4s?quality=720&sig=new&expires=200")
             .expect("different representation URL");
-    let compact_first = Url::parse(
-        "https://cdn.example.test/seg/1.m4s?quality=1080&t=old&s=old-signature&e=100",
-    )
-    .expect("first compact-token resource URL");
-    let compact_refreshed = Url::parse(
-        "https://cdn.example.test/seg/1.m4s?quality=1080&t=new&s=new-signature&e=200",
-    )
-    .expect("refreshed compact-token resource URL");
+    let compact_first =
+        Url::parse("https://cdn.example.test/seg/1.m4s?quality=1080&t=old&s=old-signature&e=100")
+            .expect("first compact-token resource URL");
+    let compact_refreshed =
+        Url::parse("https://cdn.example.test/seg/1.m4s?quality=1080&t=new&s=new-signature&e=200")
+            .expect("refreshed compact-token resource URL");
 
     assert_ne!(
         resource_filename("segment", Some(1), &compact_first, None),
@@ -5818,8 +5787,8 @@ fn media_resource_cache_reuses_bytes_after_signature_rotation() {
 
 #[test]
 fn encryption_key_cache_preserves_all_query_parameters() {
-    let first = Url::parse("https://cdn.example.test/key.bin?sig=old")
-        .expect("first encryption key URL");
+    let first =
+        Url::parse("https://cdn.example.test/key.bin?sig=old").expect("first encryption key URL");
     let refreshed = Url::parse("https://cdn.example.test/key.bin?sig=new")
         .expect("refreshed encryption key URL");
 

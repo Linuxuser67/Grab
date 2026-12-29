@@ -1321,12 +1321,9 @@ fn drained_handoff_is_requeued_when_the_entry_moved_on() {
     // Reopened with a newer handoff: re-queue ahead of what already waits,
     // and never activate the newer URL as if it were the popped one.
     pending.borrow_mut().clear();
-    pending.borrow_mut().push_back((
-        "https://example.test/c".to_string(),
-        None,
-        Vec::new(),
-        None,
-    ));
+    pending
+        .borrow_mut()
+        .push_back(("https://example.test/c".to_string(), None, Vec::new(), None));
     assert!(!activate_drained_handoff(
         &pending,
         "https://example.test/b",
@@ -1447,12 +1444,7 @@ fn enqueue_and_close_releases_dest_borrow_before_close() {
         None,
         |d| {
             seen2.replace(d.unwrap_or("?").to_string());
-            Ok::<DownloadItem, String>(DownloadItem::new(
-                1,
-                "https://example.com/f",
-                "f",
-                "/dl",
-            ))
+            Ok::<DownloadItem, String>(DownloadItem::new(1, "https://example.com/f", "f", "/dl"))
         },
         |_| panic!("enqueue reported success"),
     );

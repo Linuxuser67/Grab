@@ -183,8 +183,7 @@ fn resource_request_builder_rejects_empty_ranges_consistently() {
         filename: "media.m4s".to_string(),
         key: false,
     };
-    let error = match build_resource_request(&reqwest::Client::new(), &resource, "HLS fragment")
-    {
+    let error = match build_resource_request(&reqwest::Client::new(), &resource, "HLS fragment") {
         Err(error) => error,
         Ok(_) => panic!("empty ranges must be rejected"),
     };

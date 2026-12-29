@@ -17,11 +17,7 @@ fn restore_status_policy_preserves_gallery_and_playlist_semantics() {
         Queued
     );
     assert_eq!(
-        restored_collection_child_status(
-            CollectionProjectionKind::Playlist,
-            Failed,
-            Downloading
-        ),
+        restored_collection_child_status(CollectionProjectionKind::Playlist, Failed, Downloading),
         Failed
     );
     assert_eq!(

@@ -17,16 +17,11 @@ fn hls_tracks(video: HlsPlan, audio: Option<HlsPlan>) -> Tracks {
 }
 
 fn dash_plan(body: &str) -> DashRepresentationPlan {
-    let parsed = crate::manifest::dash::parse_dash_manifest(
-        "https://cdn.example.test/manifest.mpd",
-        body,
-    )
-    .expect("test DASH manifest should parse");
-    crate::manifest::dash::plan_dash_representation(
-        &parsed,
-        &parsed.video_representations[0].key,
-    )
-    .expect("test DASH representation should expand")
+    let parsed =
+        crate::manifest::dash::parse_dash_manifest("https://cdn.example.test/manifest.mpd", body)
+            .expect("test DASH manifest should parse");
+    crate::manifest::dash::plan_dash_representation(&parsed, &parsed.video_representations[0].key)
+        .expect("test DASH representation should expand")
 }
 
 #[test]

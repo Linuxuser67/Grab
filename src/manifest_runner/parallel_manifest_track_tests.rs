@@ -112,8 +112,7 @@ async fn static_track_pair_stops_the_peer_when_one_track_fails() {
     };
 
     let result =
-        transfer_parallel_manifest_tracks(video, audio, &mut abort, video_abort, audio_abort)
-            .await;
+        transfer_parallel_manifest_tracks(video, audio, &mut abort, video_abort, audio_abort).await;
 
     assert!(matches!(
         result,
@@ -142,8 +141,7 @@ async fn static_track_pair_prefers_video_unsupported_over_audio_retryable() {
     };
 
     let result =
-        transfer_parallel_manifest_tracks(video, audio, &mut abort, video_abort, audio_abort)
-            .await;
+        transfer_parallel_manifest_tracks(video, audio, &mut abort, video_abort, audio_abort).await;
 
     assert!(matches!(
         result,
@@ -174,8 +172,7 @@ async fn static_track_pair_prefers_audio_unsupported_over_video_retryable() {
     };
 
     let result =
-        transfer_parallel_manifest_tracks(video, audio, &mut abort, video_abort, audio_abort)
-            .await;
+        transfer_parallel_manifest_tracks(video, audio, &mut abort, video_abort, audio_abort).await;
 
     assert!(matches!(
         result,
@@ -206,8 +203,7 @@ async fn static_track_pair_preserves_video_error_after_audio_fails() {
     };
 
     let result =
-        transfer_parallel_manifest_tracks(video, audio, &mut abort, video_abort, audio_abort)
-            .await;
+        transfer_parallel_manifest_tracks(video, audio, &mut abort, video_abort, audio_abort).await;
 
     assert!(matches!(
         result,

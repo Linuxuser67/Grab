@@ -63,11 +63,7 @@ fn untrusted_optional_hls_subtitle_is_removed_without_dropping_media_tracks() {
             else {
                 panic!("the fixture is an HLS track selection");
             };
-            clear_untrusted_optional_hls_subtitle(
-                subtitle,
-                subtitle_language,
-                subtitle_metadata,
-            )
+            clear_untrusted_optional_hls_subtitle(subtitle, subtitle_language, subtitle_metadata)
         },
         "an untrusted optional subtitle must be reported as removed"
     );
@@ -241,8 +237,7 @@ fn only_single_rendition_completed_plain_ts_can_be_published_unchanged() {
             .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
     );
     assert!(
-        !tracks(plan.clone(), None, Some(plan))
-            .can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
+        !tracks(plan.clone(), None, Some(plan)).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
     );
 
     let discontinuous = crate::manifest::plan_hls_media_playlist(
@@ -250,18 +245,14 @@ fn only_single_rendition_completed_plain_ts_can_be_published_unchanged() {
         b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\none.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\ntwo.ts\n#EXT-X-ENDLIST\n",
     )
     .expect("discontinuous HLS playlist should plan");
-    assert!(
-        !tracks(discontinuous, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
-    );
+    assert!(!tracks(discontinuous, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
 
     let unfinished = crate::manifest::plan_hls_media_playlist(
         "https://cdn.example.test/media.m3u8",
         b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\none.ts\n",
     )
     .expect("unfinished HLS playlist should plan");
-    assert!(
-        !tracks(unfinished, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
-    );
+    assert!(!tracks(unfinished, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
 
     let packed_audio = crate::manifest::plan_hls_media_playlist(
         "https://cdn.example.test/media.m3u8",
@@ -270,7 +261,5 @@ fn only_single_rendition_completed_plain_ts_can_be_published_unchanged() {
     .expect("packed-audio HLS playlist should plan");
     assert!(packed_audio.is_plain_mpegts_presentation());
     assert_eq!(packed_audio.output_container(), None);
-    assert!(
-        !tracks(packed_audio, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts)
-    );
+    assert!(!tracks(packed_audio, None, None).can_publish_pre_muxed_hls_ts(ManifestContainer::Ts));
 }

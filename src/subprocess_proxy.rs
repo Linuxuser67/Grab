@@ -1408,13 +1408,13 @@ mod tests {
 
     #[test]
     fn response_framing_handles_chunked_and_head_responses() {
-        let chunked = b"HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n";
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
         assert_eq!(
             response_status_and_framing(chunked, false).unwrap(),
             (200, ResponseBodyFraming::Chunked)
         );
 
-        let head = b"HTTP/1.1 200 OK\\r\\nContent-Length: 128\\r\\n\\r\\n";
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\n";
         assert_eq!(
             response_status_and_framing(head, true).unwrap(),
             (200, ResponseBodyFraming::None)

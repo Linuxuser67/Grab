@@ -36,10 +36,8 @@ fn appstream_release_version(version: &str) -> String {
 /// True for an http(s) URL pointing at a .torrent file (case-insensitive).
 fn is_remote_torrent_url(uri: &url::Url) -> bool {
     matches!(uri.scheme(), "http" | "https")
-        && uri
-            .path()
-            .rsplit('.')
-            .next()
+        && std::path::Path::new(uri.path())
+            .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
 }
 
@@ -970,7 +968,7 @@ pub fn setup(app: &adw::Application) {
                     let window = window.clone();
                     let closing_done = closing.clone();
                     let ready = close_ready.clone();
-                    glib::MainContext::default().spawn_local(async move {
+                    glib::spawn_future_local(async move {
                         manager.finish_async_shutdown().await;
                         crate::extension_server::purge_handoff_cookies_async().await;
                         ready.set(true);
@@ -1453,7 +1451,7 @@ fn register_actions(
                             return;
                         }
                         let app = app.clone();
-                        glib::MainContext::default().spawn_local(async move {
+                        glib::spawn_future_local(async move {
                             // Explicit Quit must feel immediate even though we
                             // keep the process alive to flush the queue safely.
                             s.window.set_sensitive(false);

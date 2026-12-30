@@ -140,7 +140,7 @@ fn sync_cookies_override_row(
             && lookup_browser != "none"
             && crate::video_tools::browser_profile_dir(&lookup_browser).is_none()
     });
-    gtk4::glib::MainContext::default().spawn_local(async move {
+    gtk4::glib::spawn_future_local(async move {
         let missing_profile = match lookup.await {
             Ok(missing_profile) => missing_profile,
             Err(error) => {

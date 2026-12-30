@@ -212,6 +212,271 @@ async fn copy_bidirectional_with_idle_timeout(
     }
 }
 
+/// Request body framing declared by a plain-HTTP proxy request. A guarded
+/// plain-HTTP connection carries exactly one request, so the client is read
+/// only for the body this framing declares and never again afterwards.
+enum RequestBodyFraming {
+    None,
+    ContentLength(u64),
+    Chunked,
+}
+
+/// Parse the declared body framing of a plain-HTTP request. Returns `None`
+/// for a conflicting, unparsable, or unsupported declaration so the caller
+/// can refuse the request instead of falling back to a free copy.
+fn request_body_framing(header_lines: &[&str]) -> Option<RequestBodyFraming> {
+    let mut content_length: Option<u64> = None;
+    let mut transfer_encoding_seen = false;
+    let mut chunked = false;
+    for line in header_lines {
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            for part in value.split(',') {
+                let length = part.trim().parse::<u64>().ok()?;
+                match content_length {
+                    Some(existing) if existing != length => return None,
+                    _ => content_length = Some(length),
+                }
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            transfer_encoding_seen = true;
+            let codings: Vec<&str> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|coding| !coding.is_empty())
+                .collect();
+            if codings.len() != 1 || !codings[0].eq_ignore_ascii_case("chunked") {
+                return None;
+            }
+            chunked = true;
+        }
+    }
+    if transfer_encoding_seen {
+        if content_length.is_some() || !chunked {
+            return None;
+        }
+        return Some(RequestBodyFraming::Chunked);
+    }
+    match content_length {
+        Some(0) | None => Some(RequestBodyFraming::None),
+        Some(length) => Some(RequestBodyFraming::ContentLength(length)),
+    }
+}
+
+/// Buffered reader over the client side of a plain-HTTP request body, seeded
+/// with the bytes read past the request head. Bytes past the declared body
+/// stay buffered and are dropped with the connection, never forwarded.
+struct ProxyBodyReader<'a> {
+    client: &'a mut TcpStream,
+    buffered: Vec<u8>,
+    idle_timeout: Duration,
+}
+
+impl<'a> ProxyBodyReader<'a> {
+    fn new(client: &'a mut TcpStream, initial: &[u8], idle_timeout: Duration) -> Self {
+        Self {
+            client,
+            buffered: initial.to_vec(),
+            idle_timeout,
+        }
+    }
+
+    async fn fill(&mut self) -> io::Result<()> {
+        let mut chunk = [0u8; 4096];
+        let count = tokio::time::timeout(self.idle_timeout, self.client.read(&mut chunk))
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "guarded proxy request body was idle for too long",
+                )
+            })??;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "proxy client closed before sending the declared request body",
+            ));
+        }
+        self.buffered.extend_from_slice(&chunk[..count]);
+        Ok(())
+    }
+
+    async fn read_line(&mut self) -> io::Result<Vec<u8>> {
+        loop {
+            if let Some(position) = self
+                .buffered
+                .windows(2)
+                .position(|window| window == b"\r\n")
+            {
+                let line: Vec<u8> = self.buffered.drain(..position).collect();
+                self.buffered.drain(..2);
+                return Ok(line);
+            }
+            if self.buffered.len() > MAX_HEADER_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "proxy request chunk header exceeds limit",
+                ));
+            }
+            self.fill().await?;
+        }
+    }
+
+    async fn read_some(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.buffered.is_empty() {
+            self.fill().await?;
+        }
+        let take = self.buffered.len().min(out.len());
+        out[..take].copy_from_slice(&self.buffered[..take]);
+        self.buffered.drain(..take);
+        Ok(take)
+    }
+}
+
+async fn copy_exact_body(
+    client: &mut TcpStream,
+    upstream: &mut TcpStream,
+    initial: &[u8],
+    length: u64,
+    idle_timeout: Duration,
+) -> io::Result<()> {
+    let mut reader = ProxyBodyReader::new(client, initial, idle_timeout);
+    let mut remaining = length;
+    let mut chunk = [0u8; 8192];
+    while remaining > 0 {
+        let limit = remaining.min(chunk.len() as u64) as usize;
+        let count = reader.read_some(&mut chunk[..limit]).await?;
+        upstream.write_all(&chunk[..count]).await?;
+        remaining -= count as u64;
+    }
+    Ok(())
+}
+
+async fn copy_chunked_body(
+    client: &mut TcpStream,
+    upstream: &mut TcpStream,
+    initial: &[u8],
+    idle_timeout: Duration,
+) -> io::Result<()> {
+    let mut reader = ProxyBodyReader::new(client, initial, idle_timeout);
+    let mut chunk = [0u8; 8192];
+    loop {
+        let line = reader.read_line().await?;
+        let size_text = line.split(|&byte| byte == b';').next().unwrap_or(&[]);
+        let size_text = std::str::from_utf8(size_text).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "proxy request chunk size is invalid",
+            )
+        })?;
+        let size = u64::from_str_radix(size_text.trim(), 16).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "proxy request chunk size is invalid",
+            )
+        })?;
+        upstream.write_all(&line).await?;
+        upstream.write_all(b"\r\n").await?;
+        if size == 0 {
+            loop {
+                let trailer = reader.read_line().await?;
+                upstream.write_all(&trailer).await?;
+                upstream.write_all(b"\r\n").await?;
+                if trailer.is_empty() {
+                    return Ok(());
+                }
+            }
+        }
+        let mut remaining = size;
+        while remaining > 0 {
+            let limit = remaining.min(chunk.len() as u64) as usize;
+            let count = reader.read_some(&mut chunk[..limit]).await?;
+            upstream.write_all(&chunk[..count]).await?;
+            remaining -= count as u64;
+        }
+        let terminator = reader.read_line().await?;
+        if !terminator.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "proxy request chunk is missing its terminating CRLF",
+            ));
+        }
+        upstream.write_all(b"\r\n").await?;
+    }
+}
+
+/// Relay only the request body the client declared, then stop reading the
+/// client. Bytes the client pipelined past the body stay unread and are
+/// dropped with the connection instead of reaching the origin.
+async fn forward_request_body(
+    client: &mut TcpStream,
+    upstream: &mut TcpStream,
+    trailing: &[u8],
+    framing: RequestBodyFraming,
+    idle_timeout: Duration,
+) -> io::Result<()> {
+    match framing {
+        RequestBodyFraming::None => Ok(()),
+        RequestBodyFraming::ContentLength(length) => {
+            copy_exact_body(client, upstream, trailing, length, idle_timeout).await
+        }
+        RequestBodyFraming::Chunked => {
+            copy_chunked_body(client, upstream, trailing, idle_timeout).await
+        }
+    }
+}
+
+/// Copy only upstream -> client under the shared idle timeout. Used for the
+/// response of a single plain-HTTP exchange: the client side is a sink and
+/// is never read again.
+async fn copy_response_with_idle_timeout(
+    upstream: &mut TcpStream,
+    client: &mut TcpStream,
+    idle_timeout: Duration,
+) -> io::Result<u64> {
+    let last_activity_ms = Arc::new(AtomicU64::new(proxy_clock_ms()));
+    let mut upstream = ActivityStream {
+        inner: upstream,
+        last_activity_ms: Arc::clone(&last_activity_ms),
+    };
+    let mut client = ActivityStream {
+        inner: client,
+        last_activity_ms: Arc::clone(&last_activity_ms),
+    };
+    tokio::select! {
+        result = tokio::io::copy(&mut upstream, &mut client) => result,
+        _ = wait_for_tunnel_idle(last_activity_ms, idle_timeout) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "guarded proxy tunnel was idle for too long",
+        )),
+    }
+}
+
+/// Run one plain-HTTP proxy exchange: forward the declared request body, copy
+/// only the response back, then close both sides. The client socket is never
+/// read again on this connection, so a pooling client cannot send a second
+/// request for another host down the first host's tunnel.
+async fn relay_single_http_exchange(
+    client: &mut TcpStream,
+    upstream: &mut TcpStream,
+    trailing: &[u8],
+    framing: RequestBodyFraming,
+    idle_timeout: Duration,
+) -> io::Result<()> {
+    forward_request_body(client, upstream, trailing, framing, idle_timeout).await?;
+    let _ = copy_response_with_idle_timeout(upstream, client, idle_timeout).await;
+    let _ = client.shutdown().await;
+    let _ = upstream.shutdown().await;
+    Ok(())
+}
+
 /// Validate proxy compatibility before accepting an untrusted handoff. We
 /// fail closed rather than silently bypassing a configured proxy or delegating
 /// target DNS resolution to it.
@@ -561,6 +826,11 @@ async fn serve_connection(
     };
     let host = parsed.host_str().unwrap_or_default().to_string();
     let port = parsed.port_or_known_default().unwrap_or(80);
+    let header_lines: Vec<&str> = lines.collect();
+    let Some(framing) = request_body_framing(&header_lines) else {
+        reply_status(&mut client, 400, "Bad Request").await;
+        return Ok(());
+    };
     let mut upstream = match connect_public_with_timeout(&host, port).await {
         Ok(stream) => stream,
         Err(e) => {
@@ -580,7 +850,7 @@ async fn serve_connection(
     };
     let path = if path.is_empty() { "/" } else { &path };
     let mut forwarded = format!("{method} {path} {version}\r\n");
-    for line in lines {
+    for line in &header_lines {
         if line.is_empty() {
             break;
         }
@@ -595,11 +865,14 @@ async fn serve_connection(
     }
     forwarded.push_str("Connection: close\r\n\r\n");
     upstream.write_all(forwarded.as_bytes()).await?;
-    if !trailing.is_empty() {
-        upstream.write_all(&trailing).await?;
-    }
-    let _ =
-        copy_bidirectional_with_idle_timeout(&mut client, &mut upstream, TUNNEL_IDLE_TIMEOUT).await;
+    let _ = relay_single_http_exchange(
+        &mut client,
+        &mut upstream,
+        &trailing,
+        framing,
+        TUNNEL_IDLE_TIMEOUT,
+    )
+    .await;
     Ok(())
 }
 
@@ -819,6 +1092,108 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn plain_http_proxy_connection_never_forwards_a_second_request() {
+        // A guarded plain-HTTP connection carries one request only: the next
+        // request a pooling client writes on the same connection (for another
+        // host, with that host's cookie and Proxy-Authorization) must never
+        // reach the first request's origin.
+        let upstream_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let proxy_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+
+        let upstream = tokio::spawn(async move {
+            let (mut stream, _) = upstream_listener.accept().await.unwrap();
+            let mut received = Vec::new();
+            let mut chunk = [0u8; 512];
+            while !received.windows(4).any(|window| window == b"\r\n\r\n") {
+                let count = stream.read(&mut chunk).await.unwrap();
+                assert!(
+                    count > 0,
+                    "proxy closed before forwarding the first request"
+                );
+                received.extend_from_slice(&chunk[..count]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+                .await
+                .unwrap();
+            // Keep reading: a second request relayed by the proxy would land
+            // here inside this window.
+            loop {
+                match tokio::time::timeout(Duration::from_millis(300), stream.read(&mut chunk))
+                    .await
+                {
+                    Ok(Ok(count)) if count > 0 => received.extend_from_slice(&chunk[..count]),
+                    _ => break,
+                }
+            }
+            received
+        });
+
+        let proxy = tokio::spawn(async move {
+            let (mut client, _) = proxy_listener.accept().await.unwrap();
+            let mut upstream = TcpStream::connect(upstream_addr).await.unwrap();
+            upstream
+                .write_all(
+                    b"GET /first HTTP/1.1\r\nHost: first.example\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let _ = relay_single_http_exchange(
+                &mut client,
+                &mut upstream,
+                &[],
+                RequestBodyFraming::None,
+                Duration::from_secs(5),
+            )
+            .await;
+        });
+
+        let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+        client
+            .write_all(b"GET http://first.example/first HTTP/1.1\r\nHost: first.example\r\n\r\n")
+            .await
+            .unwrap();
+        let expected: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+        let mut response = Vec::new();
+        let mut chunk = [0u8; 256];
+        while response.len() < expected.len() {
+            let count = tokio::time::timeout(Duration::from_secs(5), client.read(&mut chunk))
+                .await
+                .expect("the proxied exchange must relay the upstream response")
+                .unwrap();
+            assert!(
+                count > 0,
+                "proxy closed before relaying the upstream response"
+            );
+            response.extend_from_slice(&chunk[..count]);
+        }
+        assert_eq!(response, expected);
+
+        // The pooled client reuses the connection for a different host.
+        client
+            .write_all(
+                b"GET http://second.example/next HTTP/1.1\r\nHost: second.example\r\nCookie: session=secret\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+
+        let forwarded = upstream.await.unwrap();
+        let text = String::from_utf8_lossy(&forwarded);
+        assert!(
+            text.contains("GET /first HTTP/1.1"),
+            "the first request must reach its origin: {text}"
+        );
+        assert!(
+            !text.contains("second.example"),
+            "a second request on the same proxy connection reached the first origin: {text}"
+        );
+        proxy.await.unwrap();
     }
 
     #[test]

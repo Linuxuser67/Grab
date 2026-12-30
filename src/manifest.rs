@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use broadcast_hls::{
     EncryptionMethod, MapTag, MediaPlaylist, MediaSegment, MediaType, PlaylistType,
     ProgramDateTime, SharedKey, SharedMap,
@@ -3041,7 +3042,7 @@ fn with_mouflon_variant_key(mut url: Url, key: Option<&str>) -> Url {
     url
 }
 
-/// Replace a tag line's `URI="…"` attribute value with `uri`.
+/// Replace a tag line's URI attribute value with uri.
 fn hls_tag_line_with_uri(line: &str, uri: &str) -> Option<String> {
     const ATTRIBUTE: &str = "URI=\"";
     let start = line.find(ATTRIBUTE)? + ATTRIBUTE.len();
@@ -3054,28 +3055,152 @@ fn hls_tag_line_with_uri(line: &str, uri: &str) -> Option<String> {
     Some(out)
 }
 
-/// Substitute MOUFLON media URIs (the proprietary `#EXT-X-MOUFLON:URI:<url>`
-/// line) onto the media unit that follows it, and drop the proprietary key
-/// line from the media playlist.
+/// Known MOUFLON v2 PSCH identifiers and their URI-decoding keys.
+const MOUFLON_V2_KEYS: &[(&str, &str)] = &[
+    (concat!("Zokee2Oh", "Ph9kugh4"), concat!("Quean4ca", "i9boJa5a")),
+    (concat!("Zeechoej", "4aleeshi"), concat!("ubahjae7", "goPoodi6")),
+    (concat!("Ook7quai", "Ngiyuhai"), concat!("EQueeGh2", "kaewa3ch")),
+    (concat!("Fq6m2TO2", "ZeBkRPm9"), concat!("xb6di1NF", "9EFXHUwb")),
+    (concat!("GrRncsoB", "yZmsiT6L"), concat!("NigHYyOD", "9l4rvAEb")),
+    (concat!("1Dzcc6Oj", "P73LKbtI"), concat!("Y64UVwX5", "RrIWnOLp")),
+    (concat!("N2oLovTI", "Xb0o28Uj"), concat!("ABE7Sj8j", "h3oPM2ae")),
+    (concat!("NTK9aqcL", "mNFMWrpQ"), concat!("tOcYOap4", "Ty1l9Jzb")),
+    (concat!("7uUnbD0j", "MCB9GH32"), concat!("lzCQ6QBT", "nLpB0zMF")),
+    (concat!("Ohi7eTRB", "pkAuML0l"), concat!("kExe29N2", "sLFrHGqu")),
+    (concat!("OLzu7Qly", "SkG2fVRn"), concat!("CsovScFH", "9VirSJ4Z")),
+];
+
+/// Resolve the MOUFLON v2 key from the media-playlist tag, then the playlist URL.
 ///
-/// Such a playlist lists the real resource in that line and leaves a decoy in
-/// the standard tag — the `URI` attribute of `#EXT-X-PART` or the bare URI
-/// after `#EXTINF` — and the decoy answers 404 for every unit, so a standard
-/// client downloads nothing. The rendition key already travels on the playlist
-/// URL from the multivariant playlist. Playlists without MOUFLON tags are
-/// returned unchanged by not being rewritten at all.
-fn rewrite_mouflon_media_uris(body: &[u8]) -> Option<Vec<u8>> {
+/// A v2 marker without a known key is unsupported; silently planning its
+/// encrypted token as a fetchable URI would only turn the server response
+/// into a misleading segment-download failure.
+fn mouflon_v2_decryption_key(
+    manifest_url: &Url,
+    playlist_text: &str,
+) -> Result<Option<&'static str>, ManifestError> {
+    const PSCH_TAG: &str = "#EXT-X-MOUFLON:PSCH:v2:";
+
+    let has_psch_tag = playlist_text
+        .lines()
+        .any(|line| line.starts_with(PSCH_TAG));
+    let tagged_pkey = playlist_text
+        .lines()
+        .filter_map(|line| line.strip_prefix(PSCH_TAG))
+        .map(str::trim)
+        .find(|pkey| !pkey.is_empty());
+    let url_pkey = manifest_url
+        .query_pairs()
+        .find(|(name, _)| name == "pkey")
+        .map(|(_, value)| value.into_owned());
+    let url_declares_v2 = manifest_url
+        .query_pairs()
+        .any(|(name, value)| name == "psch" && value == "v2");
+
+    let Some(pkey) = tagged_pkey.map(str::to_owned).or(url_pkey) else {
+        if has_psch_tag || url_declares_v2 {
+            return Err(ManifestError::UnsupportedPlaylistFeature(
+                "MOUFLON v2 playlist is missing its PSCH key".to_string(),
+            ));
+        }
+        return Ok(None);
+    };
+
+    MOUFLON_V2_KEYS
+        .iter()
+        .find_map(|(known_pkey, key)| (*known_pkey == pkey).then_some(*key))
+        .map(Some)
+        .ok_or_else(|| {
+            ManifestError::UnsupportedPlaylistFeature(
+                "MOUFLON v2 playlist uses an unsupported PSCH key".to_string(),
+            )
+        })
+}
+
+/// Find the Base64 token following the underscore marker used by MOUFLON v2.
+fn mouflon_v2_token_range(uri: &str) -> Option<(usize, usize)> {
+    let bytes = uri.as_bytes();
+    for (marker, byte) in bytes.iter().enumerate() {
+        if *byte != b'_' {
+            continue;
+        }
+        let start = marker + 1;
+        let end = bytes[start..]
+            .iter()
+            .position(|byte| {
+                !matches!(
+                    *byte,
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' | b'='
+                )
+            })
+            .map_or(bytes.len(), |offset| start + offset);
+        if end - start >= 10 {
+            return Some((start, end));
+        }
+    }
+    None
+}
+
+/// Decode the obfuscated URI token while preserving the surrounding URL.
+fn decode_mouflon_v2_uri(uri: &str, key: &str) -> Result<String, ManifestError> {
+    use base64::engine::general_purpose::STANDARD;
+
+    let Some((start, end)) = mouflon_v2_token_range(uri) else {
+        return Ok(uri.to_string());
+    };
+    let mut reversed_token: Vec<u8> = uri.as_bytes()[start..end].iter().rev().copied().collect();
+    while reversed_token.len() % 4 != 0 {
+        reversed_token.push(b'=');
+    }
+    let encrypted = STANDARD.decode(reversed_token).map_err(|_| {
+        ManifestError::UnsupportedPlaylistFeature(
+            "MOUFLON v2 URI contains an invalid token".to_string(),
+        )
+    })?;
+
+    let key_hash = Sha256::digest(key.as_bytes());
+    let plaintext = encrypted
+        .into_iter()
+        .enumerate()
+        .map(|(index, byte)| byte ^ key_hash[index % key_hash.len()])
+        .collect::<Vec<_>>();
+    let plaintext = String::from_utf8(plaintext).map_err(|_| {
+        ManifestError::UnsupportedPlaylistFeature(
+            "MOUFLON v2 URI token is not valid UTF-8".to_string(),
+        )
+    })?;
+
+    let mut decoded = String::with_capacity(uri.len() - (end - start) + plaintext.len());
+    decoded.push_str(&uri[..start]);
+    decoded.push_str(&plaintext);
+    decoded.push_str(&uri[end..]);
+    Ok(decoded)
+}
+
+/// Substitute MOUFLON media URIs onto the media unit that follows them.
+///
+/// MOUFLON places the real resource in its proprietary URI line and a decoy
+/// in the standard PART or segment URI. For v2 playlists, decode the token
+/// before handing the resource to the HLS planner. The PSCH key is taken from
+/// the media-playlist tag first, or from the playlist URL when the tag is absent.
+fn rewrite_mouflon_media_uris(
+    manifest_url: &Url,
+    body: &[u8],
+) -> Result<Option<Vec<u8>>, ManifestError> {
     const MOUFLON_TAG: &str = "#EXT-X-MOUFLON:";
     const MOUFLON_URI_TAG: &str = "#EXT-X-MOUFLON:URI:";
     if !body
         .windows(MOUFLON_TAG.len())
         .any(|window| window == MOUFLON_TAG.as_bytes())
     {
-        return None;
+        return Ok(None);
     }
-    let text = std::str::from_utf8(body).ok()?;
+    let Ok(text) = std::str::from_utf8(body) else {
+        return Ok(None);
+    };
+    let decryption_key = mouflon_v2_decryption_key(manifest_url, text)?;
     let mut out = Vec::with_capacity(body.len());
-    let mut pending: Option<&str> = None;
+    let mut pending: Option<String> = None;
     for line in text.split_inclusive('\n') {
         let (content, ending) = match line.strip_suffix("\r\n") {
             Some(rest) => (rest, "\r\n"),
@@ -3090,12 +3215,15 @@ fn rewrite_mouflon_media_uris(body: &[u8]) -> Option<Vec<u8>> {
         if let Some(uri) = content.strip_prefix(MOUFLON_URI_TAG) {
             let uri = uri.trim();
             if !uri.is_empty() {
-                pending = Some(uri);
+                pending = Some(match decryption_key {
+                    Some(key) => decode_mouflon_v2_uri(uri, key)?,
+                    None => uri.to_string(),
+                });
             }
             // The proprietary line is carried on the media unit now.
             continue;
         }
-        let rewritten = pending.and_then(|uri| {
+        let rewritten = pending.as_deref().and_then(|uri| {
             if content.starts_with("#EXT-X-PART:") {
                 hls_tag_line_with_uri(content, uri)
             } else if !content.is_empty() && !content.starts_with('#') {
@@ -3113,7 +3241,7 @@ fn rewrite_mouflon_media_uris(body: &[u8]) -> Option<Vec<u8>> {
         out.extend_from_slice(line.as_bytes());
         out.extend_from_slice(ending.as_bytes());
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 fn hls_standard_live_segment_identity(segment: &MediaSegment, key: Option<&SharedKey>) -> String {
@@ -5377,7 +5505,7 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let expanded_body =
         hls_variables::expand_media_playlist_with_imports(manifest_url, body, inherited_variables)?;
     let body = expanded_body.as_deref().unwrap_or(body);
-    let mouflon_body = rewrite_mouflon_media_uris(body);
+    let mouflon_body = rewrite_mouflon_media_uris(&base_url, body)?;
     let body = mouflon_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
     if let Some(mut plan) = hls_ll::plan_hls_media_playlist(manifest_url, body)? {

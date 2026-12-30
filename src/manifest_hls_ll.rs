@@ -2611,6 +2611,102 @@ segment.ts
     }
 
     #[test]
+    fn restored_rebase_journal_roundtrips_mixed_staged_units_and_gap_parts() {
+        // Older captures use standard staged names for complete segments.
+        // A later LL-HLS window adds part names to the same journal.
+        let initial_journal = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-DISCONTINUITY-SEQUENCE:4
+#EXT-X-MEDIA-SEQUENCE:10
+#EXTINF:1.0,
+segment-10-0123456789abcdef0123456789abcdef.bin
+#EXTINF:0.5,
+segment-ll-00000000000000000011-part-000000-0123456789abcdef0123456789abcdef.bin
+#EXT-X-ENDLIST
+"#;
+        let mut restored = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            initial_journal,
+            crate::manifest::JournalProvenance::StampedClearMap,
+        )
+        .expect("restore a mixed standard and LL-HLS journal");
+        assert!(restored.is_ll_capture());
+
+        let resumed = plan_hls_media_playlist(
+            BASE,
+            br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:7
+#EXT-X-MEDIA-SEQUENCE:20
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="20.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="20.1.m4s",GAP=YES
+#EXT-X-PART:DURATION=0.5,URI="20.2.m4s"
+#EXTINF:1.5,
+20.m4s
+"#,
+        )
+        .expect("plan the LL-HLS window after the journal gap")
+        .expect("LL-HLS planner");
+        let update = restored
+            .prepare_update(&resumed)
+            .expect("prepare the resumed LL-HLS window");
+        assert!(update.rebased_after_journal_gap());
+        assert_eq!(update.missed_source_segments(), Some(8));
+        restored
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit the rebased LL-HLS window");
+
+        let serialized = restored
+            .local_playlist_bytes()
+            .expect("serialize the rebase-committed journal");
+        let round_tripped = HlsLiveAccumulator::from_local_playlist_bytes_provenance(
+            &serialized,
+            crate::manifest::JournalProvenance::StampedClearMap,
+        )
+        .expect("restore the mixed journal with its rebase boundary and GAP part");
+        let round_tripped_playlist = round_tripped
+            .local_playlist
+            .as_ref()
+            .expect("restored mixed LL-HLS journal");
+        assert!(
+            round_tripped_playlist
+                .segments
+                .iter()
+                .any(|segment| segment.gap)
+        );
+        assert_eq!(
+            crate::manifest::hls_discontinuity_epochs(round_tripped_playlist)
+                .expect("restored mixed-journal epochs"),
+            [4, 4, 5, 5, 5]
+        );
+
+        let finalized = crate::manifest::HlsPlan::from_local_capture_with_provenance(
+            BASE,
+            &serialized,
+            crate::manifest::JournalProvenance::StampedClearMap,
+        )
+        .expect("read_local_live_hls_plan must restore the committed journal");
+        assert_eq!(finalized.local_playlist.segments.len(), 4);
+        assert!(
+            finalized
+                .local_playlist
+                .segments
+                .iter()
+                .all(|segment| !segment.gap),
+            "finalization removes retained GAP markers instead of referencing phantom files"
+        );
+        assert_eq!(
+            crate::manifest::hls_discontinuity_epochs(&finalized.local_playlist)
+                .expect("finalized mixed-journal epochs"),
+            [4, 4, 5, 5]
+        );
+    }
+
+    #[test]
     fn ll_restored_gap_rebase_requires_a_decodable_resume_boundary() {
         let initial_body = br#"#EXTM3U
 #EXT-X-VERSION:9

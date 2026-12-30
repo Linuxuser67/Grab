@@ -1400,7 +1400,7 @@ impl HlsLiveUpdate {
         self.new_resource_names.iter().map(String::as_str)
     }
 
-    /// Resource dependencies for each newly added standard-HLS segment.
+    /// Resource dependencies for each newly added complete media segment.
     pub(crate) fn new_segment_resource_names(&self) -> Option<&[Vec<String>]> {
         self.new_segment_resource_names.as_deref()
     }

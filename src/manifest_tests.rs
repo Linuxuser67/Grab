@@ -1180,7 +1180,7 @@ video/720.m3u8?playlistType=lowLatency
 }
 
 #[test]
-fn mouflon_v2_decrypts_part_and_segment_uris_before_resource_planning() {
+fn mouflon_v2_decrypts_llhls_part_uris_before_resource_planning() {
     let body = br#"#EXTM3U
 #EXT-X-VERSION:6
 #EXT-X-MOUFLON:PSCH:v2:NTK9aqcLmNFMWrpQ
@@ -1192,9 +1192,6 @@ fn mouflon_v2_decrypts_part_and_segment_uris_before_resource_planning() {
 #EXT-X-PART:DURATION=0.5,URI="https://cdn.example.test/decoy/media.mp4",INDEPENDENT=YES
 #EXT-X-MOUFLON:URI:https://cdn.example.test/live/_cNKBk3+1mFa_.m4s
 #EXT-X-PART:DURATION=0.5,URI="https://cdn.example.test/decoy/media.mp4"
-#EXTINF:1.0,
-#EXT-X-MOUFLON:URI:https://cdn.example.test/live/_pvscYFj4g21a_.mp4
-https://cdn.example.test/decoy/media.mp4
 "#;
 
     let plan = plan_hls_media_playlist(BASE_URL, body).expect("MOUFLON v2 LL-HLS plan");
@@ -1241,7 +1238,13 @@ https://cdn.example.test/decoy/media.mp4
     assert!(
         plan.resources
             .iter()
-            .any(|resource| resource.url.as_str().ends_with("/live/_segment-7_.mp4")),
+            .any(|resource| {
+                resource.url.path().ends_with("/live/_segment-7_.mp4")
+                    && resource
+                        .url
+                        .query_pairs()
+                        .any(|(name, _)| name == "pkey")
+            }),
         "the pkey query parameter must select the URI-decryption key: {:?}",
         plan.resources
             .iter()

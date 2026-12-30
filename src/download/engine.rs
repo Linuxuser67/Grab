@@ -580,9 +580,7 @@ impl DownloadManager {
                 // never match, so skip them and fall back to Last-Modified.
                 // If both are absent (weak ETag with no Last-Modified), no
                 // If-Range is sent and resume is unvalidated, as before.
-                let validator = if let Some(strong) =
-                    crate::download_fetch::strong_etag(&etag)
-                {
+                let validator = if let Some(strong) = crate::download_fetch::strong_etag(&etag) {
                     Some(strong.to_string())
                 } else {
                     let lm = item.last_modified();

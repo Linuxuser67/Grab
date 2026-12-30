@@ -754,7 +754,12 @@ fn response_status_and_framing(
         .nth(1)
         .and_then(|value| std::str::from_utf8(value).ok())
         .and_then(|value| value.parse::<u16>().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response status is invalid"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "origin response status is invalid",
+            )
+        })?;
     if head_request || (100..200).contains(&status) || matches!(status, 204 | 205 | 304) {
         return Ok((status, ResponseBodyFraming::None));
     }

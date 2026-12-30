@@ -2083,6 +2083,7 @@ pub(super) fn prepare_live_update(
                 .ok_or(ManifestError::LiveSequenceGap)?;
             let first_sequence = first_id.media_sequence();
             let can_rebase = accumulator.restored_from_journal
+                && accumulator.rebased_boundary_index.is_none()
                 && resolved_segments
                     .first()
                     .is_some_and(|segment| !segment.gap)

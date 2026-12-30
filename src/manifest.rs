@@ -1908,6 +1908,7 @@ impl HlsLiveAccumulator {
         let rebased_boundary_index = self.rebased_boundary_index;
         let retained_epochs = self.segment_epochs.as_slice();
         let can_rebase_restored_gap = self.restored_from_journal
+            && rebased_boundary_index.is_none()
             && !snapshot.local_playlist.segments.is_empty()
             && expected_next_sequence
                 .is_some_and(|expected| snapshot.local_playlist.msn.value() > expected)

@@ -486,8 +486,8 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
                         let if_range_val = validator
                             .etag
                             .as_deref()
-                            .filter(|e| !e.starts_with("W/"))
-                            .map(|s| s.to_string())
+                            .and_then(strong_etag)
+                            .map(str::to_string)
                             .or_else(|| validator.last_modified.clone());
                         if let Some(v) = if_range_val {
                             ctx.if_range.set(v);
@@ -2580,7 +2580,7 @@ fn validator_match(
     let candidate = if session.ends_with("GMT") {
         last_modified
     } else {
-        etag.filter(|e| !e.starts_with("W/"))
+        strong_etag(etag)
     };
     match candidate {
         None => ValidatorMatch::Absent,
@@ -2669,6 +2669,11 @@ pub(crate) fn unknown_total_reserve(downloaded: u64) -> u64 {
     downloaded.clamp(MIN_UNKNOWN_TOTAL_RESERVE_BYTES, UNKNOWN_TOTAL_RESERVE_BYTES)
 }
 
+/// Return a strong entity tag; weak tags are not valid If-Range validators.
+pub(crate) fn strong_etag(etag: Option<&str>) -> Option<&str> {
+    etag.filter(|value| !value.starts_with("W/"))
+}
+
 /// Extract the validator from a response: strong ETag preferred, Last-Modified
 /// fallback. Weak ETags are skipped (never valid for If-Range).
 /// Returns the If-Range value to send.
@@ -2684,8 +2689,8 @@ fn response_validators(resp: &DirectResponse) -> (Option<String>, Option<String>
     // If-Range value: strong ETag preferred, Last-Modified fallback.
     let if_range = etag
         .as_deref()
-        .filter(|e| !e.starts_with("W/"))
-        .map(|s| s.to_string())
+        .and_then(strong_etag)
+        .map(str::to_string)
         .or_else(|| last_modified.clone());
     (if_range, etag, last_modified)
 }

@@ -7625,7 +7625,9 @@ mod live_hls_shared_commit_tests {
             .await
             .expect("commit first live HLS snapshot");
         let journal = directory.path().join("local.m3u8");
-        let first_inode = std::fs::metadata(&journal).expect("stat first journal").ino();
+        let first_inode = std::fs::metadata(&journal)
+            .expect("stat first journal")
+            .ino();
 
         let next_update = track
             .accumulator

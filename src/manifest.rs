@@ -2922,11 +2922,20 @@ fn standard_live_playlist_has_sequence_gap(playlist: &MediaPlaylist) -> bool {
 /// Return the first discontinuity boundary following a source-MSN gap.
 /// This anchor permits local DSEQ offsets only for overlaps beginning at or
 /// after the gap; their relative discontinuity pattern must still match.
+fn live_playlist_resource_sequence(segment: &MediaSegment) -> Option<u64> {
+    standard_live_resource_sequence(&segment.uri).or_else(|| {
+        hls_ll::HlsLiveUnitId::from_staged_name(&segment.uri).map(|id| match id {
+            hls_ll::HlsLiveUnitId::Segment(sequence) => sequence,
+            hls_ll::HlsLiveUnitId::Part { media_sequence, .. } => media_sequence,
+        })
+    })
+}
+
 fn standard_live_playlist_rebased_boundary_index(playlist: &MediaPlaylist) -> Option<usize> {
     let mut previous_sequence: Option<u64> = None;
     let mut rebased_boundary = None;
     for (index, segment) in playlist.segments.iter().enumerate() {
-        let source_sequence = standard_live_resource_sequence(&segment.uri);
+        let source_sequence = live_playlist_resource_sequence(segment);
         if segment.discontinuous
             && source_sequence.is_some_and(|sequence| {
                 previous_sequence.is_some_and(|previous| {

@@ -23,6 +23,13 @@ pub(crate) enum HlsLiveUnitId {
 }
 
 impl HlsLiveUnitId {
+    fn media_sequence(&self) -> u64 {
+        match self {
+            Self::Segment(sequence) => *sequence,
+            Self::Part { media_sequence, .. } => *media_sequence,
+        }
+    }
+
     fn is_successor_of(&self, previous: &Self) -> bool {
         match (self, previous) {
             (Self::Segment(current), Self::Segment(previous))
@@ -1742,6 +1749,12 @@ struct LiveUnitDelta {
     referenced_resources: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
+struct LiveUnitDeltaStart {
+    first_index: usize,
+    allow_initial_gap: bool,
+}
+
 fn resolve_live_update_segments(
     existing_segments: &[LocalSegment],
     snapshot_segments: &[LocalSegment],
@@ -1796,10 +1809,11 @@ fn collect_live_unit_delta(
     segments: &[LocalSegment],
     discontinuity_epochs: &[u64],
     classes: &[LiveUnitClass],
-    first_index: usize,
+    start: LiveUnitDeltaStart,
 ) -> Result<LiveUnitDelta, ManifestError> {
     let mut delta = LiveUnitDelta::default();
     let mut saw_new = false;
+    let mut first_new = true;
     let mut last_existing_index = None;
     let mut referenced_resource_set = HashSet::new();
 
@@ -1808,7 +1822,7 @@ fn collect_live_unit_delta(
         .zip(segments)
         .zip(discontinuity_epochs)
         .zip(classes)
-        .skip(first_index)
+        .skip(start.first_index)
     {
         match *class {
             LiveUnitClass::Existing(index) => {
@@ -1847,11 +1861,13 @@ fn collect_live_unit_delta(
                     return Err(ManifestError::LiveUnitOrderChanged);
                 }
                 if let Some(predecessor) = predecessor
+                    && !(start.allow_initial_gap && first_new)
                     && !id.is_successor_of(predecessor)
                 {
                     return Err(ManifestError::LiveSequenceGap);
                 }
                 saw_new = true;
+                first_new = false;
                 delta.new_ids.push(id.clone());
                 delta.new_segments.push(segment.clone());
                 delta.new_discontinuity_epochs.push(*discontinuity_epoch);
@@ -1874,6 +1890,28 @@ fn collect_live_unit_delta(
     }
 
     Ok(delta)
+}
+
+fn translate_live_epoch(
+    source_epoch: u64,
+    mapping: HlsLiveEpochMapping,
+) -> Result<u64, ManifestError> {
+    let offset = source_epoch
+        .checked_sub(mapping.source_base)
+        .ok_or(ManifestError::LiveSequenceGap)?;
+    mapping
+        .local_base
+        .checked_add(offset)
+        .ok_or(ManifestError::DiscontinuitySequenceOverflow)
+}
+
+fn ll_resume_boundary_decodable(id: &HlsLiveUnitId, low_latency: &HlsLowLatencyPlan) -> bool {
+    match id {
+        HlsLiveUnitId::Segment(_) => true,
+        HlsLiveUnitId::Part { part_index, .. } => {
+            *part_index == 0 && low_latency.first_part_independent == Some(true)
+        }
+    }
 }
 
 pub(super) fn prepare_live_update(
@@ -1940,26 +1978,116 @@ pub(super) fn prepare_live_update(
     }
 
     let snapshot_epochs = snapshot.discontinuity_epochs.as_ref();
-    let resolved_segments =
+    if snapshot_epochs.len() != ids.len() {
+        return Err(ManifestError::LiveUnitIdentityInvalid);
+    }
+    let mut resolved_segments =
         resolve_live_update_segments(existing_segments, &snapshot.local_playlist.segments);
+    let mut working_epochs = snapshot_epochs.to_vec();
+    let mut derived_mapping = None;
+    if let Some(index) = existing_index {
+        let first_existing = ids.iter().enumerate().find_map(|(snapshot_index, id)| {
+            index
+                .position(id)
+                .map(|retained_index| (snapshot_index, retained_index))
+        });
+        if let Some((snapshot_index, retained_index)) = first_existing
+            && accumulator
+                .rebased_boundary_index
+                .is_some_and(|boundary| retained_index >= boundary)
+        {
+            let local_base = accumulator
+                .segment_epochs
+                .get(retained_index)
+                .copied()
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+            let mapping = HlsLiveEpochMapping {
+                source_base: snapshot_epochs[snapshot_index],
+                local_base,
+            };
+            for epoch in &mut working_epochs[snapshot_index..] {
+                *epoch = translate_live_epoch(*epoch, mapping)?;
+            }
+            derived_mapping = Some(mapping);
+        } else if accumulator.rebased_boundary_index.is_some()
+            && let Some(mapping) = accumulator.resume_epoch_mapping
+            && let (Some(first_id), Some(last_id)) = (ids.first(), existing_ids.last())
+            && first_id.is_successor_of(last_id)
+        {
+            for epoch in &mut working_epochs {
+                *epoch = translate_live_epoch(*epoch, mapping)?;
+            }
+        }
+    }
     let classes =
-        classify_live_update_units(ids, &resolved_segments, snapshot_epochs, existing_index);
+        classify_live_update_units(ids, &resolved_segments, &working_epochs, existing_index);
     let first_overlap = classes
         .iter()
         .position(|class| !matches!(class, LiveUnitClass::New));
 
     // Ignore a stale prefix before the first retained segment. A snapshot with
-    // no overlap must begin exactly after the retained tail.
+    // no overlap must begin exactly after the retained tail, except for the
+    // one-time restored-journal recovery across a strictly forward gap.
+    let mut rebased_after_journal_gap = false;
+    let mut missed_source_segments = None;
+    let mut resume_epoch_mapping = derived_mapping.or(accumulator.resume_epoch_mapping);
     let first_index = if existing_ids.is_empty() {
         0
     } else if let Some(index) = first_overlap {
         index
     } else {
         let first_id = ids.first().ok_or(ManifestError::LiveSequenceGap)?;
-        if !first_id.is_successor_of(existing_ids.last().ok_or(ManifestError::LiveSequenceGap)?) {
-            return Err(ManifestError::LiveSequenceGap);
+        let last_existing = existing_ids.last().ok_or(ManifestError::LiveSequenceGap)?;
+        if first_id.is_successor_of(last_existing) {
+            0
+        } else {
+            let expected_next_sequence = last_existing
+                .media_sequence()
+                .checked_add(1)
+                .ok_or(ManifestError::LiveSequenceGap)?;
+            let first_sequence = first_id.media_sequence();
+            let can_rebase = accumulator.restored_from_journal
+                && resolved_segments
+                    .first()
+                    .is_some_and(|segment| !segment.gap)
+                && ll_resume_boundary_decodable(first_id, low_latency)
+                && first_sequence > expected_next_sequence;
+            if !can_rebase {
+                return Err(ManifestError::LiveSequenceGap);
+            }
+            let previous_epoch = accumulator
+                .segment_epochs
+                .last()
+                .copied()
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+            let incoming_epoch = working_epochs
+                .first()
+                .copied()
+                .ok_or(ManifestError::UnsupportedPlaylist)?;
+            if incoming_epoch < previous_epoch {
+                return Err(ManifestError::LiveSequenceGap);
+            }
+            // The number of source discontinuities elapsing while paused is
+            // unknowable. Materialize one junction and preserve relative
+            // transitions inside the resumed window, matching standard HLS.
+            let resumed_epoch = previous_epoch
+                .checked_add(1)
+                .ok_or(ManifestError::DiscontinuitySequenceOverflow)?;
+            let mapping = HlsLiveEpochMapping {
+                source_base: incoming_epoch,
+                local_base: resumed_epoch,
+            };
+            for epoch in &mut working_epochs {
+                *epoch = translate_live_epoch(*epoch, mapping)?;
+            }
+            resume_epoch_mapping = Some(mapping);
+            if let Some(first_segment) = resolved_segments.first_mut() {
+                first_segment.discontinuous = true;
+            }
+            rebased_after_journal_gap = true;
+            missed_source_segments = Some(first_sequence - expected_next_sequence);
+            0
         }
-        0
     };
 
     let delta = collect_live_unit_delta(
@@ -1967,9 +2095,12 @@ pub(super) fn prepare_live_update(
         existing_ids,
         ids,
         &resolved_segments,
-        snapshot_epochs,
+        &working_epochs,
         &classes,
-        first_index,
+        LiveUnitDeltaStart {
+            first_index,
+            allow_initial_gap: rebased_after_journal_gap,
+        },
     )?;
 
     let resources_by_name: HashMap<&str, &HlsResource> = snapshot
@@ -2017,14 +2148,14 @@ pub(super) fn prepare_live_update(
         new_segment_resource_names,
         referenced_resources: delta.referenced_resources,
         new_resource_names,
-        missed_source_segments: None,
+        missed_source_segments,
         // LL-HLS staging names encode the media sequence, so the local
         // playlist does not need a separate EXT-X-MEDIA-SEQUENCE base.
         media_sequence: 0,
         target_duration: snapshot.source_target_duration,
         init_map_encrypted: false,
-        rebased_after_journal_gap: false,
-        resume_epoch_mapping: accumulator.resume_epoch_mapping,
+        rebased_after_journal_gap,
+        resume_epoch_mapping,
         kind: HlsLiveUpdateKind::LowLatency {
             new_unit_ids: delta.new_ids,
             standard_segments: segment_only,
@@ -2244,6 +2375,230 @@ segment.ts
                 .count(),
             1,
             "staged FFmpeg input must preserve the LL-HLS discontinuity boundary"
+        );
+    }
+
+    #[test]
+    fn restored_ll_accumulator_rebases_after_window_slides_past_journal() {
+        let initial_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:4
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXTINF:1.0,
+10.m4s
+"#;
+        let initial = plan_hls_media_playlist(BASE, initial_body)
+            .expect("initial LL-HLS snapshot")
+            .expect("LL-HLS planner");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial LL-HLS snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial LL-HLS snapshot");
+        let mut restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize committed LL-HLS capture"),
+        )
+        .expect("restore committed LL-HLS capture before resume");
+
+        // An unchanged poll must not consume the one-time resume allowance.
+        let unchanged = restored
+            .prepare_update(&initial)
+            .expect("unchanged restored LL-HLS snapshot");
+        assert!(unchanged.new_segments.is_empty());
+        assert_eq!(unchanged.missed_source_segments(), None);
+        restored
+            .commit_update_with_budget(unchanged, 0, 0)
+            .expect("commit unchanged restored LL-HLS snapshot");
+
+        let resumed_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:7
+#EXT-X-MEDIA-SEQUENCE:20
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="20.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="20.1.m4s"
+#EXTINF:1.0,
+20.m4s
+"#;
+        let resumed = plan_hls_media_playlist(BASE, resumed_body)
+            .expect("resumed LL-HLS snapshot")
+            .expect("LL-HLS planner");
+        let update = restored
+            .prepare_update(&resumed)
+            .expect("resumed LL-HLS capture must continue from the live edge after a forward gap");
+        assert_eq!(
+            update.missed_source_segments(),
+            Some(9),
+            "source sequences 11 through 19 were missed while paused"
+        );
+        assert_eq!(update.new_segments.len(), 2);
+        restored
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit rebased LL-HLS resume snapshot");
+
+        let captured = restored
+            .local_playlist
+            .as_ref()
+            .expect("committed local LL-HLS playlist");
+        assert_eq!(captured.segments.len(), 3);
+        assert!(
+            captured.segments[1].discontinuous,
+            "the missed-window gap must be materialized on the first resumed part"
+        );
+        assert_eq!(
+            crate::manifest::hls_discontinuity_epochs(captured)
+                .expect("captured LL-HLS segment epochs"),
+            [4, 5, 5]
+        );
+        let serialized = restored
+            .local_playlist_bytes()
+            .expect("serialize rebased LL-HLS capture");
+        let serialized = std::str::from_utf8(&serialized).expect("local playlist is UTF-8");
+        assert!(serialized.contains("#EXT-X-DISCONTINUITY-SEQUENCE:4"));
+        assert_eq!(
+            serialized
+                .lines()
+                .filter(|line| *line == "#EXT-X-DISCONTINUITY")
+                .count(),
+            1,
+            "staged FFmpeg input must preserve the resume discontinuity"
+        );
+
+        let continued_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:7
+#EXT-X-MEDIA-SEQUENCE:20
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="20.0.m4s",INDEPENDENT=YES
+#EXT-X-PART:DURATION=0.5,URI="20.1.m4s"
+#EXTINF:1.0,
+20.m4s
+#EXTINF:1.0,
+21.m4s
+"#;
+        let continued = plan_hls_media_playlist(BASE, continued_body)
+            .expect("continued LL-HLS snapshot")
+            .expect("LL-HLS planner");
+        let update = restored
+            .prepare_update(&continued)
+            .expect("overlapping reload must translate source epochs onto the local timeline");
+        assert_eq!(update.new_segments.len(), 1);
+        restored
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit post-resume LL-HLS sequence");
+        let captured = restored
+            .local_playlist
+            .as_ref()
+            .expect("extended local LL-HLS playlist");
+        assert_eq!(
+            crate::manifest::hls_discontinuity_epochs(captured)
+                .expect("extended LL-HLS segment epochs"),
+            [4, 5, 5, 5]
+        );
+
+        let later_gap = plan_hls_media_playlist(
+            BASE,
+            br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:30
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXTINF:1.0,
+30.m4s
+"#,
+        )
+        .expect("later gap LL-HLS snapshot")
+        .expect("LL-HLS planner");
+        assert_eq!(
+            restored.prepare_update(&later_gap).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a committed resumed LL-HLS unit consumes the one-time journal recovery"
+        );
+    }
+
+    #[test]
+    fn ll_restored_gap_rebase_requires_a_decodable_resume_boundary() {
+        let initial_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXTINF:1.0,
+10.m4s
+"#;
+        let initial = plan_hls_media_playlist(BASE, initial_body)
+            .expect("initial LL-HLS snapshot")
+            .expect("LL-HLS planner");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial LL-HLS snapshot");
+        accumulator
+            .commit_update_with_budget(update, 0, 0)
+            .expect("commit initial LL-HLS snapshot");
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(
+            &accumulator
+                .local_playlist_bytes()
+                .expect("serialize committed LL-HLS capture"),
+        )
+        .expect("restore committed LL-HLS capture");
+
+        let no_independent = plan_hls_media_playlist(
+            BASE,
+            br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:20
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="20.0.m4s"
+#EXT-X-PART:DURATION=0.5,URI="20.1.m4s"
+#EXTINF:1.0,
+20.m4s
+"#,
+        )
+        .expect("non-independent resumed LL-HLS snapshot")
+        .expect("LL-HLS planner");
+        assert_eq!(
+            restored.prepare_update(&no_independent).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a resumed part without INDEPENDENT=YES cannot start the appended capture"
+        );
+
+        let mid_segment = plan_hls_media_playlist(
+            BASE,
+            br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:20
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-PART:DURATION=0.5,URI="20.1.m4s",INDEPENDENT=YES
+#EXTINF:0.5,
+20.m4s
+"#,
+        )
+        .expect("mid-segment resumed LL-HLS snapshot")
+        .expect("LL-HLS planner");
+        assert_eq!(
+            restored.prepare_update(&mid_segment).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a resumed window that starts after part zero cannot be spliced safely"
         );
     }
 

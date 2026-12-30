@@ -1214,7 +1214,8 @@ mod tests {
             let address = listener.local_addr().unwrap();
             (listener, address)
         };
-        let client_connect = tokio::spawn(async move { TcpStream::connect(client_address).await.unwrap() });
+        let client_connect =
+            tokio::spawn(async move { TcpStream::connect(client_address).await.unwrap() });
         let (mut client, _) = client_listener.accept().await.unwrap();
         let mut client_peer = client_connect.await.unwrap();
 

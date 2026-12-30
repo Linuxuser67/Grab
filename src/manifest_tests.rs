@@ -1231,15 +1231,10 @@ https://cdn.example.test/decoy/media.mp4
 
     let plan = plan_hls_media_playlist(&manifest_url, body).expect("MOUFLON v2 media plan");
     assert!(
-        plan.resources
-            .iter()
-            .any(|resource| {
-                resource.url.path().ends_with("/live/_segment-7_.mp4")
-                    && resource
-                        .url
-                        .query_pairs()
-                        .any(|(name, _)| name == "pkey")
-            }),
+        plan.resources.iter().any(|resource| {
+            resource.url.path().ends_with("/live/_segment-7_.mp4")
+                && resource.url.query_pairs().any(|(name, _)| name == "pkey")
+        }),
         "the pkey query parameter must select the URI-decryption key: {:?}",
         plan.resources
             .iter()

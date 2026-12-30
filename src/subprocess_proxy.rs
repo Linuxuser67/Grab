@@ -1203,7 +1203,9 @@ mod tests {
         let origin = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi",
+                )
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1221,11 +1223,7 @@ mod tests {
 
         tokio::time::timeout(
             Duration::from_millis(300),
-            copy_response_with_idle_timeout(
-                &mut upstream,
-                &mut client,
-                Duration::from_millis(200),
-            ),
+            copy_response_with_idle_timeout(&mut upstream, &mut client, Duration::from_millis(200)),
         )
         .await
         .expect("Content-Length must delimit the response before the idle timeout")

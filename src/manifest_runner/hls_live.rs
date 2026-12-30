@@ -3630,8 +3630,6 @@ mod destination_part_tests {
             .expect("destination part is armed");
         destination_part.staging = root.path().to_path_buf();
         destination_part.destination = destination;
-        let mut writers = LiveHlsDestinationPartWriters::default();
-
         recover_staged_live_hls_prefix(&mut track, update, 0, &resumed.playlist_url)
             .await
             .expect("recover the fully staged prefix before Finish");

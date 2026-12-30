@@ -2580,7 +2580,7 @@ fn validator_match(
     let candidate = if session.ends_with("GMT") {
         last_modified
     } else {
-        strong_etag(etag)
+        etag.and_then(strong_etag)
     };
     match candidate {
         None => ValidatorMatch::Absent,

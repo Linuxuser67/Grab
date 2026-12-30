@@ -737,11 +737,11 @@ fn response_status_and_framing(
 ) -> io::Result<(u16, ResponseBodyFraming)> {
     let header_end = header
         .windows(4)
-        .position(|window| window == b"\\r\\n\\r\\n")
+        .position(|window| window == b"\r\n\r\n")
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are incomplete"))?;
-    let mut lines = header[..header_end].split(|byte| *byte == b'\\n');
+    let mut lines = header[..header_end].split(|byte| *byte == b'\n');
     let status_line = lines.next().unwrap_or_default();
-    let status_line = status_line.strip_suffix(b"\\r").unwrap_or(status_line);
+    let status_line = status_line.strip_suffix(b"\r").unwrap_or(status_line);
     let mut status_parts = status_line
         .split(u8::is_ascii_whitespace)
         .filter(|part| !part.is_empty());
@@ -758,7 +758,7 @@ fn response_status_and_framing(
     let mut has_content_length = false;
     let mut transfer_codings: Vec<Vec<u8>> = Vec::new();
     for line in lines {
-        let line = line.strip_suffix(b"\\r").unwrap_or(line);
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() {
             continue;
         }
@@ -844,11 +844,11 @@ fn response_status_and_framing(
 fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
     let header_end = header
         .windows(4)
-        .position(|window| window == b"\\r\\n\\r\\n")
+        .position(|window| window == b"\r\n\r\n")
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are incomplete"))?;
-    let mut lines = header[..header_end].split(|byte| *byte == b'\\n');
+    let mut lines = header[..header_end].split(|byte| *byte == b'\n');
     let status = lines.next().unwrap_or_default();
-    let status = status.strip_suffix(b"\\r").unwrap_or(status);
+    let status = status.strip_suffix(b"\r").unwrap_or(status);
     if status.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -857,7 +857,7 @@ fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
     }
 
     let remaining: Vec<&[u8]> = lines
-        .map(|line| line.strip_suffix(b"\\r").unwrap_or(line))
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
         .collect();
     let mut hop_by_hop: Vec<Vec<u8>> = vec![
         b"connection".to_vec(),
@@ -881,7 +881,7 @@ fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
 
     let mut output = Vec::with_capacity(header.len() + 24);
     output.extend_from_slice(status);
-    output.extend_from_slice(b"\\r\\n");
+    output.extend_from_slice(b"\r\n");
     for line in remaining {
         if line.is_empty() {
             continue;
@@ -894,10 +894,10 @@ fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
         });
         if !is_hop_by_hop {
             output.extend_from_slice(line);
-            output.extend_from_slice(b"\\r\\n");
+            output.extend_from_slice(b"\r\n");
         }
     }
-    output.extend_from_slice(b"Connection: close\\r\\n\\r\\n");
+    output.extend_from_slice(b"Connection: close\r\n\r\n");
     Ok(output)
 }
 

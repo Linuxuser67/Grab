@@ -1179,6 +1179,93 @@ video/720.m3u8?playlistType=lowLatency
     );
 }
 
+#[test]
+fn mouflon_v2_decrypts_part_and_segment_uris_before_resource_planning() {
+    let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MOUFLON:PSCH:v2:NTK9aqcLmNFMWrpQ
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXT-X-MOUFLON:URI:https://cdn.example.test/live/_=YNKBk3+1mFa_.m4s
+#EXT-X-PART:DURATION=0.5,URI="https://cdn.example.test/decoy/media.mp4",INDEPENDENT=YES
+#EXT-X-MOUFLON:URI:https://cdn.example.test/live/_cNKBk3+1mFa_.m4s
+#EXT-X-PART:DURATION=0.5,URI="https://cdn.example.test/decoy/media.mp4"
+#EXTINF:1.0,
+#EXT-X-MOUFLON:URI:https://cdn.example.test/live/_pvscYFj4g21a_.mp4
+https://cdn.example.test/decoy/media.mp4
+"#;
+
+    let plan = plan_hls_media_playlist(BASE_URL, body).expect("MOUFLON v2 LL-HLS plan");
+    let urls: Vec<&str> = plan
+        .resources
+        .iter()
+        .map(|resource| resource.url.as_str())
+        .collect();
+
+    assert!(
+        urls.iter().any(|url| url.ends_with("/live/_part-7.0_.m4s")),
+        "the first part must use its decoded URI: {urls:?}"
+    );
+    assert!(
+        urls.iter().any(|url| url.ends_with("/live/_part-7.1_.m4s")),
+        "the second part must use its decoded URI: {urls:?}"
+    );
+    assert!(
+        urls.iter()
+            .any(|url| url.ends_with("/live/_segment-7_.mp4")),
+        "the complete segment must use its decoded URI: {urls:?}"
+    );
+    assert!(
+        !urls.iter().any(|url| url.contains("decoy")
+            || url.contains("YNKBk3")
+            || url.contains("cNKBk3")
+            || url.contains("pvscYFj")),
+        "neither decoys nor encrypted URI tokens may be planned: {urls:?}"
+    );
+}
+
+#[test]
+fn mouflon_v2_uses_the_playlist_url_pkey_when_the_psch_tag_is_absent() {
+    let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:7
+#EXTINF:2.0,
+#EXT-X-MOUFLON:URI:https://cdn.example.test/live/_pvscYFj4g21a_.mp4
+https://cdn.example.test/decoy/media.mp4
+"#;
+    let manifest_url = format!("{BASE_URL}?pkey={}", concat!("NTK9aqcL", "mNFMWrpQ"));
+
+    let plan = plan_hls_media_playlist(&manifest_url, body).expect("MOUFLON v2 media plan");
+    assert!(
+        plan.resources
+            .iter()
+            .any(|resource| resource.url.as_str().ends_with("/live/segment-7_.mp4")),
+        "the pkey query parameter must select the URI-decryption key: {:?}",
+        plan.resources
+            .iter()
+            .map(|resource| resource.url.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn mouflon_v2_rejects_encrypted_uris_with_an_unknown_pkey() {
+    let body = br#"#EXTM3U
+#EXT-X-MOUFLON:PSCH:v2:UNKNOWN_PKEY
+#EXT-X-TARGETDURATION:2
+#EXTINF:2.0,
+#EXT-X-MOUFLON:URI:https://cdn.example.test/live/_pvscYFj4g21a_.mp4
+https://cdn.example.test/decoy/media.mp4
+"#;
+
+    assert!(matches!(
+        plan_hls_media_playlist(BASE_URL, body),
+        Err(ManifestError::UnsupportedPlaylistFeature(_))
+    ));
+}
+
 /// MOUFLON media playlists carry the real resource in a proprietary line and
 /// a decoy in the standard tag; the decoy answers 404 for every media unit,
 /// so a standard client downloads nothing.

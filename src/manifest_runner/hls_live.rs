@@ -7649,7 +7649,10 @@ mod live_hls_shared_commit_tests {
 
 #[cfg(test)]
 mod live_hls_journal_persist_tests {
-    use super::{LIVE_HLS_JOURNAL_PERSIST_INTERVAL, live_hls_journal_persist_due};
+    use super::{
+        commit_live_hls_update, finish_live_hls_track_destination_writers, load_live_hls_track,
+        live_hls_journal_persist_due, LiveHlsCommitOutcome, LIVE_HLS_JOURNAL_PERSIST_INTERVAL,
+    };
     use std::time::Duration;
 
     #[test]

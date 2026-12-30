@@ -715,13 +715,14 @@ async fn verify_live_snapshot_resources(
 
 async fn recover_staged_live_hls_prefix(
     track: &mut LiveHlsTrack,
+    destination_writers: &mut LiveHlsDestinationPartWriters,
     mut update: crate::manifest::HlsLiveUpdate,
     other_rendition_bytes: u64,
     playlist_url: &Url,
 ) -> Result<(), ManifestRunError> {
     let Some(segment_resources) = update.new_segment_resource_names() else {
-        // LL-HLS has finer-grained unit identity and reconciliation rules;
-        // this recovery path is deliberately limited to standard HLS.
+        // Part-only LL-HLS updates do not provide complete segment-resource
+        // groups that can be recovered as a staged prefix.
         return Ok(());
     };
 
@@ -796,6 +797,7 @@ async fn recover_staged_live_hls_prefix(
         fetched_hls_resource_bytes(&track.directory, &update.resources).await?;
     // Use the shared commit path so a capture-limit refusal preserves the
     // already captured media instead of turning Finish into an error.
+    let rebased_after_journal_gap = update.rebased_after_journal_gap();
     if commit_live_hls_update(
         track,
         update,
@@ -806,6 +808,12 @@ async fn recover_staged_live_hls_prefix(
     .await?
         == LiveHlsCommitOutcome::Committed
     {
+        retire_live_destination_part_after_commit(
+            track,
+            destination_writers,
+            rebased_after_journal_gap,
+        )
+        .await?;
         tracing::info!(
             playlist = %diagnostic_url(playlist_url),
             committed_segments = prefix_len,
@@ -1032,6 +1040,7 @@ async fn apply_live_hls_snapshot_step_inner(
                 if intent == crate::video::StopIntent::Finish {
                     recover_staged_live_hls_prefix(
                         track,
+                        destination_writers,
                         update,
                         other_rendition_bytes,
                         &playlist_url,
@@ -1083,6 +1092,7 @@ async fn apply_live_hls_snapshot_step_inner(
                     if intent == crate::video::StopIntent::Finish {
                         recover_staged_live_hls_prefix(
                             track,
+                            destination_writers,
                             update,
                             other_rendition_bytes,
                             &playlist_url,
@@ -1400,13 +1410,23 @@ async fn apply_live_hls_snapshot_step_inner(
         ResourceFetchOutcome::Complete => {}
         ResourceFetchOutcome::Stopped(intent) => {
             if intent == crate::video::StopIntent::Finish {
-                recover_staged_live_hls_prefix(track, update, other_rendition_bytes, &playlist_url)
-                    .await?;
+                recover_staged_live_hls_prefix(
+                    track,
+                    destination_writers,
+                    update,
+                    other_rendition_bytes,
+                    &playlist_url,
+                )
+                .await?;
                 // `abort` delivered Finish, so appending with it would stop
                 // immediately; keep the recovered prefix visible in dest.
                 let (_append_stop_tx, mut append_abort) = tokio::sync::oneshot::channel();
-                let append_outcome =
-                    append_live_hls_destination_part(track, &mut append_abort).await?;
+                let append_outcome = append_live_hls_destination_part_with_writers(
+                    track,
+                    destination_writers,
+                    &mut append_abort,
+                )
+                .await?;
                 if let Some(append_intent) = append_outcome {
                     return Ok(LiveHlsApplyOutcome::Snapshot(
                         LiveHlsSnapshotOutcome::Stopped(append_intent),
@@ -3628,7 +3648,14 @@ mod destination_part_tests {
             .expect("destination part is armed");
         destination_part.staging = root.path().to_path_buf();
         destination_part.destination = destination;
-        recover_staged_live_hls_prefix(&mut track, update, 0, &resumed.playlist_url)
+        let mut destination_writers = LiveHlsDestinationPartWriters::default();
+        recover_staged_live_hls_prefix(
+            &mut track,
+            &mut destination_writers,
+            update,
+            0,
+            &resumed.playlist_url,
+        )
             .await
             .expect("recover the fully staged prefix before Finish");
 

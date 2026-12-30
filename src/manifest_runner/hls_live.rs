@@ -3656,8 +3656,8 @@ mod destination_part_tests {
             0,
             &resumed.playlist_url,
         )
-            .await
-            .expect("recover the fully staged prefix before Finish");
+        .await
+        .expect("recover the fully staged prefix before Finish");
 
         assert!(
             track.destination_part.is_none(),

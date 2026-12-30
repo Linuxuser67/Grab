@@ -1241,7 +1241,7 @@ https://cdn.example.test/decoy/media.mp4
     assert!(
         plan.resources
             .iter()
-            .any(|resource| resource.url.as_str().ends_with("/live/segment-7_.mp4")),
+            .any(|resource| resource.url.as_str().ends_with("/live/_segment-7_.mp4")),
         "the pkey query parameter must select the URI-decryption key: {:?}",
         plan.resources
             .iter()

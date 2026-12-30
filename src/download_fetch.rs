@@ -4243,3 +4243,15 @@ mod free_space_status_tests {
         assert!(!exceeds(Some(100), 200, Some(8 * mib)));
     }
 }
+
+#[cfg(test)]
+mod strong_etag_tests {
+    use super::strong_etag;
+
+    #[test]
+    fn only_strong_entity_tags_are_usable_for_if_range() {
+        assert_eq!(strong_etag(Some("\"v1\"")), Some("\"v1\""));
+        assert_eq!(strong_etag(Some("W/\"v1\"")), None);
+        assert_eq!(strong_etag(None), None);
+    }
+}

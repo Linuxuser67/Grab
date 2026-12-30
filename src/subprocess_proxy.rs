@@ -738,7 +738,12 @@ fn response_status_and_framing(
     let header_end = header
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are incomplete"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "origin response headers are incomplete",
+            )
+        })?;
     let mut lines = header[..header_end].split(|byte| *byte == b'\n');
     let status_line = lines.next().unwrap_or_default();
     let status_line = status_line.strip_suffix(b"\r").unwrap_or(status_line);
@@ -845,7 +850,12 @@ fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
     let header_end = header
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are incomplete"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "origin response headers are incomplete",
+            )
+        })?;
     let mut lines = header[..header_end].split(|byte| *byte == b'\n');
     let status = lines.next().unwrap_or_default();
     let status = status.strip_suffix(b"\r").unwrap_or(status);

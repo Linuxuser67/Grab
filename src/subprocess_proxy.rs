@@ -691,7 +691,7 @@ async fn read_response_header_with_timeout(
         loop {
             if let Some(end) = received
                 .windows(4)
-                .position(|window| window == b"\\r\\n\\r\\n")
+                .position(|window| window == b"\r\n\r\n")
                 .map(|position| position + 4)
             {
                 if end > MAX_HEADER_BYTES {
@@ -727,7 +727,7 @@ fn response_status_and_framing(
 ) -> io::Result<(u16, ResponseBodyFraming)> {
     let text = std::str::from_utf8(header)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are not ASCII"))?;
-    let mut lines = text.split("\\r\\n");
+    let mut lines = text.split("\r\n");
     let status_line = lines
         .next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response has no status line"))?;
@@ -772,13 +772,13 @@ fn response_status_and_framing(
 fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
     let text = std::str::from_utf8(header)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are not ASCII"))?;
-    let mut lines = text.split("\\r\\n");
+    let mut lines = text.split("\r\n");
     let status = lines
         .next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response has no status line"))?;
     let mut output = String::with_capacity(text.len() + 24);
     output.push_str(status);
-    output.push_str("\\r\\n");
+    output.push_str("\r\n");
     for line in lines {
         if line.is_empty() {
             break;
@@ -790,10 +790,10 @@ fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
         });
         if !is_hop_by_hop {
             output.push_str(line);
-            output.push_str("\\r\\n");
+            output.push_str("\r\n");
         }
     }
-    output.push_str("Connection: close\\r\\n\\r\\n");
+    output.push_str("Connection: close\r\n\r\n");
     Ok(output.into_bytes())
 }
 
@@ -1328,7 +1328,7 @@ mod tests {
             .write_all(b"GET http://first.example/first HTTP/1.1\r\nHost: first.example\r\n\r\n")
             .await
             .unwrap();
-        let expected: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+        let expected: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
         let mut response = Vec::new();
         let mut chunk = [0u8; 256];
         while response.len() < expected.len() {
@@ -1393,13 +1393,13 @@ mod tests {
 
         tokio::time::timeout(
             Duration::from_millis(300),
-            copy_response_with_idle_timeout(&mut upstream, &mut client, Duration::from_millis(200)),
+            copy_response_with_idle_timeout(&mut upstream, &mut client, false, Duration::from_millis(200)),
         )
         .await
         .expect("Content-Length must delimit the response before the idle timeout")
         .expect("a complete framed response should be relayed");
 
-        let expected = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi";
+        let expected = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
         let mut response = vec![0; expected.len()];
         client_peer.read_exact(&mut response).await.unwrap();
         assert_eq!(response, expected);

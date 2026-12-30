@@ -873,7 +873,7 @@ fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
         }
         for token in line[colon + 1..].split(|byte| *byte == b',') {
             let token = trim_ascii_whitespace(token);
-            if !token.is_empty() {
+            if !token.is_empty() && !token.eq_ignore_ascii_case(b"transfer-encoding") {
                 hop_by_hop.push(token.to_ascii_lowercase());
             }
         }

@@ -7712,7 +7712,9 @@ mod live_hls_journal_persist_tests {
         commit_live_hls_update(&mut track, next_update, 188, 0, &next_plan.playlist_url)
             .await
             .expect("commit next live HLS snapshot");
-        let second_inode = std::fs::metadata(&journal).expect("stat second journal").ino();
+        let second_inode = std::fs::metadata(&journal)
+            .expect("stat second journal")
+            .ino();
         assert_eq!(
             first_inode, second_inode,
             "a second update inside the persistence interval must not rewrite the journal"

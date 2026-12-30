@@ -3547,8 +3547,7 @@ mod destination_part_tests {
 10.m4s
 "#;
         let initial = crate::manifest::plan_hls_media_playlist(BASE_URL, initial_body)
-            .expect("plan initial segment-only LL-HLS snapshot")
-            .expect("initial LL-HLS planner");
+            .expect("plan initial segment-only LL-HLS snapshot");
         let mut accumulator = HlsLiveAccumulator::new();
         let initial_update = accumulator
             .prepare_update(&initial)
@@ -3574,8 +3573,7 @@ mod destination_part_tests {
 20.m4s
 "#;
         let resumed = crate::manifest::plan_hls_media_playlist(BASE_URL, resumed_body)
-            .expect("plan resumed segment-only LL-HLS snapshot")
-            .expect("resumed LL-HLS planner");
+            .expect("plan resumed segment-only LL-HLS snapshot");
         assert!(
             resumed
                 .low_latency

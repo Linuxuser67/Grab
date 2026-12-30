@@ -58,6 +58,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.3" type="development" date="2026-12-30">
+      <description>
+        <ul>
+          <li>Live LL-HLS MOUFLON playlists: the proprietary rendition-key line in a media playlist is now stripped alongside the resource URI lines, so low-latency playlists are planned and downloaded natively instead of failing with unsupported HLS playlist feature: #EXT-X-MOUFLON.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.2" type="development" date="2026-12-30">
       <description>
         <ul>

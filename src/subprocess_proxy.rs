@@ -1532,6 +1532,24 @@ mod tests {
     }
 
     #[test]
+    fn response_header_rewrite_preserves_opaque_values_and_removes_hop_by_hop_fields() {
+        let header = b"HTTP/1.1 200 OK\r\nX-Opaque: \x80\r\nConnection: keep-alive, X-Hop\r\nX-Hop: remove\r\nContent-Length: 0\r\n\r\n";
+        let rewritten = response_header_connection_close(header).unwrap();
+
+        assert!(rewritten.contains(&0x80), "opaque header bytes must be preserved");
+        assert!(
+            !rewritten.windows(6).any(|window| window == b"X-Hop:"),
+            "headers nominated by Connection must be removed"
+        );
+        assert!(
+            rewritten
+                .windows(b"Connection: close".len())
+                .any(|window| window == b"Connection: close"),
+            "the downstream connection must be closed after this response"
+        );
+    }
+
+    #[test]
     fn parses_ipv4_and_bracketed_ipv6_authorities() {
         assert_eq!(
             parse_authority("cdn.example:8443", 443),

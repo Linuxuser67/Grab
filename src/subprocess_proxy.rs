@@ -221,6 +221,14 @@ enum RequestBodyFraming {
     Chunked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResponseBodyFraming {
+    None,
+    ContentLength(u64),
+    Chunked,
+    UntilEof,
+}
+
 /// Parse the declared body framing of a plain-HTTP request. Returns `None`
 /// for a conflicting, unparsable, or unsupported declaration so the caller
 /// can refuse the request instead of falling back to a free copy.
@@ -439,8 +447,49 @@ async fn forward_request_body(
 async fn copy_response_with_idle_timeout(
     upstream: &mut TcpStream,
     client: &mut TcpStream,
+    head_request: bool,
     idle_timeout: Duration,
-) -> io::Result<u64> {
+) -> io::Result<()> {
+    let mut initial = Vec::new();
+    loop {
+        let (header, trailing) =
+            read_response_header_with_timeout(upstream, &initial, idle_timeout).await?;
+        let (status, framing) = response_status_and_framing(&header, head_request)?;
+        if (100..200).contains(&status) && status != 101 {
+            client.write_all(&header).await?;
+            initial = trailing;
+            continue;
+        }
+        if status == 101 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "protocol upgrades are not supported by the single-exchange proxy",
+            ));
+        }
+        client
+            .write_all(&response_header_connection_close(&header)?)
+            .await?;
+        return match framing {
+            ResponseBodyFraming::None => Ok(()),
+            ResponseBodyFraming::ContentLength(length) => {
+                copy_exact_body(upstream, client, &trailing, length, idle_timeout).await
+            }
+            ResponseBodyFraming::Chunked => {
+                copy_chunked_body(upstream, client, &trailing, idle_timeout).await
+            }
+            ResponseBodyFraming::UntilEof => {
+                copy_response_body_until_eof(upstream, client, &trailing, idle_timeout).await
+            }
+        };
+    }
+}
+
+async fn copy_response_body_until_eof(
+    upstream: &mut TcpStream,
+    client: &mut TcpStream,
+    trailing: &[u8],
+    idle_timeout: Duration,
+) -> io::Result<()> {
     let last_activity_ms = Arc::new(AtomicU64::new(proxy_clock_ms()));
     let mut upstream = ActivityStream {
         inner: upstream,
@@ -450,8 +499,9 @@ async fn copy_response_with_idle_timeout(
         inner: client,
         last_activity_ms: Arc::clone(&last_activity_ms),
     };
+    client.write_all(trailing).await?;
     tokio::select! {
-        result = tokio::io::copy(&mut upstream, &mut client) => result,
+        result = tokio::io::copy(&mut upstream, &mut client) => result.map(|_| ()),
         _ = wait_for_tunnel_idle(last_activity_ms, idle_timeout) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "guarded proxy tunnel was idle for too long",
@@ -468,10 +518,11 @@ async fn relay_single_http_exchange(
     upstream: &mut TcpStream,
     trailing: &[u8],
     framing: RequestBodyFraming,
+    head_request: bool,
     idle_timeout: Duration,
 ) -> io::Result<()> {
     forward_request_body(client, upstream, trailing, framing, idle_timeout).await?;
-    let _ = copy_response_with_idle_timeout(upstream, client, idle_timeout).await;
+    let _ = copy_response_with_idle_timeout(upstream, client, head_request, idle_timeout).await;
     let _ = client.shutdown().await;
     let _ = upstream.shutdown().await;
     Ok(())
@@ -627,6 +678,123 @@ async fn read_header_with_timeout(
             "proxy request headers timed out",
         )),
     }
+}
+
+async fn read_response_header_with_timeout(
+    stream: &mut TcpStream,
+    initial: &[u8],
+    timeout: Duration,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    tokio::time::timeout(timeout, async {
+        let mut received = initial.to_vec();
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(end) = received
+                .windows(4)
+                .position(|window| window == b"\\r\\n\\r\\n")
+                .map(|position| position + 4)
+            {
+                if end > MAX_HEADER_BYTES {
+                    break;
+                }
+                let trailing = received.split_off(end);
+                return Ok((received, trailing));
+            }
+            if received.len() >= MAX_HEADER_BYTES {
+                break;
+            }
+            let count = stream.read(&mut chunk).await?;
+            if count == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "origin closed before completing response headers",
+                ));
+            }
+            received.extend_from_slice(&chunk[..count]);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "origin response headers exceed limit",
+        ))
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "origin response headers timed out"))?
+}
+
+fn response_status_and_framing(
+    header: &[u8],
+    head_request: bool,
+) -> io::Result<(u16, ResponseBodyFraming)> {
+    let text = std::str::from_utf8(header)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are not ASCII"))?;
+    let mut lines = text.split("\\r\\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response has no status line"))?;
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response status is invalid"))?;
+    if head_request || (100..200).contains(&status) || matches!(status, 204 | 205 | 304) {
+        return Ok((status, ResponseBodyFraming::None));
+    }
+    let header_lines: Vec<&str> = lines.collect();
+    let has_content_length = header_lines.iter().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+    });
+    let has_transfer_encoding = header_lines.iter().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("transfer-encoding"))
+    });
+    if !has_content_length && !has_transfer_encoding {
+        return Ok((status, ResponseBodyFraming::UntilEof));
+    }
+    let framing = request_body_framing(&header_lines).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "origin response has conflicting or unsupported body framing",
+        )
+    })?;
+    Ok((
+        status,
+        match framing {
+            RequestBodyFraming::None => ResponseBodyFraming::None,
+            RequestBodyFraming::ContentLength(length) => {
+                ResponseBodyFraming::ContentLength(length)
+            }
+            RequestBodyFraming::Chunked => ResponseBodyFraming::Chunked,
+        },
+    ))
+}
+
+fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
+    let text = std::str::from_utf8(header)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are not ASCII"))?;
+    let mut lines = text.split("\\r\\n");
+    let status = lines
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response has no status line"))?;
+    let mut output = String::with_capacity(text.len() + 24);
+    output.push_str(status);
+    output.push_str("\\r\\n");
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let is_hop_by_hop = line.split_once(':').is_some_and(|(name, _)| {
+            ["connection", "keep-alive", "proxy-connection"]
+                .iter()
+                .any(|header| name.trim().eq_ignore_ascii_case(header))
+        });
+        if !is_hop_by_hop {
+            output.push_str(line);
+            output.push_str("\\r\\n");
+        }
+    }
+    output.push_str("Connection: close\\r\\n\\r\\n");
+    Ok(output.into_bytes())
 }
 
 fn parse_authority(value: &str, default_port: u16) -> Option<(String, u16)> {
@@ -870,6 +1038,7 @@ async fn serve_connection(
         &mut upstream,
         &trailing,
         framing,
+        method.eq_ignore_ascii_case("HEAD"),
         TUNNEL_IDLE_TIMEOUT,
     )
     .await;
@@ -1148,6 +1317,7 @@ mod tests {
                 &mut upstream,
                 &[],
                 RequestBodyFraming::None,
+                false,
                 Duration::from_secs(5),
             )
             .await;

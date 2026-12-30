@@ -1393,7 +1393,12 @@ mod tests {
 
         tokio::time::timeout(
             Duration::from_millis(300),
-            copy_response_with_idle_timeout(&mut upstream, &mut client, false, Duration::from_millis(200)),
+            copy_response_with_idle_timeout(
+                &mut upstream,
+                &mut client,
+                false,
+                Duration::from_millis(200),
+            ),
         )
         .await
         .expect("Content-Length must delimit the response before the idle timeout")

@@ -310,6 +310,8 @@ pub(super) async fn load_live_hls_track(
         snapshot_at: playlist_received_at,
         last_successful_playlist_at: playlist_received_at,
         last_full_resource_verification: Instant::now(),
+        last_journal_persisted_at: Instant::now(),
+        journal_dirty: false,
         ended: false,
         next_poll_at: None,
         target_duration: plan.source_target_duration,
@@ -359,6 +361,25 @@ fn live_hls_part_poll_delay(part_target: Duration) -> Duration {
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
     let target = live_hls_scheduling_target_duration(target_duration);
     if changed { target } else { target.div_f32(2.0) }
+}
+
+const LIVE_HLS_JOURNAL_PERSIST_INTERVAL: Duration = Duration::from_secs(10);
+
+async fn persist_live_hls_journal(
+    track: &mut LiveHlsTrack,
+    force: bool,
+) -> Result<(), ManifestRunError> {
+    if !track.journal_dirty
+        || (!force && track.last_journal_persisted_at.elapsed() < LIVE_HLS_JOURNAL_PERSIST_INTERVAL)
+    {
+        return Ok(());
+    }
+    write_live_playlist(&track.directory, &track.accumulator)
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    track.last_journal_persisted_at = Instant::now();
+    track.journal_dirty = false;
+    Ok(())
 }
 
 pub(super) async fn write_live_playlist(
@@ -657,9 +678,8 @@ async fn commit_live_hls_update(
         Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
     }
 
-    write_live_playlist(&track.directory, &track.accumulator)
-        .await
-        .map_err(ManifestRunError::Failed)?;
+    track.journal_dirty = true;
+    persist_live_hls_journal(track, false).await?;
     Ok(LiveHlsCommitOutcome::Committed)
 }
 
@@ -2044,6 +2064,7 @@ async fn finish_live_hls_destination_part_writers(
 async fn finish_live_hls_track_destination_writers(
     track: &mut LiveHlsTrack,
 ) -> Result<(), ManifestRunError> {
+    persist_live_hls_journal(track, true).await?;
     finish_live_hls_destination_part_writers(std::mem::take(&mut track.destination_writers)).await
 }
 

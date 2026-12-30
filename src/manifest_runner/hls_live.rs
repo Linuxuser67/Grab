@@ -7605,12 +7605,12 @@ mod live_hls_shared_commit_tests {
         let directory = tempfile::tempdir().expect("create live HLS journal staging");
         let first_plan = crate::manifest::plan_hls_media_playlist(
             "https://origin.example.test/live.m3u8",
-            b"#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:700\\n#EXTINF:4,\\n700.ts\\n",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n",
         )
         .expect("plan first live HLS snapshot");
         let next_plan = crate::manifest::plan_hls_media_playlist(
             "https://origin.example.test/live.m3u8",
-            b"#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-MEDIA-SEQUENCE:700\\n#EXTINF:4,\\n700.ts\\n#EXTINF:4,\\n701.ts\\n",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n",
         )
         .expect("plan next live HLS snapshot");
         let mut track = load_live_hls_track(&first_plan, directory.path())

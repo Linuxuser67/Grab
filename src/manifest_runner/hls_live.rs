@@ -3592,10 +3592,12 @@ mod destination_part_tests {
             "segment-only LL-HLS updates participate in staged-prefix recovery"
         );
 
-        for filename in restored
-            .resource_names()
-            .chain(update.resources.iter().map(|resource| resource.filename.as_str()))
-        {
+        for filename in restored.resource_names().chain(
+            update
+                .resources
+                .iter()
+                .map(|resource| resource.filename.as_str()),
+        ) {
             tokio::fs::write(video_dir.join(filename), b"\0\0\0\x18ftypisom")
                 .await
                 .expect("stage journal and resumed resources");
@@ -3614,13 +3616,9 @@ mod destination_part_tests {
         part.write_all(b"committed-prefix")
             .expect("write destination prefix");
         drop(part);
-        let part_path = crate::manifest_destination::part_path(
-            root.path(),
-            &destination,
-            41,
-            TrackKind::Video,
-        )
-        .expect("resolve owned destination part");
+        let part_path =
+            crate::manifest_destination::part_path(root.path(), &destination, 41, TrackKind::Video)
+                .expect("resolve owned destination part");
 
         let mut track =
             track_with_destination_part(&resumed, TrackFileFormat::Mp4, "video-track.mp4");
@@ -3634,14 +3632,9 @@ mod destination_part_tests {
         destination_part.destination = destination;
         let mut writers = LiveHlsDestinationPartWriters::default();
 
-        recover_staged_live_hls_prefix(
-            &mut track,
-            update,
-            0,
-            &resumed.playlist_url,
-        )
-        .await
-        .expect("recover the fully staged prefix before Finish");
+        recover_staged_live_hls_prefix(&mut track, update, 0, &resumed.playlist_url)
+            .await
+            .expect("recover the fully staged prefix before Finish");
 
         assert!(
             track.destination_part.is_none(),

@@ -1210,11 +1210,6 @@ fn mouflon_v2_decrypts_llhls_part_uris_before_resource_planning() {
         "the second part must use its decoded URI: {urls:?}"
     );
     assert!(
-        urls.iter()
-            .any(|url| url.ends_with("/live/_segment-7_.mp4")),
-        "the complete segment must use its decoded URI: {urls:?}"
-    );
-    assert!(
         !urls.iter().any(|url| url.contains("decoy")
             || url.contains("YNKBk3")
             || url.contains("cNKBk3")

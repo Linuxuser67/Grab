@@ -1185,6 +1185,8 @@ video/720.m3u8?playlistType=lowLatency
 #[test]
 fn mouflon_media_uris_replace_the_decoy_part_and_segment_urls() {
     let body = br#"#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MOUFLON:PSCH:v2:KEYONE0000000000000
 #EXT-X-TARGETDURATION:2
 #EXT-X-MEDIA-SEQUENCE:7
 #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.5

@@ -3039,18 +3039,21 @@ fn hls_tag_line_with_uri(line: &str, uri: &str) -> Option<String> {
 }
 
 /// Substitute MOUFLON media URIs (the proprietary `#EXT-X-MOUFLON:URI:<url>`
-/// line) onto the media unit that follows it.
+/// line) onto the media unit that follows it, and drop the proprietary key
+/// line from the media playlist.
 ///
 /// Such a playlist lists the real resource in that line and leaves a decoy in
 /// the standard tag — the `URI` attribute of `#EXT-X-PART` or the bare URI
 /// after `#EXTINF` — and the decoy answers 404 for every unit, so a standard
-/// client downloads nothing. Playlists without the tag are returned unchanged
-/// by not being rewritten at all.
+/// client downloads nothing. The rendition key already travels on the playlist
+/// URL from the multivariant playlist. Playlists without MOUFLON tags are
+/// returned unchanged by not being rewritten at all.
 fn rewrite_mouflon_media_uris(body: &[u8]) -> Option<Vec<u8>> {
+    const MOUFLON_TAG: &str = "#EXT-X-MOUFLON:";
     const MOUFLON_URI_TAG: &str = "#EXT-X-MOUFLON:URI:";
     if !body
-        .windows(MOUFLON_URI_TAG.len())
-        .any(|window| window == MOUFLON_URI_TAG.as_bytes())
+        .windows(MOUFLON_TAG.len())
+        .any(|window| window == MOUFLON_TAG.as_bytes())
     {
         return None;
     }
@@ -3065,6 +3068,9 @@ fn rewrite_mouflon_media_uris(body: &[u8]) -> Option<Vec<u8>> {
                 None => (line, ""),
             },
         };
+        if content.starts_with("#EXT-X-MOUFLON:PSCH:v2:") {
+            continue;
+        }
         if let Some(uri) = content.strip_prefix(MOUFLON_URI_TAG) {
             let uri = uri.trim();
             if !uri.is_empty() {

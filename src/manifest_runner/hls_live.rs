@@ -7657,8 +7657,9 @@ mod live_hls_shared_commit_tests {
 #[cfg(test)]
 mod live_hls_journal_persist_tests {
     use super::{
-        commit_live_hls_update, finish_live_hls_track_destination_writers, load_live_hls_track,
-        live_hls_journal_persist_due, LIVE_HLS_JOURNAL_PERSIST_INTERVAL,
+        LIVE_HLS_JOURNAL_PERSIST_INTERVAL, commit_live_hls_update,
+        finish_live_hls_track_destination_writers, live_hls_journal_persist_due,
+        load_live_hls_track,
     };
     use std::time::Duration;
 

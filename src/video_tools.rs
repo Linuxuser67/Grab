@@ -934,35 +934,75 @@ mod live_input_allowed_extensions_tests {
     }
 }
 
-static FFMPEG_HLS_CACHE: OnceLock<ProbeCache<PathBuf, bool, ToolProbeError>> = OnceLock::new();
+/// HLS demuxer options that only part of the supported FFmpeg range ships.
+/// Each is looked up in the demuxer help, so an older build is never handed an
+/// option it would reject with "Option not found".
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum HlsDemuxerOption {
+    ExtensionPicky,
+    AllowedSegmentExtensions,
+}
+
+impl HlsDemuxerOption {
+    fn help_name(self) -> &'static str {
+        match self {
+            Self::ExtensionPicky => "extension_picky",
+            Self::AllowedSegmentExtensions => "allowed_segment_extensions",
+        }
+    }
+}
+
+static FFMPEG_HLS_CACHE: OnceLock<ProbeCache<(PathBuf, HlsDemuxerOption), bool, ToolProbeError>> =
+    OnceLock::new();
 
 /// Whether this FFmpeg supports the HLS demuxer's extension_picky option.
 pub(crate) async fn ffmpeg_supports_hls_extension_picky(ffmpeg_bin: &Path) -> bool {
-    let key = ffmpeg_bin.to_path_buf();
+    ffmpeg_supports_hls_option(ffmpeg_bin, HlsDemuxerOption::ExtensionPicky).await
+}
+
+/// Whether this FFmpeg supports the HLS demuxer's allowed_segment_extensions
+/// option. Only newer builds (8.1+) ship it, while the supported floor is
+/// FFmpeg 7.0.0, so it must be probed before it is passed.
+pub(crate) async fn ffmpeg_supports_allowed_segment_extensions(ffmpeg_bin: &Path) -> bool {
+    ffmpeg_supports_hls_option(ffmpeg_bin, HlsDemuxerOption::AllowedSegmentExtensions).await
+}
+
+async fn ffmpeg_supports_hls_option(ffmpeg_bin: &Path, option: HlsDemuxerOption) -> bool {
+    let key = (ffmpeg_bin.to_path_buf(), option);
     if tokio::runtime::Handle::try_current().is_err() {
         return AbortOnDrop(
             crate::runtime::tokio_rt()
-                .spawn(async move { ffmpeg_supports_hls_extension_picky_cached(key).await }),
+                .spawn(async move { ffmpeg_supports_hls_option_cached(key).await }),
         )
         .await
         .unwrap_or(false);
     }
-    ffmpeg_supports_hls_extension_picky_cached(key).await
+    ffmpeg_supports_hls_option_cached(key).await
 }
 
-async fn ffmpeg_supports_hls_extension_picky_cached(key: PathBuf) -> bool {
-    let binary = key.clone();
+async fn ffmpeg_supports_hls_option_cached(key: (PathBuf, HlsDemuxerOption)) -> bool {
+    let binary = key.0.clone();
     let probe_binary = binary.clone();
+    let option = key.1;
     FFMPEG_HLS_CACHE
         .get_or_init(ProbeCache::new)
         .get_or_probe(key, &binary, FAILED_PROBE_CACHE_TTL, || async move {
-            probe_ffmpeg_hls_extension_picky(&probe_binary).await
+            probe_ffmpeg_hls_option(&probe_binary, option).await
         })
         .await
         .unwrap_or(false)
 }
 
-async fn probe_ffmpeg_hls_extension_picky(ffmpeg_bin: &Path) -> Result<bool, ToolProbeError> {
+async fn probe_ffmpeg_hls_option(
+    ffmpeg_bin: &Path,
+    option: HlsDemuxerOption,
+) -> Result<bool, ToolProbeError> {
+    Ok(ffmpeg_hls_demuxer_help(ffmpeg_bin)
+        .await?
+        .contains(option.help_name()))
+}
+
+async fn ffmpeg_hls_demuxer_help(ffmpeg_bin: &Path) -> Result<String, ToolProbeError> {
     use std::process::Stdio;
     // Resolve a relative executable before changing the working directory.
     let ffmpeg_bin = if ffmpeg_bin.is_absolute() {
@@ -1010,12 +1050,11 @@ async fn probe_ffmpeg_hls_extension_picky(ffmpeg_bin: &Path) -> Result<bool, Too
     if !status.success() {
         return Err(ToolProbeError::FailedExit);
     }
-    let help = format!(
+    Ok(format!(
         "{}{}",
         String::from_utf8_lossy(&stdout),
         String::from_utf8_lossy(&stderr)
-    );
-    Ok(help.contains("extension_picky"))
+    ))
 }
 
 /// `--postprocessor-args` value moving the moov atom to the front of merged
@@ -3090,10 +3129,16 @@ mod tests {
         );
 
         assert!(
-            probe_ffmpeg_hls_extension_picky(&binary)
+            probe_ffmpeg_hls_option(&binary, HlsDemuxerOption::ExtensionPicky)
                 .await
                 .expect("fake FFmpeg feature probe"),
             "the fake binary advertises extension_picky"
+        );
+        assert!(
+            !probe_ffmpeg_hls_option(&binary, HlsDemuxerOption::AllowedSegmentExtensions)
+                .await
+                .expect("fake FFmpeg feature probe"),
+            "help without the option must not report it as supported"
         );
         let actual = std::fs::read_to_string(&working_directory).unwrap();
         assert_eq!(
@@ -3114,7 +3159,11 @@ mod tests {
             Err(ToolProbeError::Spawn(detail)) if !detail.is_empty()
         ));
         assert!(matches!(
-            probe_ffmpeg_hls_extension_picky(&binary).await,
+            probe_ffmpeg_hls_option(&binary, HlsDemuxerOption::ExtensionPicky).await,
+            Err(ToolProbeError::Spawn(detail)) if !detail.is_empty()
+        ));
+        assert!(matches!(
+            probe_ffmpeg_hls_option(&binary, HlsDemuxerOption::AllowedSegmentExtensions).await,
             Err(ToolProbeError::Spawn(detail)) if !detail.is_empty()
         ));
     }

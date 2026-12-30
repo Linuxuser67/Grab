@@ -7115,7 +7115,7 @@ fn append_mux_input(
     }
 }
 
-fn add_hls_staging_options(command: &mut tokio::process::Command) {
+async fn add_hls_staging_options(command: &mut tokio::process::Command, ffmpeg_bin: &Path) {
     // Every HLS child URI is rewritten to a generated, single-component
     // .bin staging name. Permit .m3u8 for FFmpeg to reopen the growing local
     // playlist, but keep actual segment/resource extensions restricted to .bin.
@@ -7124,11 +7124,15 @@ fn add_hls_staging_options(command: &mut tokio::process::Command) {
         "file,crypto",
         "-allowed_extensions",
         "m3u8,bin",
-        "-allowed_segment_extensions",
-        "bin",
-        "-extension_picky",
-        "0",
     ]);
+    // The demuxer only learned allowed_segment_extensions in FFmpeg 8.1, while
+    // the supported floor is 7.0.0 and such a build aborts the mux with
+    // "Option not found". Without it the generated .bin child names plus the
+    // extension whitelist above still bound what the demuxer may open.
+    if crate::video_tools::ffmpeg_supports_allowed_segment_extensions(ffmpeg_bin).await {
+        command.args(["-allowed_segment_extensions", "bin"]);
+    }
+    command.args(["-extension_picky", "0"]);
 }
 
 /// Create a finite copy of a growing local HLS playlist for timestamp probing.
@@ -7237,7 +7241,7 @@ async fn probe_first_video_pts(
         let ffprobe = ffmpeg.with_file_name("ffprobe");
         let mut command = tokio::process::Command::new(&ffprobe);
         if is_hls_playlist_input(probe_input) {
-            add_hls_staging_options(&mut command);
+            add_hls_staging_options(&mut command, ffmpeg).await;
         } else {
             // Prefer the caller's plumbed demuxer: destination-part inputs
             // carry no container extension, so deriving from the name
@@ -7591,7 +7595,7 @@ async fn run_ffmpeg_with_offsets_timeout(
     );
     let mut command = tokio::process::Command::new(ffmpeg);
     if is_hls_playlist_input(video_input.path) {
-        add_hls_staging_options(&mut command);
+        add_hls_staging_options(&mut command, ffmpeg).await;
         if overwrite_output {
             add_hls_incremental_reload_options(&mut command);
         }
@@ -7611,7 +7615,7 @@ async fn run_ffmpeg_with_offsets_timeout(
     // below preserves them; there is no separate subtitle playlist to fetch.
     if let Some(audio_input) = audio_input {
         if is_hls_playlist_input(audio_input.path) {
-            add_hls_staging_options(&mut command);
+            add_hls_staging_options(&mut command, ffmpeg).await;
             if overwrite_output {
                 add_hls_incremental_reload_options(&mut command);
             }
@@ -7623,7 +7627,7 @@ async fn run_ffmpeg_with_offsets_timeout(
     }
     if let Some(subtitle_input) = subtitles.input {
         if is_hls_playlist_input(subtitle_input) {
-            add_hls_staging_options(&mut command);
+            add_hls_staging_options(&mut command, ffmpeg).await;
         }
         if subtitles.align_to_video_start
             && let Some(video_start_pts) = preserved_video_start_pts

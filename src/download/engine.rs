@@ -581,7 +581,7 @@ impl DownloadManager {
                 // If both are absent (weak ETag with no Last-Modified), no
                 // If-Range is sent and resume is unvalidated, as before.
                 let validator = if let Some(strong) =
-                    crate::download_fetch::strong_etag((!etag.is_empty()).then_some(etag.as_str()))
+                    crate::download_fetch::strong_etag(&etag)
                 {
                     Some(strong.to_string())
                 } else {

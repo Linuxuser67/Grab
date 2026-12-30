@@ -1216,7 +1216,7 @@ mod tests {
         };
         let client_connect = tokio::spawn(async move { TcpStream::connect(client_address).await.unwrap() });
         let (mut client, _) = client_listener.accept().await.unwrap();
-        let _client_peer = client_connect.await.unwrap();
+        let mut client_peer = client_connect.await.unwrap();
 
         tokio::time::timeout(
             Duration::from_millis(300),
@@ -1230,10 +1230,10 @@ mod tests {
         .expect("Content-Length must delimit the response before the idle timeout")
         .expect("a complete framed response should be relayed");
 
-        let mut response = vec![0; 64];
-        let count = client.read(&mut response).await.unwrap();
-        assert!(count > 0, "the response bytes must reach the client");
-        assert!(String::from_utf8_lossy(&response[..count]).ends_with("hi"));
+        let expected = b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: keep-alive\\r\\n\\r\\nhi";
+        let mut response = vec![0; expected.len()];
+        client_peer.read_exact(&mut response).await.unwrap();
+        assert_eq!(response, expected);
         origin.await.unwrap();
     }
 

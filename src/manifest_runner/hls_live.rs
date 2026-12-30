@@ -7675,7 +7675,11 @@ mod live_hls_journal_persist_tests {
             Some(LIVE_HLS_JOURNAL_PERSIST_INTERVAL),
             false
         ));
-        assert!(live_hls_journal_persist_due(true, Some(Duration::ZERO), true));
+        assert!(live_hls_journal_persist_due(
+            true,
+            Some(Duration::ZERO),
+            true
+        ));
         assert!(!live_hls_journal_persist_due(
             false,
             Some(Duration::from_secs(60)),

@@ -7723,6 +7723,11 @@ mod live_hls_journal_persist_tests {
         let first_inode = std::fs::metadata(&journal)
             .expect("stat first journal")
             .ino();
+        let first_snapshot = tokio::fs::read_to_string(&journal)
+            .await
+            .expect("read first persisted snapshot");
+        assert!(first_snapshot.contains("700.ts"));
+        assert!(!first_snapshot.contains("701.ts"));
 
         let next_update = track
             .accumulator
@@ -7734,6 +7739,13 @@ mod live_hls_journal_persist_tests {
         let second_inode = std::fs::metadata(&journal)
             .expect("stat second journal")
             .ino();
+        let throttled_snapshot = tokio::fs::read_to_string(&journal)
+            .await
+            .expect("read throttled journal snapshot");
+        assert!(
+            !throttled_snapshot.contains("701.ts"),
+            "the unpersisted update must remain in memory until the next journal flush"
+        );
         assert_eq!(
             first_inode, second_inode,
             "a second update inside the persistence interval must not rewrite the journal"
@@ -7745,6 +7757,10 @@ mod live_hls_journal_persist_tests {
         let final_inode = std::fs::metadata(&journal)
             .expect("stat finalized journal")
             .ino();
+        let final_snapshot = tokio::fs::read_to_string(&journal)
+            .await
+            .expect("read finalized journal snapshot");
+        assert!(final_snapshot.contains("701.ts"));
         assert_ne!(
             second_inode, final_inode,
             "track finalization must flush the pending journal snapshot"

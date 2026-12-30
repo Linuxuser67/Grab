@@ -2446,7 +2446,7 @@ segment.ts
             .commit_update_with_budget(update, 0, 0)
             .expect("commit rebased LL-HLS resume snapshot");
 
-        let captured = restored
+        let captured = round_tripped
             .local_playlist
             .as_ref()
             .expect("committed local LL-HLS playlist");
@@ -2464,6 +2464,21 @@ segment.ts
             .local_playlist_bytes()
             .expect("serialize rebased LL-HLS capture");
         let serialized = std::str::from_utf8(&serialized).expect("local playlist is UTF-8");
+        // A fresh restore must recover the rebase boundary from the journal,
+        // without relying on the in-memory resume mapping.
+        let mut round_tripped = HlsLiveAccumulator::from_local_playlist_bytes(serialized.as_bytes())
+            .expect("restore the rebase-committed journal");
+        let round_tripped_playlist = round_tripped
+            .local_playlist
+            .as_ref()
+            .expect("restored local LL-HLS playlist");
+        assert_eq!(
+            crate::manifest::hls_discontinuity_epochs(round_tripped_playlist)
+                .expect("restored discontinuity epochs"),
+            [4, 5, 5]
+        );
+        assert!(round_tripped.is_ll_capture());
+
         assert!(serialized.contains("#EXT-X-DISCONTINUITY-SEQUENCE:4"));
         assert_eq!(
             serialized
@@ -2492,11 +2507,11 @@ segment.ts
         let continued = plan_hls_media_playlist(BASE, continued_body)
             .expect("continued LL-HLS snapshot")
             .expect("LL-HLS planner");
-        let update = restored
+        let update = round_tripped
             .prepare_update(&continued)
             .expect("overlapping reload must translate source epochs onto the local timeline");
         assert_eq!(update.new_segments.len(), 1);
-        restored
+        round_tripped
             .commit_update_with_budget(update, 0, 0)
             .expect("commit post-resume LL-HLS sequence");
         let captured = restored
@@ -2524,7 +2539,7 @@ segment.ts
         .expect("later gap LL-HLS snapshot")
         .expect("LL-HLS planner");
         assert_eq!(
-            restored.prepare_update(&later_gap).err(),
+            round_tripped.prepare_update(&later_gap).err(),
             Some(ManifestError::LiveSequenceGap),
             "a committed resumed LL-HLS unit consumes the one-time journal recovery"
         );

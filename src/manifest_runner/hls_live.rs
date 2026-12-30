@@ -1345,10 +1345,7 @@ async fn apply_live_hls_snapshot_step_inner(
             notify_missed_source_segments(tx, &playlist_url, missed_segments);
         }
         track.last_successful_playlist_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
-        if track.destination_part.is_some() && track.accumulator.has_retained_gap_segment() {
-            finish_live_hls_destination_part_writers(std::mem::take(destination_writers)).await?;
-            retire_live_destination_part(track).await;
-        }
+        retire_live_destination_part_after_commit(track, destination_writers, false).await?;
         track.playlist_url = playlist_url;
         track.ended = end_list;
         track.next_poll_at = next_poll_at;
@@ -1524,10 +1521,7 @@ async fn apply_live_hls_snapshot_step_inner(
     // A gap arriving after a destination part was armed can no longer be
     // byte-appended (gap units have no file): retire to staged-playlist
     // output instead of failing the capture.
-    if track.destination_part.is_some() && track.accumulator.has_retained_gap_segment() {
-        finish_live_hls_destination_part_writers(std::mem::take(destination_writers)).await?;
-        retire_live_destination_part(track).await;
-    }
+    retire_live_destination_part_after_commit(track, destination_writers, false).await?;
     if let Some(intent) =
         append_live_hls_destination_part_with_writers(track, destination_writers, abort).await?
     {
@@ -1817,6 +1811,18 @@ async fn retire_live_destination_part(track: &mut LiveHlsTrack) {
             );
         }
     }
+}
+
+async fn retire_live_destination_part_after_commit(
+    track: &mut LiveHlsTrack,
+    destination_writers: &mut LiveHlsDestinationPartWriters,
+    _rebased_after_journal_gap: bool,
+) -> Result<(), ManifestRunError> {
+    if track.destination_part.is_some() && track.accumulator.has_retained_gap_segment() {
+        finish_live_hls_destination_part_writers(std::mem::take(destination_writers)).await?;
+        retire_live_destination_part(track).await;
+    }
+    Ok(())
 }
 
 fn live_hls_track_uses_plain_mpegts_resource_plan(track: &LiveHlsTrack) -> bool {
@@ -3446,6 +3452,68 @@ mod destination_part_tests {
             }),
             destination_writers: LiveHlsDestinationPartWriters::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn journal_rebase_retires_an_armed_fmp4_destination_part() {
+        let root = tempfile::tempdir().expect("create destination staging");
+        let video_dir = root.path().join("video");
+        std::fs::create_dir_all(&video_dir).expect("create video staging");
+        let destination = root.path().join("recording.mp4");
+        crate::manifest_destination::ensure_plan(root.path(), &destination, 41, false, false)
+            .expect("create destination plan");
+        let mut part = crate::manifest_destination::open_owned_part(
+            root.path(),
+            &destination,
+            41,
+            TrackKind::Video,
+        )
+        .expect("open owned destination part");
+        use std::io::Write as _;
+        part.write_all(b"committed-prefix").expect("write destination prefix");
+        drop(part);
+        let part_path = crate::manifest_destination::part_path(
+            root.path(),
+            &destination,
+            41,
+            TrackKind::Video,
+        )
+        .expect("resolve owned destination part");
+        assert!(part_path.exists());
+
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nsegment.m4s\n",
+        )
+        .expect("plan single-init fMP4 capture");
+        let mut track =
+            track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
+        track.directory = video_dir;
+        let destination_part = track
+            .destination_part
+            .as_mut()
+            .expect("destination part is armed");
+        destination_part.staging = root.path().to_path_buf();
+        destination_part.destination = destination.clone();
+        let mut writers = LiveHlsDestinationPartWriters::default();
+
+        retire_live_destination_part_after_commit(&mut track, &mut writers, false)
+            .await
+            .expect("a normal commit keeps the destination part armed");
+        assert!(track.destination_part.is_some());
+        assert!(part_path.exists());
+
+        retire_live_destination_part_after_commit(&mut track, &mut writers, true)
+            .await
+            .expect("a rebase commit retires the destination part");
+        assert!(
+            track.destination_part.is_none(),
+            "a rebase boundary must switch the capture to staged-playlist output"
+        );
+        assert!(
+            !part_path.exists(),
+            "retiring the destination part removes its committed prefix"
+        );
     }
 
     #[test]

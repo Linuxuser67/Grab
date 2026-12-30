@@ -1196,6 +1196,44 @@ mod tests {
         proxy.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn content_length_response_finishes_without_waiting_for_origin_eof() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: keep-alive\\r\\n\\r\\nhi",
+                )
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        });
+        let mut upstream = TcpStream::connect(address).await.unwrap();
+        let client_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let client_address = client_listener.local_addr().unwrap();
+        let client_connect =
+            tokio::spawn(async move { TcpStream::connect(client_address).await.unwrap() });
+        let (mut client, _) = client_listener.accept().await.unwrap();
+        let mut client_peer = client_connect.await.unwrap();
+
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            copy_response_with_idle_timeout(&mut upstream, &mut client, Duration::from_millis(200)),
+        )
+        .await
+        .expect("Content-Length must delimit the response before the idle timeout")
+        .expect("a complete framed response should be relayed");
+
+        let expected =
+            b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: keep-alive\\r\\n\\r\\nhi";
+        let mut response = vec![0; expected.len()];
+        client_peer.read_exact(&mut response).await.unwrap();
+        assert_eq!(response, expected);
+        origin.await.unwrap();
+    }
+
     #[test]
     fn parses_ipv4_and_bracketed_ipv6_authorities() {
         assert_eq!(

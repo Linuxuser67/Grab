@@ -1328,7 +1328,8 @@ mod tests {
             .write_all(b"GET http://first.example/first HTTP/1.1\r\nHost: first.example\r\n\r\n")
             .await
             .unwrap();
-        let expected: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
+        let expected: &[u8] =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
         let mut response = Vec::new();
         let mut chunk = [0u8; 256];
         while response.len() < expected.len() {

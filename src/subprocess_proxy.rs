@@ -721,80 +721,184 @@ async fn read_response_header_with_timeout(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "origin response headers timed out"))?
 }
 
+fn trim_ascii_whitespace(mut value: &[u8]) -> &[u8] {
+    while value.first().is_some_and(u8::is_ascii_whitespace) {
+        value = &value[1..];
+    }
+    while value.last().is_some_and(u8::is_ascii_whitespace) {
+        value = &value[..value.len() - 1];
+    }
+    value
+}
+
 fn response_status_and_framing(
     header: &[u8],
     head_request: bool,
 ) -> io::Result<(u16, ResponseBodyFraming)> {
-    let text = std::str::from_utf8(header)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are not ASCII"))?;
-    let mut lines = text.split("\r\n");
-    let status_line = lines
-        .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response has no status line"))?;
-    let status = status_line
-        .split_whitespace()
+    let header_end = header
+        .windows(4)
+        .position(|window| window == b"\\r\\n\\r\\n")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are incomplete"))?;
+    let mut lines = header[..header_end].split(|byte| *byte == b'\\n');
+    let status_line = lines.next().unwrap_or_default();
+    let status_line = status_line.strip_suffix(b"\\r").unwrap_or(status_line);
+    let mut status_parts = status_line
+        .split(u8::is_ascii_whitespace)
+        .filter(|part| !part.is_empty());
+    let status = status_parts
         .nth(1)
+        .and_then(|value| std::str::from_utf8(value).ok())
         .and_then(|value| value.parse::<u16>().ok())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response status is invalid"))?;
     if head_request || (100..200).contains(&status) || matches!(status, 204 | 205 | 304) {
         return Ok((status, ResponseBodyFraming::None));
     }
-    let header_lines: Vec<&str> = lines.collect();
-    let has_content_length = header_lines.iter().any(|line| {
-        line.split_once(':')
-            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
-    });
-    let has_transfer_encoding = header_lines.iter().any(|line| {
-        line.split_once(':')
-            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("transfer-encoding"))
-    });
-    if !has_content_length && !has_transfer_encoding {
+
+    let mut content_length = None;
+    let mut has_content_length = false;
+    let mut transfer_codings: Vec<Vec<u8>> = Vec::new();
+    for line in lines {
+        let line = line.strip_suffix(b"\\r").unwrap_or(line);
+        if line.is_empty() {
+            continue;
+        }
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+            continue;
+        };
+        let name = trim_ascii_whitespace(&line[..colon]);
+        let value = trim_ascii_whitespace(&line[colon + 1..]);
+        if name.eq_ignore_ascii_case(b"content-length") {
+            has_content_length = true;
+            for item in value.split(|byte| *byte == b',') {
+                let length = std::str::from_utf8(trim_ascii_whitespace(item))
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "origin response Content-Length is invalid",
+                        )
+                    })?;
+                if content_length.is_some_and(|existing| existing != length) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "origin response has conflicting Content-Length values",
+                    ));
+                }
+                content_length = Some(length);
+            }
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            for coding in value.split(|byte| *byte == b',') {
+                let coding = trim_ascii_whitespace(coding);
+                if coding.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "origin response Transfer-Encoding is empty",
+                    ));
+                }
+                transfer_codings.push(coding.to_ascii_lowercase());
+            }
+        }
+    }
+
+    if has_content_length && !transfer_codings.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "origin response declares both Content-Length and Transfer-Encoding",
+        ));
+    }
+    if !transfer_codings.is_empty() {
+        let chunked_count = transfer_codings
+            .iter()
+            .filter(|coding| coding.as_slice().eq_ignore_ascii_case(b"chunked"))
+            .count();
+        if chunked_count > 1
+            || (chunked_count == 1
+                && !transfer_codings
+                    .last()
+                    .is_some_and(|coding| coding.as_slice().eq_ignore_ascii_case(b"chunked")))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "origin response has invalid chunked transfer coding order",
+            ));
+        }
+        if chunked_count == 1 {
+            return Ok((status, ResponseBodyFraming::Chunked));
+        }
         return Ok((status, ResponseBodyFraming::UntilEof));
     }
-    let framing = request_body_framing(&header_lines).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "origin response has conflicting or unsupported body framing",
-        )
-    })?;
-    Ok((
-        status,
-        match framing {
-            RequestBodyFraming::None => ResponseBodyFraming::None,
-            RequestBodyFraming::ContentLength(length) => {
+    if let Some(length) = content_length {
+        return Ok((
+            status,
+            if length == 0 {
+                ResponseBodyFraming::None
+            } else {
                 ResponseBodyFraming::ContentLength(length)
-            }
-            RequestBodyFraming::Chunked => ResponseBodyFraming::Chunked,
-        },
-    ))
+            },
+        ));
+    }
+    Ok((status, ResponseBodyFraming::UntilEof))
 }
 
 fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
-    let text = std::str::from_utf8(header)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are not ASCII"))?;
-    let mut lines = text.split("\r\n");
-    let status = lines
-        .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response has no status line"))?;
-    let mut output = String::with_capacity(text.len() + 24);
-    output.push_str(status);
-    output.push_str("\r\n");
-    for line in lines {
-        if line.is_empty() {
-            break;
+    let header_end = header
+        .windows(4)
+        .position(|window| window == b"\\r\\n\\r\\n")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "origin response headers are incomplete"))?;
+    let mut lines = header[..header_end].split(|byte| *byte == b'\\n');
+    let status = lines.next().unwrap_or_default();
+    let status = status.strip_suffix(b"\\r").unwrap_or(status);
+    if status.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "origin response has no status line",
+        ));
+    }
+
+    let remaining: Vec<&[u8]> = lines
+        .map(|line| line.strip_suffix(b"\\r").unwrap_or(line))
+        .collect();
+    let mut hop_by_hop: Vec<Vec<u8>> = vec![
+        b"connection".to_vec(),
+        b"keep-alive".to_vec(),
+        b"proxy-connection".to_vec(),
+    ];
+    for line in &remaining {
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+            continue;
+        };
+        if !trim_ascii_whitespace(&line[..colon]).eq_ignore_ascii_case(b"connection") {
+            continue;
         }
-        let is_hop_by_hop = line.split_once(':').is_some_and(|(name, _)| {
-            ["connection", "keep-alive", "proxy-connection"]
-                .iter()
-                .any(|header| name.trim().eq_ignore_ascii_case(header))
-        });
-        if !is_hop_by_hop {
-            output.push_str(line);
-            output.push_str("\r\n");
+        for token in line[colon + 1..].split(|byte| *byte == b',') {
+            let token = trim_ascii_whitespace(token);
+            if !token.is_empty() {
+                hop_by_hop.push(token.to_ascii_lowercase());
+            }
         }
     }
-    output.push_str("Connection: close\r\n\r\n");
-    Ok(output.into_bytes())
+
+    let mut output = Vec::with_capacity(header.len() + 24);
+    output.extend_from_slice(status);
+    output.extend_from_slice(b"\\r\\n");
+    for line in remaining {
+        if line.is_empty() {
+            continue;
+        }
+        let is_hop_by_hop = line.iter().position(|byte| *byte == b':').is_some_and(|colon| {
+            let name = trim_ascii_whitespace(&line[..colon]);
+            hop_by_hop
+                .iter()
+                .any(|header| header.as_slice().eq_ignore_ascii_case(name))
+        });
+        if !is_hop_by_hop {
+            output.extend_from_slice(line);
+            output.extend_from_slice(b"\\r\\n");
+        }
+    }
+    output.extend_from_slice(b"Connection: close\\r\\n\\r\\n");
+    Ok(output)
 }
 
 fn parse_authority(value: &str, default_port: u16) -> Option<(String, u16)> {

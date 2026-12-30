@@ -886,12 +886,15 @@ fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
         if line.is_empty() {
             continue;
         }
-        let is_hop_by_hop = line.iter().position(|byte| *byte == b':').is_some_and(|colon| {
-            let name = trim_ascii_whitespace(&line[..colon]);
-            hop_by_hop
-                .iter()
-                .any(|header| header.as_slice().eq_ignore_ascii_case(name))
-        });
+        let is_hop_by_hop = line
+            .iter()
+            .position(|byte| *byte == b':')
+            .is_some_and(|colon| {
+                let name = trim_ascii_whitespace(&line[..colon]);
+                hop_by_hop
+                    .iter()
+                    .any(|header| header.as_slice().eq_ignore_ascii_case(name))
+            });
         if !is_hop_by_hop {
             output.extend_from_slice(line);
             output.extend_from_slice(b"\r\n");

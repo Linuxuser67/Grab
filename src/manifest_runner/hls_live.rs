@@ -310,7 +310,7 @@ pub(super) async fn load_live_hls_track(
         snapshot_at: playlist_received_at,
         last_successful_playlist_at: playlist_received_at,
         last_full_resource_verification: Instant::now(),
-        last_journal_persisted_at: Instant::now(),
+        last_journal_persisted_at: None,
         journal_dirty: false,
         ended: false,
         next_poll_at: None,
@@ -365,8 +365,15 @@ fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
 
 const LIVE_HLS_JOURNAL_PERSIST_INTERVAL: Duration = Duration::from_secs(10);
 
-fn live_hls_journal_persist_due(dirty: bool, elapsed: Duration, force: bool) -> bool {
-    dirty && (force || elapsed >= LIVE_HLS_JOURNAL_PERSIST_INTERVAL)
+fn live_hls_journal_persist_due(
+    dirty: bool,
+    elapsed_since_last_persist: Option<Duration>,
+    force: bool,
+) -> bool {
+    dirty
+        && (force
+            || elapsed_since_last_persist
+                .is_none_or(|elapsed| elapsed >= LIVE_HLS_JOURNAL_PERSIST_INTERVAL))
 }
 
 async fn persist_live_hls_journal(
@@ -375,7 +382,7 @@ async fn persist_live_hls_journal(
 ) -> Result<(), ManifestRunError> {
     if !live_hls_journal_persist_due(
         track.journal_dirty,
-        track.last_journal_persisted_at.elapsed(),
+        track.last_journal_persisted_at.map(|last| last.elapsed()),
         force,
     ) {
         return Ok(());
@@ -383,7 +390,7 @@ async fn persist_live_hls_journal(
     write_live_playlist(&track.directory, &track.accumulator)
         .await
         .map_err(ManifestRunError::Failed)?;
-    track.last_journal_persisted_at = Instant::now();
+    track.last_journal_persisted_at = Some(Instant::now());
     track.journal_dirty = false;
     Ok(())
 }
@@ -3500,7 +3507,7 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: None,
@@ -5309,7 +5316,7 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: Some(Instant::now() + Duration::from_secs(30)),
@@ -5701,7 +5708,7 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: None,
@@ -5879,7 +5886,7 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: None,
@@ -5977,7 +5984,7 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: None,
@@ -6267,7 +6274,7 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: None,
@@ -6414,7 +6421,7 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: None,
@@ -6509,7 +6516,7 @@ mod destination_part_tests {
                 snapshot_at: Instant::now(),
                 last_successful_playlist_at: Instant::now(),
                 last_full_resource_verification: Instant::now(),
-                last_journal_persisted_at: Instant::now(),
+                last_journal_persisted_at: None,
                 journal_dirty: false,
                 ended: false,
                 next_poll_at: None,
@@ -6602,7 +6609,7 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: None,
@@ -6707,7 +6714,7 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: None,
@@ -7380,7 +7387,7 @@ mod live_subtitle_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
-            last_journal_persisted_at: Instant::now(),
+            last_journal_persisted_at: None,
             journal_dirty: false,
             ended: false,
             next_poll_at: None,
@@ -7657,20 +7664,21 @@ mod live_hls_journal_persist_tests {
 
     #[test]
     fn journal_writes_are_throttled_and_finalization_forces_a_flush() {
+        assert!(live_hls_journal_persist_due(true, None, false));
         assert!(!live_hls_journal_persist_due(
             true,
-            Duration::from_secs(9),
+            Some(Duration::from_secs(9)),
             false
         ));
         assert!(live_hls_journal_persist_due(
             true,
-            LIVE_HLS_JOURNAL_PERSIST_INTERVAL,
+            Some(LIVE_HLS_JOURNAL_PERSIST_INTERVAL),
             false
         ));
-        assert!(live_hls_journal_persist_due(true, Duration::ZERO, true));
+        assert!(live_hls_journal_persist_due(true, Some(Duration::ZERO), true));
         assert!(!live_hls_journal_persist_due(
             false,
-            Duration::from_secs(60),
+            Some(Duration::from_secs(60)),
             true
         ));
     }

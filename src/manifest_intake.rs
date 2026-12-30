@@ -18,7 +18,9 @@ use url::Url;
 
 #[cfg(test)]
 use crate::manifest::HlsVariant;
-use crate::manifest::{HlsMasterPlan, HlsPlan, MAX_MANIFEST_BYTES, strip_hls_blocking_reload_query};
+use crate::manifest::{
+    HlsMasterPlan, HlsPlan, MAX_MANIFEST_BYTES, strip_hls_blocking_reload_query,
+};
 
 use crate::manifest_plan::{hls_audio_rendition_key, hls_subtitle_rendition_key, hls_variant_key};
 

@@ -365,13 +365,19 @@ fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
 
 const LIVE_HLS_JOURNAL_PERSIST_INTERVAL: Duration = Duration::from_secs(10);
 
+fn live_hls_journal_persist_due(dirty: bool, elapsed: Duration, force: bool) -> bool {
+    dirty && (force || elapsed >= LIVE_HLS_JOURNAL_PERSIST_INTERVAL)
+}
+
 async fn persist_live_hls_journal(
     track: &mut LiveHlsTrack,
     force: bool,
 ) -> Result<(), ManifestRunError> {
-    if !track.journal_dirty
-        || (!force && track.last_journal_persisted_at.elapsed() < LIVE_HLS_JOURNAL_PERSIST_INTERVAL)
-    {
+    if !live_hls_journal_persist_due(
+        track.journal_dirty,
+        track.last_journal_persisted_at.elapsed(),
+        force,
+    ) {
         return Ok(());
     }
     write_live_playlist(&track.directory, &track.accumulator)
@@ -7616,5 +7622,23 @@ mod live_hls_shared_commit_tests {
                 .is_ok(),
             "each shared commit must persist the updated local playlist"
         );
+    }
+}
+
+#[cfg(test)]
+mod live_hls_journal_persist_tests {
+    use super::{LIVE_HLS_JOURNAL_PERSIST_INTERVAL, live_hls_journal_persist_due};
+    use std::time::Duration;
+
+    #[test]
+    fn journal_writes_are_throttled_and_finalization_forces_a_flush() {
+        assert!(!live_hls_journal_persist_due(true, Duration::from_secs(9), false));
+        assert!(live_hls_journal_persist_due(
+            true,
+            LIVE_HLS_JOURNAL_PERSIST_INTERVAL,
+            false
+        ));
+        assert!(live_hls_journal_persist_due(true, Duration::ZERO, true));
+        assert!(!live_hls_journal_persist_due(false, Duration::from_secs(60), true));
     }
 }

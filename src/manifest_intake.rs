@@ -3074,33 +3074,34 @@ pub(crate) fn valid_source(source: &crate::media_types::ManifestSource) -> bool 
 }
 
 pub(crate) async fn read_bounded_response_with_limit(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     max_bytes: usize,
     context: &str,
 ) -> Result<Vec<u8>, ManifestIntakeError> {
-    if response
-        .content_length()
-        .is_some_and(|length| usize::try_from(length).map_or(true, |length| length > max_bytes))
-    {
-        return Err(ManifestIntakeError::Unsupported(format!(
-            "The {context} exceeds its byte limit"
-        )));
-    }
+    use crate::response_body::BoundedBodyError;
 
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| manifest_request_error(&format!("Could not read the {context}"), error))?
-    {
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(ManifestIntakeError::Unsupported(format!(
-                "The {context} exceeds its byte limit"
-            )));
+    let content_length = response.content_length();
+    let stream = response.bytes_stream();
+    // Every caller bounds the whole request with its own deadline, so the shared
+    // reader's per-chunk deadline is not this read's limiter.
+    crate::response_body::read_bounded_stream(
+        stream,
+        content_length,
+        u64::try_from(max_bytes).unwrap_or(u64::MAX),
+        tokio::time::Instant::far_future(),
+    )
+    .await
+    .map_err(|error| match error {
+        BoundedBodyError::TooLarge => {
+            ManifestIntakeError::Unsupported(format!("The {context} exceeds its byte limit"))
         }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+        BoundedBodyError::DeadlineExceeded => ManifestIntakeError::Retryable(format!(
+            "Could not read the {context}: the request timed out"
+        )),
+        BoundedBodyError::Stream(error) => {
+            manifest_request_error(&format!("Could not read the {context}"), error)
+        }
+    })
 }
 
 #[cfg(test)]

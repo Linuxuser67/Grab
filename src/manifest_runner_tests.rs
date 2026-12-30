@@ -2003,8 +2003,8 @@ async fn assert_aes128_hls_vod_output(
             format,
             "the HLS playlist metadata must select the expected subtitle input format"
         );
-        for resource in &mut subtitle_plan.resources {
-            let name = resource
+        for (index, resource) in subtitle_plan.resources.iter_mut().enumerate() {
+            let source_name = resource
                 .url
                 .path()
                 .rsplit('/')
@@ -2012,9 +2012,17 @@ async fn assert_aes128_hls_vod_output(
                 .filter(|name| !name.is_empty())
                 .expect("planned subtitle resource must have a filename")
                 .to_string();
-            resource.url = Url::parse(&format!("http://{address}/subtitles/{name}"))
+            resource.filename = format!("subtitle-resource-{index}.bin");
+            resource.url = Url::parse(&format!("http://{address}/subtitles/{source_name}"))
                 .expect("set local HLS subtitle resource URL");
         }
+        assert!(
+            subtitle_plan
+                .resources
+                .iter()
+                .all(|resource| resource.filename.ends_with(".bin")),
+            "staged HLS subtitle resources use the restricted local .bin extension"
+        );
         Some(Box::new(subtitle_plan))
     } else {
         None

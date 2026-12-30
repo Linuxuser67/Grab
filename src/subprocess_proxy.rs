@@ -1226,8 +1226,7 @@ mod tests {
         .expect("Content-Length must delimit the response before the idle timeout")
         .expect("a complete framed response should be relayed");
 
-        let expected =
-            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi";
+        let expected = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi";
         let mut response = vec![0; expected.len()];
         client_peer.read_exact(&mut response).await.unwrap();
         assert_eq!(response, expected);

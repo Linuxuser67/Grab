@@ -3558,7 +3558,7 @@ mod destination_part_tests {
         let journal = accumulator
             .local_playlist_bytes()
             .expect("serialize initial LL-HLS journal");
-        let mut restored = HlsLiveAccumulator::from_local_playlist_bytes(&journal)
+        let restored = HlsLiveAccumulator::from_local_playlist_bytes(&journal)
             .expect("restore initial LL-HLS journal");
 
         let resumed_body = br#"#EXTM3U

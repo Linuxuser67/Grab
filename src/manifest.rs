@@ -3078,12 +3078,7 @@ const MOUFLON_V2_KEYS: &[(&str, &str)] = &[
 fn mouflon_v2_decryption_key(
     manifest_url: &Url,
     playlist_text: &str,
-    uri: &str,
-) -> Result<Option<&'static str>, ManifestError> {
-    if mouflon_v2_token_range(uri).is_none() {
-        return Ok(None);
-    }
-
+) -> Result<&'static str, ManifestError> {
     const PSCH_TAG: &str = "#EXT-X-MOUFLON:PSCH:v2:";
     let tagged_pkey = playlist_text
         .lines()
@@ -3103,7 +3098,6 @@ fn mouflon_v2_decryption_key(
     MOUFLON_V2_KEYS
         .iter()
         .find_map(|(known_pkey, key)| (*known_pkey == pkey).then_some(*key))
-        .map(Some)
         .ok_or_else(|| {
             ManifestError::UnsupportedPlaylistFeature(
                 "MOUFLON v2 URI uses an unsupported PSCH key".to_string(),
@@ -3194,6 +3188,7 @@ fn rewrite_mouflon_media_uris(
     };
     let mut out = Vec::with_capacity(body.len());
     let mut pending: Option<String> = None;
+    let mut decryption_key: Option<&'static str> = None;
     for line in text.split_inclusive('\n') {
         let (content, ending) = match line.strip_suffix("\r\n") {
             Some(rest) => (rest, "\r\n"),
@@ -3208,11 +3203,20 @@ fn rewrite_mouflon_media_uris(
         if let Some(uri) = content.strip_prefix(MOUFLON_URI_TAG) {
             let uri = uri.trim();
             if !uri.is_empty() {
-                let key = mouflon_v2_decryption_key(manifest_url, text, uri)?;
-                pending = Some(match key {
-                    Some(key) => decode_mouflon_v2_uri(uri, key)?,
-                    None => uri.to_string(),
-                });
+                let uri = if mouflon_v2_token_range(uri).is_some() {
+                    let key = match decryption_key {
+                        Some(key) => key,
+                        None => {
+                            let key = mouflon_v2_decryption_key(manifest_url, text)?;
+                            decryption_key = Some(key);
+                            key
+                        }
+                    };
+                    decode_mouflon_v2_uri(uri, key)?
+                } else {
+                    uri.to_string()
+                };
+                pending = Some(uri);
             }
             // The proprietary line is carried on the media unit now.
             continue;

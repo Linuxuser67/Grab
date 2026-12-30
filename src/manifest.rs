@@ -4108,13 +4108,9 @@ pub(crate) fn parse_hls_master_playlist(
             "playlist exceeds its supported size limit".to_string(),
         ));
     }
-    let base_url = parse_manifest_url(manifest_url)?;
-    if base_url
-        .query_pairs()
-        .any(|(name, _)| matches!(name.as_ref(), "_HLS_msn" | "_HLS_part" | "_HLS_skip"))
-    {
-        return Err(ManifestError::UnsupportedPlaylist);
-    }
+    // A handed-over player URL can still carry the previous session's
+    // delivery directive; drop it instead of refusing the playlist.
+    let base_url = strip_hls_blocking_reload_query(&parse_manifest_url(manifest_url)?);
     validate_hls_start_offset(body)?;
     // Classify the original response before applying master-only variable
     // expansion. A media playlist can also carry EXT-X-DEFINE; it must reach
@@ -5338,6 +5334,11 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
         ));
     }
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
+    // A handed-over player URL can still carry the previous session's
+    // delivery directive; drop it so both the planner and the planned URL
+    // see the clean playlist URL.
+    let base_url = strip_hls_blocking_reload_query(&parse_manifest_url(manifest_url)?);
+    let manifest_url = base_url.as_str();
     let ignored_required_tags = strip_ignored_hls_required_tags(body, HlsPlaylistKind::Media);
     let body = ignored_required_tags
         .as_ref()
@@ -5348,13 +5349,6 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let mouflon_body = rewrite_mouflon_media_uris(body);
     let body = mouflon_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
-    let base_url = parse_manifest_url(manifest_url)?;
-    if base_url
-        .query_pairs()
-        .any(|(name, _)| matches!(name.as_ref(), "_HLS_msn" | "_HLS_part" | "_HLS_skip"))
-    {
-        return Err(ManifestError::UnsupportedPlaylist);
-    }
     if let Some(mut plan) = hls_ll::plan_hls_media_playlist(manifest_url, body)? {
         plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
         plan.independent_segments = master_independent_segments;
@@ -6075,6 +6069,34 @@ fn parse_manifest_url(raw: &str) -> Result<Url, ManifestError> {
         return Err(ManifestError::InvalidManifestUrl);
     }
     Ok(url)
+}
+
+/// Remove LL-HLS delivery directives from a playlist URL.
+///
+/// A URL handed over from a player session may still carry `_HLS_msn`,
+/// `_HLS_part` or `_HLS_skip`. They describe the previous session's reload
+/// position, so the playlist itself is planned without them. Every other
+/// query pair is kept verbatim, and the query disappears only when no pair
+/// survives.
+pub(crate) fn strip_hls_blocking_reload_query(url: &Url) -> Url {
+    let Some(query) = url.query() else {
+        return url.clone();
+    };
+    let retained = query
+        .split('&')
+        .filter(|pair| {
+            let name = pair.split_once('=').map_or(*pair, |(name, _)| name);
+            let decoded_name = percent_encoding::percent_decode_str(name).collect::<Vec<_>>();
+            !matches!(
+                decoded_name.as_slice(),
+                b"_HLS_msn" | b"_HLS_part" | b"_HLS_skip"
+            )
+        })
+        .collect::<Vec<_>>();
+    let retained_query = retained.join("&");
+    let mut clean = url.clone();
+    clean.set_query((!retained_query.is_empty()).then_some(retained_query.as_str()));
+    clean
 }
 
 /// Account one retained resolved URL against the aggregate expanded

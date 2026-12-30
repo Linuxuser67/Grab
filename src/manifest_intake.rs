@@ -18,7 +18,9 @@ use url::Url;
 
 #[cfg(test)]
 use crate::manifest::HlsVariant;
-use crate::manifest::{HlsMasterPlan, HlsPlan, MAX_MANIFEST_BYTES};
+use crate::manifest::{
+    HlsMasterPlan, HlsPlan, MAX_MANIFEST_BYTES, strip_hls_blocking_reload_query,
+};
 
 use crate::manifest_plan::{hls_audio_rendition_key, hls_subtitle_rendition_key, hls_variant_key};
 
@@ -2499,27 +2501,6 @@ fn hls_live_reload_url(
         requested_url.set_query(Some(&query));
     }
     Ok(requested_url)
-}
-
-fn strip_hls_blocking_reload_query(url: &Url) -> Url {
-    let Some(query) = url.query() else {
-        return url.clone();
-    };
-    let retained = query
-        .split('&')
-        .filter(|pair| {
-            let name = pair.split_once('=').map_or(*pair, |(name, _)| name);
-            let decoded_name = percent_encoding::percent_decode_str(name).collect::<Vec<_>>();
-            !matches!(
-                decoded_name.as_slice(),
-                b"_HLS_msn" | b"_HLS_part" | b"_HLS_skip"
-            )
-        })
-        .collect::<Vec<_>>();
-    let retained_query = retained.join("&");
-    let mut clean = url.clone();
-    clean.set_query((!retained_query.is_empty()).then_some(retained_query.as_str()));
-    clean
 }
 
 async fn fetch_bounded_manifest(

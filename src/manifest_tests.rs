@@ -2207,23 +2207,34 @@ fn llhls_control_tags_are_planned_and_preload_hints_are_not_fetched() {
 }
 
 #[test]
-fn llhls_blocking_reload_query_parameters_fall_back() {
+fn llhls_blocking_reload_query_parameters_are_stripped() {
     let media_body = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n1.ts\n";
     let master_body = br#"#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1000000
 video.m3u8
 "#;
+    // A handed-over URL keeps the caller's own query (playlist hint, token);
+    // only the player session's delivery directive is dropped.
+    let retained_query = "playlistType=lowLatency&token=opaque-token-7f3a-9c21";
     for parameter in ["_HLS_msn=12", "_HLS_part=1", "_HLS_skip=YES"] {
-        let media_url = format!("https://cdn.example.test/live.m3u8?{parameter}");
+        let media_url = format!("https://cdn.example.test/live.m3u8?{retained_query}&{parameter}");
+        let plan = plan_hls_media_playlist(&media_url, media_body)
+            .expect("a handed-over LL-HLS media URL must still plan");
         assert_eq!(
-            plan_hls_media_playlist(&media_url, media_body).err(),
-            Some(ManifestError::UnsupportedPlaylist)
+            plan.requested_playlist_url.query(),
+            Some(retained_query),
+            "only the {parameter} delivery directive leaves the requested URL"
         );
-        let master_url = format!("https://cdn.example.test/master.m3u8?{parameter}");
         assert_eq!(
-            parse_hls_master_playlist(&master_url, master_body).err(),
-            Some(ManifestError::UnsupportedPlaylist)
+            plan.playlist_url.query(),
+            Some(retained_query),
+            "only the {parameter} delivery directive leaves the planned URL"
         );
+        let master_url =
+            format!("https://cdn.example.test/master.m3u8?{retained_query}&{parameter}");
+        let master = parse_hls_master_playlist(&master_url, master_body)
+            .expect("a handed-over LL-HLS master URL must still parse");
+        assert_eq!(master.variants.len(), 1, "the variant survives the strip");
     }
 }
 

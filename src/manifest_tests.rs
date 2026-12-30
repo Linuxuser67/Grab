@@ -2215,7 +2215,7 @@ video.m3u8
 "#;
     // A handed-over URL keeps the caller's own query (playlist hint, token);
     // only the player session's delivery directive is dropped.
-    let retained_query = "playlistType=lowLatency&token=\u00abFREEPI_SECRET:SECRET_4242\u00bb";
+    let retained_query = "playlistType=lowLatency&token=opaque-token-7f3a-9c21";
     for parameter in ["_HLS_msn=12", "_HLS_part=1", "_HLS_skip=YES"] {
         let media_url = format!("https://cdn.example.test/live.m3u8?{retained_query}&{parameter}");
         let plan = plan_hls_media_playlist(&media_url, media_body)

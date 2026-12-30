@@ -860,12 +860,14 @@ mod queue_read_tests {
     fn restore_keeps_every_active_row_when_active_queue_exceeds_history_limit() {
         let directory = tempfile::tempdir().expect("create queue directory");
         let queue_file = directory.path().join("queue.json");
+        let dest_dir = directory.path().join("downloads");
+        std::fs::create_dir_all(&dest_dir).expect("create download directory");
         let active_count = MAX_QUEUE_ITEMS + 5;
         let items: Vec<serde_json::Value> = (0..active_count)
             .map(|index| {
                 serde_json::json!({
                     "url": format!("https://example.test/{index}.iso"),
-                    "dest_dir": "/tmp/grab-large-active-queue",
+                    "dest_dir": dest_dir,
                     "filename": format!("{index}.iso"),
                     "status": "paused",
                 })

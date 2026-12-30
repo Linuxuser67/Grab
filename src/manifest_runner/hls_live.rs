@@ -7639,6 +7639,10 @@ mod live_hls_journal_persist_tests {
             false
         ));
         assert!(live_hls_journal_persist_due(true, Duration::ZERO, true));
-        assert!(!live_hls_journal_persist_due(false, Duration::from_secs(60), true));
+        assert!(!live_hls_journal_persist_due(
+            false,
+            Duration::from_secs(60),
+            true
+        ));
     }
 }

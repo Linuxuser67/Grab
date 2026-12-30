@@ -821,6 +821,106 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
+    #[tokio::test]
+    async fn plain_http_proxy_connection_never_forwards_a_second_request() {
+        // A guarded plain-HTTP connection carries one request only: the next
+        // request a pooling client writes on the same connection (for another
+        // host, with that host's cookie and Proxy-Authorization) must never
+        // reach the first request's origin.
+        let upstream_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let proxy_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+
+        let upstream = tokio::spawn(async move {
+            let (mut stream, _) = upstream_listener.accept().await.unwrap();
+            let mut received = Vec::new();
+            let mut chunk = [0u8; 512];
+            while !received.windows(4).any(|window| window == b"\r\n\r\n") {
+                let count = stream.read(&mut chunk).await.unwrap();
+                assert!(
+                    count > 0,
+                    "proxy closed before forwarding the first request"
+                );
+                received.extend_from_slice(&chunk[..count]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+                .await
+                .unwrap();
+            // Keep reading: a second request relayed by the proxy would land
+            // here inside this window.
+            loop {
+                match tokio::time::timeout(Duration::from_millis(300), stream.read(&mut chunk))
+                    .await
+                {
+                    Ok(Ok(count)) if count > 0 => received.extend_from_slice(&chunk[..count]),
+                    _ => break,
+                }
+            }
+            received
+        });
+
+        let proxy = tokio::spawn(async move {
+            let (mut client, _) = proxy_listener.accept().await.unwrap();
+            let mut upstream = TcpStream::connect(upstream_addr).await.unwrap();
+            upstream
+                .write_all(
+                    b"GET /first HTTP/1.1\r\nHost: first.example\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let _ = copy_bidirectional_with_idle_timeout(
+                &mut client,
+                &mut upstream,
+                Duration::from_secs(5),
+            )
+            .await;
+        });
+
+        let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+        client
+            .write_all(b"GET http://first.example/first HTTP/1.1\r\nHost: first.example\r\n\r\n")
+            .await
+            .unwrap();
+        let expected: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+        let mut response = Vec::new();
+        let mut chunk = [0u8; 256];
+        while response.len() < expected.len() {
+            let count = tokio::time::timeout(Duration::from_secs(5), client.read(&mut chunk))
+                .await
+                .expect("the proxied exchange must relay the upstream response")
+                .unwrap();
+            assert!(
+                count > 0,
+                "proxy closed before relaying the upstream response"
+            );
+            response.extend_from_slice(&chunk[..count]);
+        }
+        assert_eq!(response, expected);
+
+        // The pooled client reuses the connection for a different host.
+        client
+            .write_all(
+                b"GET http://second.example/next HTTP/1.1\r\nHost: second.example\r\nCookie: session=secret\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+
+        let forwarded = upstream.await.unwrap();
+        let text = String::from_utf8_lossy(&forwarded);
+        assert!(
+            text.contains("GET /first HTTP/1.1"),
+            "the first request must reach its origin: {text}"
+        );
+        assert!(
+            !text.contains("second.example"),
+            "a second request on the same proxy connection reached the first origin: {text}"
+        );
+        proxy.await.unwrap();
+    }
+
     #[test]
     fn parses_ipv4_and_bracketed_ipv6_authorities() {
         assert_eq!(

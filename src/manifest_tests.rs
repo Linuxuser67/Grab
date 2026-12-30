@@ -3328,6 +3328,22 @@ fn restored_accumulator_rebases_after_window_slides_past_journal() {
         "a committed resumed segment consumes the one-time journal recovery"
     );
 
+    let second_resume = plan_hls_media_playlist(
+        BASE_URL,
+        b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-DISCONTINUITY-SEQUENCE:3\\n#EXT-X-MEDIA-SEQUENCE:230\\n#EXTINF:4,\\n230.ts\\n",
+    )
+    .expect("second resumed standard-HLS snapshot");
+    let continued_journal = restored
+        .local_playlist_bytes()
+        .expect("serialize the first resumed continuation");
+    let restored_again = HlsLiveAccumulator::from_local_playlist_bytes(&continued_journal)
+        .expect("restore journal with an existing rebase boundary");
+    assert_eq!(
+        restored_again.prepare_update(&second_resume).err(),
+        Some(ManifestError::LiveSequenceGap),
+        "a second forward gap must not create a journal with an unrepresentable second boundary"
+    );
+
     let captured = restored
         .local_playlist
         .as_ref()

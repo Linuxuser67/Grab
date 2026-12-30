@@ -2077,8 +2077,12 @@ async fn finish_live_hls_destination_part_writers(
 async fn finish_live_hls_track_destination_writers(
     track: &mut LiveHlsTrack,
 ) -> Result<(), ManifestRunError> {
-    persist_live_hls_journal(track, true).await?;
-    finish_live_hls_destination_part_writers(std::mem::take(&mut track.destination_writers)).await
+    let journal_result = persist_live_hls_journal(track, true).await;
+    let writer_result =
+        finish_live_hls_destination_part_writers(std::mem::take(&mut track.destination_writers))
+            .await;
+    journal_result?;
+    writer_result
 }
 
 async fn append_standard_live_hls_destination_parts_with_writers(

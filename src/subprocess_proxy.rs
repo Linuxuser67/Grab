@@ -1536,7 +1536,7 @@ mod tests {
 
     #[test]
     fn response_header_rewrite_preserves_opaque_values_and_removes_hop_by_hop_fields() {
-        let header = b"HTTP/1.1 200 OK\r\nX-Opaque: \x80\r\nConnection: keep-alive, X-Hop\r\nX-Hop: remove\r\nContent-Length: 0\r\n\r\n";
+        let header = b"HTTP/1.1 200 OK\r\nX-Opaque: \x80\r\nConnection: keep-alive, X-Hop, Transfer-Encoding\r\nX-Hop: remove\r\nTransfer-Encoding: chunked\r\n\r\n";
         let rewritten = response_header_connection_close(header).unwrap();
 
         assert!(
@@ -1552,6 +1552,12 @@ mod tests {
                 .windows(b"Connection: close".len())
                 .any(|window| window == b"Connection: close"),
             "the downstream connection must be closed after this response"
+        );
+        assert!(
+            rewritten
+                .windows(b"Transfer-Encoding: chunked".len())
+                .any(|window| window == b"Transfer-Encoding: chunked"),
+            "response framing must be retained when the origin nominates it as hop-by-hop"
         );
     }
 

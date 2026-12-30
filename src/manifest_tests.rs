@@ -3330,7 +3330,7 @@ fn restored_accumulator_rebases_after_window_slides_past_journal() {
 
     let second_resume = plan_hls_media_playlist(
         BASE_URL,
-        b"#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXT-X-DISCONTINUITY-SEQUENCE:3\\n#EXT-X-MEDIA-SEQUENCE:230\\n#EXTINF:4,\\n230.ts\\n",
+        b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY-SEQUENCE:3\n#EXT-X-MEDIA-SEQUENCE:230\n#EXTINF:4,\n230.ts\n",
     )
     .expect("second resumed standard-HLS snapshot");
     let continued_journal = restored

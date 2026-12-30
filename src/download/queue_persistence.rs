@@ -825,6 +825,23 @@ mod queue_size_budget_tests {
     }
 
     #[test]
+    fn persist_refuses_active_snapshot_above_restore_read_ceiling() {
+        let mut item = segmented_item(0, "paused");
+        item.gallery = Some(serde_json::json!({
+            "blob": "x".repeat(16_000_000)
+        }));
+        let queue = StoredQueue {
+            version: QUEUE_VERSION,
+            items: vec![item],
+        };
+
+        assert!(
+            DownloadManager::serialize_snapshot(queue).is_none(),
+            "an active-only snapshot above the hard read ceiling must not replace the last readable queue"
+        );
+    }
+
+    #[test]
     fn persist_prunes_old_done_history_but_keeps_pending_rows() {
         let mut items = vec![segmented_item(0, "paused")];
         items.extend((1..=30).map(bulky_done_item));

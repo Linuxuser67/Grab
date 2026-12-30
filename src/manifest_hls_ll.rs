@@ -2446,7 +2446,7 @@ segment.ts
             .commit_update_with_budget(update, 0, 0)
             .expect("commit rebased LL-HLS resume snapshot");
 
-        let captured = round_tripped
+        let captured = restored
             .local_playlist
             .as_ref()
             .expect("committed local LL-HLS playlist");
@@ -2466,8 +2466,9 @@ segment.ts
         let serialized = std::str::from_utf8(&serialized).expect("local playlist is UTF-8");
         // A fresh restore must recover the rebase boundary from the journal,
         // without relying on the in-memory resume mapping.
-        let mut round_tripped = HlsLiveAccumulator::from_local_playlist_bytes(serialized.as_bytes())
-            .expect("restore the rebase-committed journal");
+        let mut round_tripped =
+            HlsLiveAccumulator::from_local_playlist_bytes(serialized.as_bytes())
+                .expect("restore the rebase-committed journal");
         let round_tripped_playlist = round_tripped
             .local_playlist
             .as_ref()
@@ -2514,7 +2515,7 @@ segment.ts
         round_tripped
             .commit_update_with_budget(update, 0, 0)
             .expect("commit post-resume LL-HLS sequence");
-        let captured = restored
+        let captured = round_tripped
             .local_playlist
             .as_ref()
             .expect("extended local LL-HLS playlist");

@@ -3470,15 +3470,12 @@ mod destination_part_tests {
         )
         .expect("open owned destination part");
         use std::io::Write as _;
-        part.write_all(b"committed-prefix").expect("write destination prefix");
+        part.write_all(b"committed-prefix")
+            .expect("write destination prefix");
         drop(part);
-        let part_path = crate::manifest_destination::part_path(
-            root.path(),
-            &destination,
-            41,
-            TrackKind::Video,
-        )
-        .expect("resolve owned destination part");
+        let part_path =
+            crate::manifest_destination::part_path(root.path(), &destination, 41, TrackKind::Video)
+                .expect("resolve owned destination part");
         assert!(part_path.exists());
 
         let plan = crate::manifest::plan_hls_media_playlist(
@@ -3486,8 +3483,7 @@ mod destination_part_tests {
             b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nsegment.m4s\n",
         )
         .expect("plan single-init fMP4 capture");
-        let mut track =
-            track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
+        let mut track = track_with_destination_part(&plan, TrackFileFormat::Mp4, "video-track.mp4");
         track.directory = video_dir;
         let destination_part = track
             .destination_part

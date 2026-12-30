@@ -58,6 +58,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.2" type="development" date="2026-12-30">
+      <description>
+        <ul>
+          <li>Live LL-HLS resume: a restored capture now recovers once when the origin window has advanced past its journal while paused, materializing a discontinuity at a decodable resume boundary and reporting missed source segments instead of ending the capture when continuity is lost.</li>
+          <li>Live LL-HLS URLs: handed-over reload directives (_HLS_msn, _HLS_part and _HLS_skip) are stripped from playlist URLs instead of causing the playlist to be refused.</li>
+          <li>FFmpeg compatibility: the HLS demuxer option allowed_segment_extensions is only passed when the detected FFmpeg build supports it, so older supported builds no longer fail with Option not found.</li>
+          <li>Proxy security: a guarded plain-HTTP proxy connection now relays exactly one request and response and drops pipelined bytes, preventing a second request for another host from reaching the first origin with its credentials.</li>
+          <li>Manifest tokens: removed the beta.1 source-page token re-read retry, which could not satisfy claim-bound token refusals and added an extra fetch and request before failing.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.1" type="development" date="2026-12-29">
       <description>
         <ul>

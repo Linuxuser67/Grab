@@ -7643,7 +7643,9 @@ mod live_hls_shared_commit_tests {
         finish_live_hls_track_destination_writers(&mut track)
             .await
             .expect("force journal flush during track finalization");
-        let final_inode = std::fs::metadata(&journal).expect("stat finalized journal").ino();
+        let final_inode = std::fs::metadata(&journal)
+            .expect("stat finalized journal")
+            .ino();
         assert_ne!(
             second_inode, final_inode,
             "track finalization must flush the pending journal snapshot"

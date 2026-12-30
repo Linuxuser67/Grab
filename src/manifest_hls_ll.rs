@@ -2581,6 +2581,32 @@ segment.ts
             Some(ManifestError::LiveSequenceGap),
             "a committed resumed LL-HLS unit consumes the one-time journal recovery"
         );
+
+        let second_resume = plan_hls_media_playlist(
+            BASE,
+            br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:9
+#EXT-X-MEDIA-SEQUENCE:30
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXTINF:1.0,
+30.m4s
+"#,
+        )
+        .expect("second resumed LL-HLS snapshot")
+        .expect("LL-HLS planner");
+        let continued_journal = round_tripped
+            .local_playlist_bytes()
+            .expect("serialize the first resumed continuation");
+        let restored_again = HlsLiveAccumulator::from_local_playlist_bytes(&continued_journal)
+            .expect("restore journal with an existing rebase boundary");
+        assert_eq!(
+            restored_again.prepare_update(&second_resume).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a second forward gap must not create a journal with an unrepresentable second boundary"
+        );
     }
 
     #[test]

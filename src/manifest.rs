@@ -3137,7 +3137,7 @@ fn decode_mouflon_v2_uri(uri: &str, key: &str) -> Result<String, ManifestError> 
         return Ok(uri.to_string());
     };
     let mut reversed_token: Vec<u8> = uri.as_bytes()[start..end].iter().rev().copied().collect();
-    while reversed_token.len() % 4 != 0 {
+    while !reversed_token.len().is_multiple_of(4) {
         reversed_token.push(b'=');
     }
     let encrypted = STANDARD.decode(reversed_token).map_err(|_| {

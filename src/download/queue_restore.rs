@@ -857,6 +857,39 @@ mod queue_read_tests {
     }
 
     #[test]
+    fn restore_keeps_every_active_row_when_active_queue_exceeds_history_limit() {
+        let directory = tempfile::tempdir().expect("create queue directory");
+        let queue_file = directory.path().join("queue.json");
+        let active_count = MAX_QUEUE_ITEMS + 5;
+        let items: Vec<serde_json::Value> = (0..active_count)
+            .map(|index| {
+                serde_json::json!({
+                    "url": format!("https://example.test/{index}.iso"),
+                    "dest_dir": "/tmp/grab-large-active-queue",
+                    "filename": format!("{index}.iso"),
+                    "status": "paused",
+                })
+            })
+            .collect();
+        let queue = serde_json::json!({ "version": QUEUE_VERSION, "items": items });
+        std::fs::write(
+            &queue_file,
+            serde_json::to_vec(&queue).expect("serialize active queue"),
+        )
+        .expect("write active queue");
+
+        let restored = DownloadManager::load_restore_queue(queue_file)
+            .expect("active queue loads")
+            .expect("active queue is present");
+
+        assert_eq!(
+            restored.len(),
+            active_count,
+            "the history limit must never truncate resumable rows"
+        );
+    }
+
+    #[test]
     fn legacy_boolean_segment_bitmap_restores_identically() {
         let directory = tempfile::tempdir().expect("create queue directory");
         let queue_file = directory.path().join("queue.json");

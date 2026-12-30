@@ -3083,12 +3083,13 @@ pub(crate) async fn read_bounded_response_with_limit(
     let content_length = response.content_length();
     let stream = response.bytes_stream();
     // Every caller bounds the whole request with its own deadline, so the shared
-    // reader's per-chunk deadline is not this read's limiter.
+    // reader's per-chunk deadline is not this read's limiter: a day out is
+    // unreachable for a bounded body.
     crate::response_body::read_bounded_stream(
         stream,
         content_length,
         u64::try_from(max_bytes).unwrap_or(u64::MAX),
-        tokio::time::Instant::far_future(),
+        tokio::time::Instant::now() + std::time::Duration::from_secs(24 * 60 * 60),
     )
     .await
     .map_err(|error| match error {

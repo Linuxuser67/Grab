@@ -69,6 +69,34 @@ fn fake_ffmpeg_recording_arguments(directory: &Path) -> PathBuf {
     path
 }
 
+/// Fake FFmpeg whose `-h demuxer=hls` help advertises the newer
+/// `allowed_segment_extensions` option (FFmpeg 8.1+), while still recording the
+/// mux arguments like [`fake_ffmpeg_recording_arguments`].
+#[cfg(unix)]
+fn fake_ffmpeg_recording_arguments_advertising_segment_extensions(directory: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = directory.join("fake-ffmpeg-segment-extensions");
+    std::fs::write(
+        &path,
+        concat!(
+            "#!/bin/sh\n",
+            "case \"$*\" in\n",
+            "  *demuxer=hls*)\n",
+            "    printf '%s\\n' '  -allowed_segment_extensions list'\n",
+            "    printf '%s\\n' '      segment extensions to allow'\n",
+            "    exit 0;;\n",
+            "esac\n",
+            "printf '%s\\n' \"$@\" > \"$0.args\"\n",
+            "exit 0\n",
+        ),
+    )
+    .expect("write option-advertising fake FFmpeg executable");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+        .expect("make option-advertising FFmpeg executable");
+    path
+}
+
 #[cfg(unix)]
 async fn run_ffmpeg_recording_args_for(
     ffmpeg: &Path,
@@ -471,9 +499,33 @@ async fn mux_with_stop_intent(intent: Option<crate::video::StopIntent>) -> Manif
 
 #[cfg(unix)]
 #[tokio::test]
-async fn ffmpeg_hls_staging_allows_local_playlist_reload_and_limits_child_segments() {
+async fn ffmpeg_hls_staging_omits_the_segment_extension_option_when_the_build_lacks_it() {
     let directory = tempfile::tempdir().expect("create FFmpeg argument test directory");
     let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+    let output = directory.path().join("output.mp4");
+    let args = run_ffmpeg_recording_args(&ffmpeg, &output, None, SubtitleOutput::default()).await;
+
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-allowed_extensions", "m3u8,bin"]),
+        "FFmpeg must be allowed to reopen the growing local playlist: {args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-protocol_whitelist", "file,crypto"]),
+        "the HLS local mux must not gain network protocol access: {args:?}"
+    );
+    assert!(
+        !args.iter().any(|arg| arg == "-allowed_segment_extensions"),
+        "an FFmpeg without the option must not be handed it, it fails as 'Option not found': {args:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ffmpeg_hls_staging_restricts_child_segments_when_the_option_is_supported() {
+    let directory = tempfile::tempdir().expect("create FFmpeg argument test directory");
+    let ffmpeg = fake_ffmpeg_recording_arguments_advertising_segment_extensions(directory.path());
     let output = directory.path().join("output.mp4");
     let args = run_ffmpeg_recording_args(&ffmpeg, &output, None, SubtitleOutput::default()).await;
 

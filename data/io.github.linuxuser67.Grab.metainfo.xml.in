@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.4" type="development" date="2026-12-30">
+      <description>
+        <ul>
+          <li>Live LL-HLS pause and resume: when a capture resumes from its staged journal and the source window moved ahead, the recording now retires the fMP4 destination part and continues via the staged playlist instead of failing with "The live HLS recording no longer matches its destination part".</li>
+          <li>Protected MOUFLON v2 streams: media URIs whose tokens are encoded with the PSCH rendition key are now decoded natively, so protected low-latency origins that answer every segment with HTTP 404 outside a browser can be downloaded natively.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.3" type="development" date="2026-12-30">
       <description>
         <ul>

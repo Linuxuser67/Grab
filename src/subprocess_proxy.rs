@@ -1536,7 +1536,10 @@ mod tests {
         let header = b"HTTP/1.1 200 OK\r\nX-Opaque: \x80\r\nConnection: keep-alive, X-Hop\r\nX-Hop: remove\r\nContent-Length: 0\r\n\r\n";
         let rewritten = response_header_connection_close(header).unwrap();
 
-        assert!(rewritten.contains(&0x80), "opaque header bytes must be preserved");
+        assert!(
+            rewritten.contains(&0x80),
+            "opaque header bytes must be preserved"
+        );
         assert!(
             !rewritten.windows(6).any(|window| window == b"X-Hop:"),
             "headers nominated by Connection must be removed"

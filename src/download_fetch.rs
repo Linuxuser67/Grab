@@ -2670,8 +2670,8 @@ pub(crate) fn unknown_total_reserve(downloaded: u64) -> u64 {
 }
 
 /// Return a strong entity tag; weak tags are not valid If-Range validators.
-pub(crate) fn strong_etag(etag: Option<&str>) -> Option<&str> {
-    etag.filter(|value| !value.starts_with("W/"))
+pub(crate) fn strong_etag(etag: &str) -> Option<&str> {
+    (!etag.is_empty() && !etag.starts_with("W/")).then_some(etag)
 }
 
 /// Extract the validator from a response: strong ETag preferred, Last-Modified
@@ -4250,8 +4250,8 @@ mod strong_etag_tests {
 
     #[test]
     fn only_strong_entity_tags_are_usable_for_if_range() {
-        assert_eq!(strong_etag(Some("\"v1\"")), Some("\"v1\""));
-        assert_eq!(strong_etag(Some("W/\"v1\"")), None);
-        assert_eq!(strong_etag(None), None);
+        assert_eq!(strong_etag("\"v1\""), Some("\"v1\""));
+        assert_eq!(strong_etag("W/\"v1\""), None);
+        assert_eq!(strong_etag(""), None);
     }
 }

@@ -632,7 +632,7 @@ struct LiveHlsTrack {
     snapshot_at: Instant,
     last_successful_playlist_at: Instant,
     last_full_resource_verification: Instant,
-    last_journal_persisted_at: Instant,
+    last_journal_persisted_at: Option<Instant>,
     journal_dirty: bool,
     ended: bool,
     next_poll_at: Option<Instant>,

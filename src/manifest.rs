@@ -3042,7 +3042,7 @@ fn with_mouflon_variant_key(mut url: Url, key: Option<&str>) -> Url {
     url
 }
 
-/// Replace a tag line's URI attribute value with uri.
+/// Replace a tag line's `URI="…"` attribute value with `uri`.
 fn hls_tag_line_with_uri(line: &str, uri: &str) -> Option<String> {
     const ATTRIBUTE: &str = "URI=\"";
     let start = line.find(ATTRIBUTE)? + ATTRIBUTE.len();
@@ -3057,17 +3057,17 @@ fn hls_tag_line_with_uri(line: &str, uri: &str) -> Option<String> {
 
 /// Known MOUFLON v2 PSCH identifiers and their URI-decoding keys.
 const MOUFLON_V2_KEYS: &[(&str, &str)] = &[
-    (concat!("Zokee2Oh", "Ph9kugh4"), concat!("Quean4ca", "i9boJa5a")),
-    (concat!("Zeechoej", "4aleeshi"), concat!("ubahjae7", "goPoodi6")),
-    (concat!("Ook7quai", "Ngiyuhai"), concat!("EQueeGh2", "kaewa3ch")),
-    (concat!("Fq6m2TO2", "ZeBkRPm9"), concat!("xb6di1NF", "9EFXHUwb")),
-    (concat!("GrRncsoB", "yZmsiT6L"), concat!("NigHYyOD", "9l4rvAEb")),
-    (concat!("1Dzcc6Oj", "P73LKbtI"), concat!("Y64UVwX5", "RrIWnOLp")),
-    (concat!("N2oLovTI", "Xb0o28Uj"), concat!("ABE7Sj8j", "h3oPM2ae")),
-    (concat!("NTK9aqcL", "mNFMWrpQ"), concat!("tOcYOap4", "Ty1l9Jzb")),
-    (concat!("7uUnbD0j", "MCB9GH32"), concat!("lzCQ6QBT", "nLpB0zMF")),
-    (concat!("Ohi7eTRB", "pkAuML0l"), concat!("kExe29N2", "sLFrHGqu")),
-    (concat!("OLzu7Qly", "SkG2fVRn"), concat!("CsovScFH", "9VirSJ4Z")),
+    ("Zokee2OhPh9kugh4", "Quean4cai9boJa5a"),
+    ("Zeechoej4aleeshi", "ubahjae7goPoodi6"),
+    ("Ook7quaiNgiyuhai", "EQueeGh2kaewa3ch"),
+    ("Fq6m2TO2ZeBkRPm9", "xb6di1NF9EFXHUwb"),
+    ("GrRncsoByZmsiT6L", "NigHYyOD9l4rvAEb"),
+    ("1Dzcc6OjP73LKbtI", "Y64UVwX5RrIWnOLp"),
+    ("N2oLovTIXb0o28Uj", "ABE7Sj8jh3oPM2ae"),
+    ("NTK9aqcLmNFMWrpQ", "tOcYOap4Ty1l9Jzb"),
+    ("7uUnbD0jMCB9GH32", "lzCQ6QBTnLpB0zMF"),
+    ("Ohi7eTRBpkAuML0l", "kExe29N2sLFrHGqu"),
+    ("OLzu7QlySkG2fVRn", "CsovScFH9VirSJ4Z"),
 ];
 
 /// Resolve the MOUFLON v2 key from the media-playlist tag, then the playlist URL.
@@ -3171,6 +3171,7 @@ fn decode_mouflon_v2_uri(uri: &str, key: &str) -> Result<String, ManifestError> 
 /// in the standard PART or segment URI. For v2 playlists, decode the token
 /// before handing the resource to the HLS planner. The PSCH key is taken from
 /// the media-playlist tag first, or from the playlist URL when the tag is absent.
+/// URIs without the v2 token marker retain the existing substitution behavior.
 fn rewrite_mouflon_media_uris(
     manifest_url: &Url,
     body: &[u8],

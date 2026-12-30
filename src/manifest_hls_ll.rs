@@ -238,9 +238,9 @@ pub(crate) fn validate_live_unit_ids_with_rebased_boundary(
             && previous_sequence
                 .checked_add(1)
                 .is_some_and(|expected| resumed_sequence > expected)
-            && match pair[1] {
+            && match &pair[1] {
                 HlsLiveUnitId::Segment(_) => true,
-                HlsLiveUnitId::Part { part_index, .. } => part_index == 0,
+                HlsLiveUnitId::Part { part_index, .. } => *part_index == 0,
             }
     })
 }

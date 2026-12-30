@@ -3078,12 +3078,13 @@ const MOUFLON_V2_KEYS: &[(&str, &str)] = &[
 fn mouflon_v2_decryption_key(
     manifest_url: &Url,
     playlist_text: &str,
+    uri: &str,
 ) -> Result<Option<&'static str>, ManifestError> {
-    const PSCH_TAG: &str = "#EXT-X-MOUFLON:PSCH:v2:";
+    if mouflon_v2_token_range(uri).is_none() {
+        return Ok(None);
+    }
 
-    let has_psch_tag = playlist_text
-        .lines()
-        .any(|line| line.starts_with(PSCH_TAG));
+    const PSCH_TAG: &str = "#EXT-X-MOUFLON:PSCH:v2:";
     let tagged_pkey = playlist_text
         .lines()
         .filter_map(|line| line.strip_prefix(PSCH_TAG))
@@ -3093,17 +3094,10 @@ fn mouflon_v2_decryption_key(
         .query_pairs()
         .find(|(name, _)| name == "pkey")
         .map(|(_, value)| value.into_owned());
-    let url_declares_v2 = manifest_url
-        .query_pairs()
-        .any(|(name, value)| name == "psch" && value == "v2");
-
     let Some(pkey) = tagged_pkey.map(str::to_owned).or(url_pkey) else {
-        if has_psch_tag || url_declares_v2 {
-            return Err(ManifestError::UnsupportedPlaylistFeature(
-                "MOUFLON v2 playlist is missing its PSCH key".to_string(),
-            ));
-        }
-        return Ok(None);
+        return Err(ManifestError::UnsupportedPlaylistFeature(
+            "MOUFLON v2 URI is missing its PSCH key".to_string(),
+        ));
     };
 
     MOUFLON_V2_KEYS
@@ -3112,7 +3106,7 @@ fn mouflon_v2_decryption_key(
         .map(Some)
         .ok_or_else(|| {
             ManifestError::UnsupportedPlaylistFeature(
-                "MOUFLON v2 playlist uses an unsupported PSCH key".to_string(),
+                "MOUFLON v2 URI uses an unsupported PSCH key".to_string(),
             )
         })
 }
@@ -3198,7 +3192,6 @@ fn rewrite_mouflon_media_uris(
     let Ok(text) = std::str::from_utf8(body) else {
         return Ok(None);
     };
-    let decryption_key = mouflon_v2_decryption_key(manifest_url, text)?;
     let mut out = Vec::with_capacity(body.len());
     let mut pending: Option<String> = None;
     for line in text.split_inclusive('\n') {
@@ -3215,7 +3208,8 @@ fn rewrite_mouflon_media_uris(
         if let Some(uri) = content.strip_prefix(MOUFLON_URI_TAG) {
             let uri = uri.trim();
             if !uri.is_empty() {
-                pending = Some(match decryption_key {
+                let key = mouflon_v2_decryption_key(manifest_url, text, uri)?;
+                pending = Some(match key {
                     Some(key) => decode_mouflon_v2_uri(uri, key)?,
                     None => uri.to_string(),
                 });

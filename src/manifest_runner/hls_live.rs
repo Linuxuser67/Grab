@@ -1248,6 +1248,8 @@ async fn apply_live_hls_snapshot_step_inner(
                     ));
                 };
 
+                let rebased_after_journal_gap = prefix_update.rebased_after_journal_gap();
+
                 match commit_live_hls_update(
                     track,
                     prefix_update,
@@ -1275,6 +1277,13 @@ async fn apply_live_hls_snapshot_step_inner(
                         return Err(error);
                     }
                 }
+
+                retire_live_destination_part_after_commit(
+                    track,
+                    destination_writers,
+                    rebased_after_journal_gap,
+                )
+                .await?;
 
                 match append_live_hls_destination_part_with_writers(
                     track,
@@ -1499,6 +1508,7 @@ async fn apply_live_hls_snapshot_step_inner(
             }
         }
     }
+    let rebased_after_journal_gap = update.rebased_after_journal_gap();
     match commit_live_hls_update(
         track,
         update,
@@ -1518,10 +1528,14 @@ async fn apply_live_hls_snapshot_step_inner(
     // Delta-skip eligibility and the reload-stall grace are based on durable
     // local state, not on an HTTP response that may not have been committed.
     track.last_successful_playlist_at = plan.playlist_received_at.unwrap_or_else(Instant::now);
-    // A gap arriving after a destination part was armed can no longer be
-    // byte-appended (gap units have no file): retire to staged-playlist
-    // output instead of failing the capture.
-    retire_live_destination_part_after_commit(track, destination_writers, false).await?;
+    // A gap or a restored-journal rebase arriving after a destination part
+    // was armed can no longer be byte-appended: retire to staged-playlist output.
+    retire_live_destination_part_after_commit(
+        track,
+        destination_writers,
+        rebased_after_journal_gap,
+    )
+    .await?;
     if let Some(intent) =
         append_live_hls_destination_part_with_writers(track, destination_writers, abort).await?
     {
@@ -1816,9 +1830,11 @@ async fn retire_live_destination_part(track: &mut LiveHlsTrack) {
 async fn retire_live_destination_part_after_commit(
     track: &mut LiveHlsTrack,
     destination_writers: &mut LiveHlsDestinationPartWriters,
-    _rebased_after_journal_gap: bool,
+    rebased_after_journal_gap: bool,
 ) -> Result<(), ManifestRunError> {
-    if track.destination_part.is_some() && track.accumulator.has_retained_gap_segment() {
+    if track.destination_part.is_some()
+        && (rebased_after_journal_gap || track.accumulator.has_retained_gap_segment())
+    {
         finish_live_hls_destination_part_writers(std::mem::take(destination_writers)).await?;
         retire_live_destination_part(track).await;
     }

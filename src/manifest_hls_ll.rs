@@ -210,6 +210,41 @@ pub(crate) fn validate_live_unit_ids(ids: &[HlsLiveUnitId]) -> bool {
     ids.windows(2).all(|pair| pair[1].is_successor_of(&pair[0]))
 }
 
+/// Validate restored unit identity, allowing only the persisted forward-gap junction.
+pub(crate) fn validate_live_unit_ids_with_rebased_boundary(
+    ids: &[HlsLiveUnitId],
+    segments: &[LocalSegment],
+    rebased_boundary_index: Option<usize>,
+) -> bool {
+    if ids.len() != segments.len() {
+        return false;
+    }
+    let Some(boundary_index) = rebased_boundary_index else {
+        return validate_live_unit_ids(ids);
+    };
+    if boundary_index == 0 || boundary_index >= ids.len() {
+        return false;
+    }
+
+    ids.windows(2).enumerate().all(|(index, pair)| {
+        let next_index = index + 1;
+        if next_index != boundary_index {
+            return pair[1].is_successor_of(&pair[0]);
+        }
+
+        let previous_sequence = pair[0].media_sequence();
+        let resumed_sequence = pair[1].media_sequence();
+        segments[next_index].discontinuous
+            && previous_sequence
+                .checked_add(1)
+                .is_some_and(|expected| resumed_sequence > expected)
+            && match pair[1] {
+                HlsLiveUnitId::Segment(_) => true,
+                HlsLiveUnitId::Part { part_index, .. } => part_index == 0,
+            }
+    })
+}
+
 fn trim_ascii_whitespace(value: &[u8]) -> &[u8] {
     value.trim_ascii()
 }
@@ -2442,6 +2477,7 @@ segment.ts
             "source sequences 11 through 19 were missed while paused"
         );
         assert_eq!(update.new_segments.len(), 2);
+        assert!(update.rebased_after_journal_gap());
         restored
             .commit_update_with_budget(update, 0, 0)
             .expect("commit rebased LL-HLS resume snapshot");

@@ -3528,6 +3528,131 @@ mod destination_part_tests {
         );
     }
 
+    #[tokio::test]
+    async fn finish_recovery_retires_destination_part_after_segment_only_ll_rebase() {
+        let root = tempfile::tempdir().expect("create destination staging");
+        let video_dir = root.path().join("video");
+        std::fs::create_dir_all(&video_dir).expect("create video staging");
+        let destination = root.path().join("recording.mp4");
+
+        let initial_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:4
+#EXT-X-MEDIA-SEQUENCE:10
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXTINF:1.0,
+10.m4s
+"#;
+        let initial = crate::manifest::plan_hls_media_playlist(BASE_URL, initial_body)
+            .expect("plan initial segment-only LL-HLS snapshot")
+            .expect("initial LL-HLS planner");
+        let mut accumulator = HlsLiveAccumulator::new();
+        let initial_update = accumulator
+            .prepare_update(&initial)
+            .expect("prepare initial LL-HLS snapshot");
+        accumulator
+            .commit_update_with_budget(initial_update, 0, 0)
+            .expect("commit initial LL-HLS snapshot");
+        let journal = accumulator
+            .local_playlist_bytes()
+            .expect("serialize initial LL-HLS journal");
+        let mut restored = HlsLiveAccumulator::from_local_playlist_bytes(&journal)
+            .expect("restore initial LL-HLS journal");
+
+        let resumed_body = br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:7
+#EXT-X-MEDIA-SEQUENCE:20
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXTINF:1.0,
+20.m4s
+"#;
+        let resumed = crate::manifest::plan_hls_media_playlist(BASE_URL, resumed_body)
+            .expect("plan resumed segment-only LL-HLS snapshot")
+            .expect("resumed LL-HLS planner");
+        assert!(
+            resumed
+                .low_latency
+                .as_ref()
+                .is_some_and(crate::manifest::HlsLowLatencyPlan::is_segment_only),
+            "the Finish recovery path must cover segment-only LL-HLS updates"
+        );
+        let update = restored
+            .prepare_update(&resumed)
+            .expect("prepare the resumed snapshot after the journal gap");
+        assert!(update.rebased_after_journal_gap());
+        assert!(
+            update.new_segment_resource_names().is_some(),
+            "segment-only LL-HLS updates participate in staged-prefix recovery"
+        );
+
+        for filename in restored
+            .resource_names()
+            .chain(update.resources.iter().map(|resource| resource.filename.as_str()))
+        {
+            tokio::fs::write(video_dir.join(filename), b"\0\0\0\x18ftypisom")
+                .await
+                .expect("stage journal and resumed resources");
+        }
+
+        crate::manifest_destination::ensure_plan(root.path(), &destination, 41, false, false)
+            .expect("create destination plan");
+        let mut part = crate::manifest_destination::open_owned_part(
+            root.path(),
+            &destination,
+            41,
+            TrackKind::Video,
+        )
+        .expect("open owned destination part");
+        use std::io::Write as _;
+        part.write_all(b"committed-prefix")
+            .expect("write destination prefix");
+        drop(part);
+        let part_path = crate::manifest_destination::part_path(
+            root.path(),
+            &destination,
+            41,
+            TrackKind::Video,
+        )
+        .expect("resolve owned destination part");
+
+        let mut track =
+            track_with_destination_part(&resumed, TrackFileFormat::Mp4, "video-track.mp4");
+        track.directory = video_dir;
+        track.accumulator = restored;
+        let destination_part = track
+            .destination_part
+            .as_mut()
+            .expect("destination part is armed");
+        destination_part.staging = root.path().to_path_buf();
+        destination_part.destination = destination;
+        let mut writers = LiveHlsDestinationPartWriters::default();
+
+        recover_staged_live_hls_prefix(
+            &mut track,
+            update,
+            0,
+            &resumed.playlist_url,
+        )
+        .await
+        .expect("recover the fully staged prefix before Finish");
+
+        assert!(
+            track.destination_part.is_none(),
+            "Finish recovery must retire a destination part after a journal rebase"
+        );
+        assert!(
+            !part_path.exists(),
+            "Finish recovery must remove the obsolete destination part"
+        );
+    }
+
     #[test]
     fn nonzero_dseq_without_an_in_window_boundary_keeps_destination_append_eligible() {
         let ts_plan = crate::manifest::plan_hls_media_playlist(

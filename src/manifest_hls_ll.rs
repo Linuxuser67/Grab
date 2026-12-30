@@ -210,6 +210,42 @@ pub(crate) fn validate_live_unit_ids(ids: &[HlsLiveUnitId]) -> bool {
     ids.windows(2).all(|pair| pair[1].is_successor_of(&pair[0]))
 }
 
+/// Validate restored unit identity, allowing only the persisted forward-gap junction.
+pub(crate) fn validate_live_unit_ids_with_rebased_boundary(
+    ids: &[HlsLiveUnitId],
+    segments: &[LocalSegment],
+    rebased_boundary_index: Option<usize>,
+) -> bool {
+    if ids.len() != segments.len() {
+        return false;
+    }
+    let Some(boundary_index) = rebased_boundary_index else {
+        return validate_live_unit_ids(ids);
+    };
+    if boundary_index == 0 || boundary_index >= ids.len() {
+        return false;
+    }
+
+    ids.windows(2).enumerate().all(|(index, pair)| {
+        let next_index = index + 1;
+        if next_index != boundary_index {
+            return pair[1].is_successor_of(&pair[0]);
+        }
+
+        let previous_sequence = pair[0].media_sequence();
+        let resumed_sequence = pair[1].media_sequence();
+        segments[next_index].discontinuous
+            && !segments[next_index].gap
+            && previous_sequence
+                .checked_add(1)
+                .is_some_and(|expected| resumed_sequence > expected)
+            && match &pair[1] {
+                HlsLiveUnitId::Segment(_) => true,
+                HlsLiveUnitId::Part { part_index, .. } => *part_index == 0,
+            }
+    })
+}
+
 fn trim_ascii_whitespace(value: &[u8]) -> &[u8] {
     value.trim_ascii()
 }
@@ -2047,6 +2083,7 @@ pub(super) fn prepare_live_update(
                 .ok_or(ManifestError::LiveSequenceGap)?;
             let first_sequence = first_id.media_sequence();
             let can_rebase = accumulator.restored_from_journal
+                && accumulator.rebased_boundary_index.is_none()
                 && resolved_segments
                     .first()
                     .is_some_and(|segment| !segment.gap)
@@ -2442,6 +2479,7 @@ segment.ts
             "source sequences 11 through 19 were missed while paused"
         );
         assert_eq!(update.new_segments.len(), 2);
+        assert!(update.rebased_after_journal_gap());
         restored
             .commit_update_with_budget(update, 0, 0)
             .expect("commit rebased LL-HLS resume snapshot");
@@ -2464,6 +2502,22 @@ segment.ts
             .local_playlist_bytes()
             .expect("serialize rebased LL-HLS capture");
         let serialized = std::str::from_utf8(&serialized).expect("local playlist is UTF-8");
+        // A fresh restore must recover the rebase boundary from the journal,
+        // without relying on the in-memory resume mapping.
+        let mut round_tripped =
+            HlsLiveAccumulator::from_local_playlist_bytes(serialized.as_bytes())
+                .expect("restore the rebase-committed journal");
+        let round_tripped_playlist = round_tripped
+            .local_playlist
+            .as_ref()
+            .expect("restored local LL-HLS playlist");
+        assert_eq!(
+            crate::manifest::hls_discontinuity_epochs(round_tripped_playlist)
+                .expect("restored discontinuity epochs"),
+            [4, 5, 5]
+        );
+        assert!(round_tripped.is_ll_capture());
+
         assert!(serialized.contains("#EXT-X-DISCONTINUITY-SEQUENCE:4"));
         assert_eq!(
             serialized
@@ -2492,14 +2546,14 @@ segment.ts
         let continued = plan_hls_media_playlist(BASE, continued_body)
             .expect("continued LL-HLS snapshot")
             .expect("LL-HLS planner");
-        let update = restored
+        let update = round_tripped
             .prepare_update(&continued)
             .expect("overlapping reload must translate source epochs onto the local timeline");
         assert_eq!(update.new_segments.len(), 1);
-        restored
+        round_tripped
             .commit_update_with_budget(update, 0, 0)
             .expect("commit post-resume LL-HLS sequence");
-        let captured = restored
+        let captured = round_tripped
             .local_playlist
             .as_ref()
             .expect("extended local LL-HLS playlist");
@@ -2524,9 +2578,35 @@ segment.ts
         .expect("later gap LL-HLS snapshot")
         .expect("LL-HLS planner");
         assert_eq!(
-            restored.prepare_update(&later_gap).err(),
+            round_tripped.prepare_update(&later_gap).err(),
             Some(ManifestError::LiveSequenceGap),
             "a committed resumed LL-HLS unit consumes the one-time journal recovery"
+        );
+
+        let second_resume = plan_hls_media_playlist(
+            BASE,
+            br#"#EXTM3U
+#EXT-X-VERSION:9
+#EXT-X-TARGETDURATION:2
+#EXT-X-DISCONTINUITY-SEQUENCE:9
+#EXT-X-MEDIA-SEQUENCE:30
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=NO,PART-HOLD-BACK=1.5
+#EXT-X-PART-INF:PART-TARGET=0.5
+#EXTINF:1.0,
+30.m4s
+"#,
+        )
+        .expect("second resumed LL-HLS snapshot")
+        .expect("LL-HLS planner");
+        let continued_journal = round_tripped
+            .local_playlist_bytes()
+            .expect("serialize the first resumed continuation");
+        let restored_again = HlsLiveAccumulator::from_local_playlist_bytes(&continued_journal)
+            .expect("restore journal with an existing rebase boundary");
+        assert_eq!(
+            restored_again.prepare_update(&second_resume).err(),
+            Some(ManifestError::LiveSequenceGap),
+            "a second forward gap must not create a journal with an unrepresentable second boundary"
         );
     }
 

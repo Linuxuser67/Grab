@@ -1385,6 +1385,11 @@ impl HlsLiveUpdate {
         self.missed_source_segments
     }
 
+    /// Whether this update commits the restored-journal forward-gap boundary.
+    pub(crate) fn rebased_after_journal_gap(&self) -> bool {
+        self.rebased_after_journal_gap
+    }
+
     /// Every local resource name referenced or repaired by the current remote window.
     pub(crate) fn referenced_resource_names(&self) -> impl Iterator<Item = &str> {
         self.referenced_resources.iter().map(String::as_str)
@@ -1395,7 +1400,7 @@ impl HlsLiveUpdate {
         self.new_resource_names.iter().map(String::as_str)
     }
 
-    /// Resource dependencies for each newly added standard-HLS segment.
+    /// Resource dependencies for each newly added complete media segment.
     pub(crate) fn new_segment_resource_names(&self) -> Option<&[Vec<String>]> {
         self.new_segment_resource_names.as_deref()
     }
@@ -1645,6 +1650,8 @@ impl HlsLiveAccumulator {
             .segments
             .iter()
             .any(|segment| segment.uri.starts_with("segment-ll-"));
+
+        let rebased_boundary_index = standard_live_playlist_rebased_boundary_index(&playlist);
         // Unstamped journals cannot prove whether MAP preceded KEY in the
         // source (METHOD=NONE can also be the only retained trace of a key
         // that protected an earlier MAP), so they keep the strict shape
@@ -1750,10 +1757,19 @@ impl HlsLiveAccumulator {
             let unit_ids = playlist
                 .segments
                 .iter()
-                .map(|segment| hls_ll::HlsLiveUnitId::from_staged_name(&segment.uri))
+                .map(|segment| {
+                    hls_ll::HlsLiveUnitId::from_staged_name(&segment.uri).or_else(|| {
+                        standard_live_resource_sequence(&segment.uri)
+                            .map(hls_ll::HlsLiveUnitId::Segment)
+                    })
+                })
                 .collect::<Option<Vec<_>>>()
                 .ok_or(ManifestError::UnsupportedPlaylist)?;
-            if !hls_ll::validate_live_unit_ids(&unit_ids) {
+            if !hls_ll::validate_live_unit_ids_with_rebased_boundary(
+                &unit_ids,
+                &playlist.segments,
+                rebased_boundary_index,
+            ) {
                 return Err(ManifestError::UnsupportedPlaylist);
             }
             Some(HlsLiveAccumulatorLowLatency {
@@ -1784,7 +1800,6 @@ impl HlsLiveAccumulator {
 
         let has_retained_gap = playlist.segments.iter().any(|segment| segment.gap);
         let has_source_sequence_gap = standard_live_playlist_has_sequence_gap(&playlist);
-        let rebased_boundary_index = standard_live_playlist_rebased_boundary_index(&playlist);
         Ok(Self {
             local_playlist: Some(playlist),
             target_duration: Some(target_duration),
@@ -1893,6 +1908,7 @@ impl HlsLiveAccumulator {
         let rebased_boundary_index = self.rebased_boundary_index;
         let retained_epochs = self.segment_epochs.as_slice();
         let can_rebase_restored_gap = self.restored_from_journal
+            && rebased_boundary_index.is_none()
             && !snapshot.local_playlist.segments.is_empty()
             && expected_next_sequence
                 .is_some_and(|expected| snapshot.local_playlist.msn.value() > expected)

@@ -1055,8 +1055,7 @@ async fn install_ytdlp_locked() -> Result<PathBuf, VideoError> {
     // GitHub's API alongside the binary; absent means we can't verify.
     let digest = digest.ok_or_else(|| {
         VideoError::install(
-            "yt-dlp release has no SHA-256 digest; refusing unverified install. \
-             Try the stable channel instead.",
+            "yt-dlp nightly release has no SHA-256 digest; refusing unverified install",
         )
     })?;
     let dir = user_lib_dir();

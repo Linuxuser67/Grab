@@ -1663,7 +1663,7 @@ fn remove_empty_torrent_output_folder(folder: &Path) {
 }
 
 /// Network plan for one torrent add, resolved from settings at spawn.
-/// Under SOCKS5, DHT/listener/UDP trackers and UPnP go dark instead of leaking around the tunnel; HTTP(S) proxies pass through.
+/// Under SOCKS5, DHT/listener/UDP trackers and UPnP go dark instead of leaking around the tunnel. A configured proxy with no SOCKS5 form is rejected (see `plan_torrent_net`) rather than used for HTTP(S) pass-through.
 pub(crate) struct TorrentNetPlan {
     pub dht: bool,
     /// Local Service Discovery (forced off under SOCKS5: multicast would leak local presence).

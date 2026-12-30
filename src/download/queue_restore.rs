@@ -19,8 +19,8 @@ pub(super) const MAX_QUEUE_BYTES: u64 = 10_000_000;
 /// real queue, and reading it could exhaust memory at launch. Parsed JSON
 /// expands several times over its text (dense scalar arrays, `Value` trees),
 /// so the ceiling bounds the deserialized footprint too, not just the read.
-const MAX_QUEUE_READ_BYTES: u64 = 16_000_000;
-/// Maximum entries restored from one queue file.
+pub(super) const MAX_QUEUE_READ_BYTES: u64 = 16_000_000;
+/// Maximum completed-history entries restored alongside all active rows.
 const MAX_QUEUE_ITEMS: usize = 1000;
 
 struct RestoreSweepPlan {
@@ -597,11 +597,11 @@ impl DownloadManager {
                 "truncating download queue ({} items, keeping active first)",
                 items.len()
             );
-            let (mut active, done): (Vec<StoredItem>, Vec<StoredItem>) = items
+            let (active, done): (Vec<StoredItem>, Vec<StoredItem>) = items
                 .into_iter()
                 .partition(|it| !matches!(it.status, DownloadStatus::Done));
-            active.truncate(MAX_QUEUE_ITEMS);
-            let skip = done.len().saturating_sub(MAX_QUEUE_ITEMS - active.len());
+            let history_capacity = MAX_QUEUE_ITEMS.saturating_sub(active.len());
+            let skip = done.len().saturating_sub(history_capacity);
             items = active
                 .into_iter()
                 .chain(done.into_iter().skip(skip))

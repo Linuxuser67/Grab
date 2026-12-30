@@ -235,6 +235,7 @@ pub(crate) fn validate_live_unit_ids_with_rebased_boundary(
         let previous_sequence = pair[0].media_sequence();
         let resumed_sequence = pair[1].media_sequence();
         segments[next_index].discontinuous
+            && !segments[next_index].gap
             && previous_sequence
                 .checked_add(1)
                 .is_some_and(|expected| resumed_sequence > expected)

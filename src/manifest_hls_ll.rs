@@ -2672,7 +2672,12 @@ segment-ll-00000000000000000011-part-000000-0123456789abcdef0123456789abcdef.bin
             .local_playlist
             .as_ref()
             .expect("restored mixed LL-HLS journal");
-        assert!(round_tripped_playlist.segments.iter().any(|segment| segment.gap));
+        assert!(
+            round_tripped_playlist
+                .segments
+                .iter()
+                .any(|segment| segment.gap)
+        );
         assert_eq!(
             crate::manifest::hls_discontinuity_epochs(round_tripped_playlist)
                 .expect("restored mixed-journal epochs"),
@@ -2687,7 +2692,11 @@ segment-ll-00000000000000000011-part-000000-0123456789abcdef0123456789abcdef.bin
         .expect("read_local_live_hls_plan must restore the committed journal");
         assert_eq!(finalized.local_playlist.segments.len(), 4);
         assert!(
-            finalized.local_playlist.segments.iter().all(|segment| !segment.gap),
+            finalized
+                .local_playlist
+                .segments
+                .iter()
+                .all(|segment| !segment.gap),
             "finalization removes retained GAP markers instead of referencing phantom files"
         );
         assert_eq!(

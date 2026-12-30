@@ -1998,7 +1998,7 @@ fn show_rename_dialog(
             let name_row = name_row.clone();
             let new_name = name_row.text().to_string();
             rename_button.set_sensitive(false);
-            glib::MainContext::default().spawn_local(async move {
+            glib::spawn_future_local(async move {
                 match manager.rename_download(id, &new_name).await {
                     Ok(()) => {
                         if let Some(dialog) = dialog.upgrade() {

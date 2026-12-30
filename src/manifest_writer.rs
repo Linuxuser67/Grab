@@ -1622,25 +1622,15 @@ async fn verify_resource_ranges_file(
                 output_path.display()
             )
         })?;
-    let mut buffer = [0_u8; 64 * 1024];
     for resource in committed {
-        let mut remaining = resource.length;
         let mut digest = Sha256::new();
-        while remaining > 0 {
-            let chunk_length = usize::try_from(remaining.min(64 * 1024))
-                .map_err(|_| "The committed manifest resource length is too large".to_string())?;
-            file.read_exact(&mut buffer[..chunk_length])
-                .await
-                .map_err(|error| {
-                    format!(
-                        "Could not read {} for manifest verification: {error}",
-                        output_path.display()
-                    )
-                })?;
-            digest.update(&buffer[..chunk_length]);
-            remaining -= u64::try_from(chunk_length)
-                .map_err(|_| "The committed manifest resource length is too large".to_string())?;
-        }
+        update_digest_over_bytes(file, resource.length, &mut digest, |error| {
+            format!(
+                "Could not read {} for manifest verification: {error}",
+                output_path.display()
+            )
+        })
+        .await?;
         if digest_hex(&digest.finalize()) != resource.sha256 {
             return Err(
                 "The ordered manifest track contains corrupted committed bytes".to_string(),
@@ -1969,29 +1959,47 @@ async fn hash_file_range(
                 error,
             )
         })?;
-    let mut remaining = length;
-    let mut buffer = [0_u8; 64 * 1024];
     let mut digest = Sha256::new();
-    while remaining > 0 {
-        let chunk_length = usize::try_from(remaining.min(64 * 1024))
-            .map_err(|_| "The committed manifest resource length is too large".to_string())?;
-        file.read_exact(&mut buffer[..chunk_length])
-            .await
-            .map_err(|error| {
-                ManifestWriterError::with_source(
-                    format!(
-                        "Could not read {} for manifest byte verification: {error}",
-                        path.display()
-                    ),
-                    error,
-                )
-            })?;
-        digest.update(&buffer[..chunk_length]);
-        remaining -= u64::try_from(chunk_length)
-            .map_err(|_| "The committed manifest resource length is too large".to_string())?;
-    }
+    update_digest_over_bytes(&mut file, length, &mut digest, |error| {
+        ManifestWriterError::with_source(
+            format!(
+                "Could not read {} for manifest byte verification: {error}",
+                path.display()
+            ),
+            error,
+        )
+    })
+    .await?;
     let digest = digest.finalize();
     Ok(digest_hex(&digest))
+}
+
+/// Hash `length` bytes from the file's current position into `digest`.
+///
+/// `read_error` keeps each caller's own message context for a failed read, and
+/// the error type is whichever the caller's own verification path reports.
+async fn update_digest_over_bytes<E>(
+    file: &mut tokio::fs::File,
+    length: u64,
+    digest: &mut Sha256,
+    read_error: impl Fn(std::io::Error) -> E,
+) -> Result<(), E>
+where
+    E: From<String>,
+{
+    const LENGTH_ERROR: &str = "The committed manifest resource length is too large";
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut remaining = length;
+    while remaining > 0 {
+        let chunk_length = usize::try_from(remaining.min(64 * 1024))
+            .map_err(|_| E::from(LENGTH_ERROR.to_string()))?;
+        if let Err(error) = file.read_exact(&mut buffer[..chunk_length]).await {
+            return Err(read_error(error));
+        }
+        digest.update(&buffer[..chunk_length]);
+        remaining -= u64::try_from(chunk_length).map_err(|_| E::from(LENGTH_ERROR.to_string()))?;
+    }
+    Ok(())
 }
 
 fn digest_hex(bytes: &[u8]) -> String {

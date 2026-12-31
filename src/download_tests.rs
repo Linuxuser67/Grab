@@ -8394,13 +8394,14 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
         planned: 20,
     })
     .expect("register pending audio rendition");
-    tx.send(EngineMsg::Phase("Manifest count updates drained".to_string()))
-        .expect("send phase marker");
+    tx.send(EngineMsg::Phase(
+        "Manifest count updates drained".to_string(),
+    ))
+    .expect("send phase marker");
 
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while item.detail() != "Manifest count updates drained"
-        && std::time::Instant::now() < deadline
+    while item.detail() != "Manifest count updates drained" && std::time::Instant::now() < deadline
     {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
@@ -8417,23 +8418,22 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
     tx.send(EngineMsg::Phase("Second count update drained".to_string()))
         .expect("send second phase marker");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while item.detail() != "Second count update drained"
-        && std::time::Instant::now() < deadline
-    {
+    while item.detail() != "Second count update drained" && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
     let second_phase_detail_preserved = item.detail() == "Second count update drained";
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while manager.pump_handles.borrow().contains_key(&id)
-        && std::time::Instant::now() < deadline
-    {
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
 
-    assert!(phase_detail_preserved, "phase-owned detail must not be overwritten");
+    assert!(
+        phase_detail_preserved,
+        "phase-owned detail must not be overwritten"
+    );
     assert!(
         second_phase_detail_preserved,
         "later track progress must not overwrite phase-owned detail"
@@ -8492,9 +8492,7 @@ fn manifest_resource_completion_does_not_finish_the_row_before_finalization() {
     let progress_before_finish = item.progress();
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while manager.pump_handles.borrow().contains_key(&id)
-        && std::time::Instant::now() < deadline
-    {
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -8561,9 +8559,7 @@ fn manifest_eta_uses_resource_rate_when_byte_progress_is_idle() {
     let detail = item.detail();
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while manager.pump_handles.borrow().contains_key(&id)
-        && std::time::Instant::now() < deadline
-    {
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }

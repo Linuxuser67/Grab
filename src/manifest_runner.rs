@@ -4084,6 +4084,18 @@ async fn finalize_manifest_download(
     } else {
         None
     };
+    // A selected audio rendition that never reached its input must fail the
+    // job here: the mux maps it as a required stream, and the staged check
+    // above only covers the non-destination-parts path.
+    if has_audio
+        && matches!(job.source.kind, ManifestKind::Hls)
+        && let Some(input) = audio_input.as_deref()
+        && !staged_regular_file_exists(input).await
+    {
+        return Err(ManifestRunError::Failed(
+            "The selected audio rendition was not downloaded".to_string(),
+        ));
+    }
     // Browser captions are fetched before media transfer and retained as a
     // staged file until the selected tracks are finalized.
     let subtitle_input = if let Some(caption) = external_caption.as_ref() {
@@ -7659,7 +7671,10 @@ async fn run_ffmpeg_with_offsets_timeout(
     // option placed before the next input as belonging to that input, which
     // makes a third (subtitle) input fail with "Invalid argument".
     if audio_input.is_some() {
-        command.arg("-map").arg("0:v:0?").arg("-map").arg("1:a:0?");
+        // The selected audio rendition must land in the output: a `?` here
+        // would let FFmpeg drop it with a warning and still exit 0, leaving a
+        // silent file behind a successful job.
+        command.arg("-map").arg("0:v:0?").arg("-map").arg("1:a:0");
     } else {
         command.arg("-map").arg("0:v:0?").arg("-map").arg("0:a:0?");
     }

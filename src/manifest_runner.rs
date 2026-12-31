@@ -1716,16 +1716,14 @@ async fn stage_optional_hls_subtitle(
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<OptionalSubtitleStage, ManifestRunError> {
     ensure_track_dir(directory).await?;
-    let resources = hls_resources(plan);
-    let planned = u64::try_from(resources.len()).unwrap_or(u64::MAX);
-    match fetch_resources_with_retry(
+    if !fetch_resources_with_retry(
         ManifestResourceClients {
             primary: context.client,
             without_source_headers: context.resource_retry_client,
             emulated: context.emulated,
             origin_context: context.origin_context,
         },
-        resources,
+        hls_resources(plan),
         TrackKind::Subtitles,
         directory,
         HLS_STATIC_RESOURCE_CONNECTIONS,
@@ -1733,26 +1731,9 @@ async fn stage_optional_hls_subtitle(
         context.downloaded,
         abort,
     )
-    .await
+    .await?
     {
-        Ok(true) => {}
-        Ok(false) => return Ok(OptionalSubtitleStage::Stopped),
-        Err(error) => {
-            // This rendition is optional: count its untransferred resources as skipped
-            // so they do not keep the completed media download below its finalization cap.
-            if planned > 0 {
-                context
-                    .tx
-                    .send(manifest_resource_progress_message(
-                        context.downloaded.load(Ordering::Relaxed),
-                        TrackKind::Subtitles,
-                        planned,
-                        planned,
-                    ))
-                    .ok();
-            }
-            return Err(error);
-        }
+        return Ok(OptionalSubtitleStage::Stopped);
     }
     Ok(OptionalSubtitleStage::Staged {
         timestamp_map_applied: hls_subtitle::map_staged_webvtt_segments(directory, plan).await?,
@@ -1932,6 +1913,11 @@ async fn transfer_static_manifest_tracks(
                             item_id,
                             error = %error,
                             "optional HLS subtitle staging failed; continuing without subtitles"
+                        );
+                        complete_skipped_hls_subtitle_progress(
+                            Some(subtitle_plan),
+                            tx,
+                            downloaded.as_ref(),
                         );
                         clear_untrusted_optional_hls_subtitle(
                             subtitle,

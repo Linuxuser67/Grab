@@ -33,6 +33,14 @@ pub(crate) enum PlaylistFileEvent {
     },
 }
 
+/// Per-rendition progress payload. Boxed to preserve the hot EngineMsg enum footprint.
+pub(crate) struct ManifestResourceProgressEvent {
+    pub(crate) downloaded: u64,
+    pub(crate) track: crate::manifest_destination::TrackKind,
+    pub(crate) completed: u64,
+    pub(crate) planned: u64,
+}
+
 pub(crate) enum EngineMsg {
     Progress {
         downloaded: u64,
@@ -51,13 +59,8 @@ pub(crate) enum EngineMsg {
         planned: u64,
     },
     /// Cumulative completion for one selected finite-manifest rendition.
-    /// Downloaded bytes accompany it so the pump can refresh one coherent row state.
-    ManifestResourceProgress {
-        downloaded: u64,
-        track: crate::manifest_destination::TrackKind,
-        completed: u64,
-        planned: u64,
-    },
+    /// Boxed so frequent progress events do not increase every engine message.
+    ManifestResourceProgress(Box<ManifestResourceProgressEvent>),
     /// Restart-safe torrent accounting (sent on each poll tick; persistence is throttled by the pump).
     SeedProgress {
         elapsed_seconds: u64,

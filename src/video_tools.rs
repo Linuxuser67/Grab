@@ -3114,6 +3114,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hls_demuxer_help_resolves_bare_ffmpeg_command_through_path() {
+        let available = tokio::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .await
+            .is_ok_and(|output| output.status.success());
+        if !available {
+            return;
+        }
+
+        let help = super::ffmpeg_hls_demuxer_help(Path::new("ffmpeg"))
+            .await
+            .expect("bare ffmpeg command should resolve through PATH");
+        assert!(
+            help.contains("allowed_extensions"),
+            "HLS demuxer help should contain its supported base option"
+        );
+    }
+    #[tokio::test]
     async fn ffmpeg_hls_feature_probe_uses_a_temporary_working_directory() {
         let base = unique_dir("ffmpeg-hls-probe-working-directory");
         std::fs::create_dir_all(&base).unwrap();

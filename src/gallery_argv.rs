@@ -60,23 +60,30 @@ impl<'de> serde::Deserialize<'de> for GalleryFilter {
 }
 
 impl GalleryFilter {
-    /// gallery-dl `--filter` Python expression. `None` for All (no filter).
-    /// Uses the `extension` keyword which every extractor provides;
-    /// case-insensitive via `.lower()`. Built from the shared tables in
-    /// [`gallery_probe`](crate::gallery_probe) so filters and classification agree.
-    pub fn to_filter_expr(self) -> Option<String> {
-        fn expr(exts: &[&str]) -> String {
+    /// gallery-dl filter shared by preview, enumeration, and download so
+    /// picker indices stay aligned. Every mode excludes metadata-only avatars.
+    pub fn to_filter_expr(self) -> String {
+        const DOWNLOADABLE_TYPE: &str = "type != 'avatar'";
+
+        fn extension_expr(exts: &[&str]) -> String {
             let list = exts
                 .iter()
-                .map(|e| format!("'{e}'"))
+                .map(|extension| format!("'{extension}'"))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("extension.lower() in ({list})")
         }
+
         match self {
-            Self::All => None,
-            Self::ImagesOnly => Some(expr(IMAGE_EXTENSIONS)),
-            Self::VideosOnly => Some(expr(VIDEO_EXTENSIONS)),
+            Self::All => DOWNLOADABLE_TYPE.to_string(),
+            Self::ImagesOnly => format!(
+                "{} and {DOWNLOADABLE_TYPE}",
+                extension_expr(IMAGE_EXTENSIONS)
+            ),
+            Self::VideosOnly => format!(
+                "{} and {DOWNLOADABLE_TYPE}",
+                extension_expr(VIDEO_EXTENSIONS)
+            ),
         }
     }
 }
@@ -272,12 +279,10 @@ pub(crate) fn cookie_source_args(
     }
 }
 
-/// Append `--filter <expr>` for the given gallery filter, if it has one.
+/// Append the shared downloadable-file filter for the selected gallery mode.
 pub(crate) fn push_filter(argv: &mut Vec<String>, filter: GalleryFilter) {
-    if let Some(expr) = filter.to_filter_expr() {
-        argv.push("--filter".to_string());
-        argv.push(expr);
-    }
+    argv.push("--filter".to_string());
+    argv.push(filter.to_filter_expr());
 }
 
 /// Resolve the gallery-dl binary path, or the install error message.
@@ -438,7 +443,7 @@ mod tests {
     #[test]
     fn filter_expr_matches_classification_tables() {
         // Every table entry must appear in its filter expression and classify the same way.
-        let images = GalleryFilter::ImagesOnly.to_filter_expr().expect("expr");
+        let images = GalleryFilter::ImagesOnly.to_filter_expr();
         for ext in IMAGE_EXTENSIONS {
             assert!(
                 images.contains(&format!("'{ext}'")),
@@ -446,7 +451,7 @@ mod tests {
             );
             assert_eq!(GalleryContent::from_extension(ext), GalleryContent::Image);
         }
-        let videos = GalleryFilter::VideosOnly.to_filter_expr().expect("expr");
+        let videos = GalleryFilter::VideosOnly.to_filter_expr();
         for ext in VIDEO_EXTENSIONS {
             assert!(
                 videos.contains(&format!("'{ext}'")),
@@ -454,7 +459,7 @@ mod tests {
             );
             assert_eq!(GalleryContent::from_extension(ext), GalleryContent::Video);
         }
-        assert!(GalleryFilter::All.to_filter_expr().is_none());
+        assert_eq!(GalleryFilter::All.to_filter_expr(), "type != 'avatar'");
     }
 
     #[test]
@@ -613,6 +618,7 @@ mod tests {
         let f_pos = argv.iter().position(|a| a == "--filter").unwrap();
         assert!(argv[f_pos + 1].contains("jpg"));
         assert!(!argv[f_pos + 1].contains("mp4"));
+        assert!(argv[f_pos + 1].contains("type != 'avatar'"));
     }
 
     #[test]
@@ -628,10 +634,11 @@ mod tests {
         let f_pos = argv.iter().position(|a| a == "--filter").unwrap();
         assert!(argv[f_pos + 1].contains("mp4"));
         assert!(!argv[f_pos + 1].contains("jpg"));
+        assert!(argv[f_pos + 1].contains("type != 'avatar'"));
     }
 
     #[test]
-    fn download_argv_no_filter_for_all() {
+    fn download_argv_all_excludes_metadata_avatar_files() {
         let argv = download_argv(
             &tool(),
             "https://example.com/gallery",
@@ -640,7 +647,11 @@ mod tests {
             None,
             test_options(GalleryFilter::All),
         );
-        assert!(!argv.iter().any(|a| a == "--filter"));
+        let filter_pos = argv
+            .iter()
+            .position(|argument| argument == "--filter")
+            .expect("all gallery downloads must exclude metadata avatar files");
+        assert_eq!(argv[filter_pos + 1], "type != 'avatar'");
     }
 
     #[test]

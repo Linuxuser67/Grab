@@ -279,6 +279,56 @@ pub(crate) fn cookie_source_args(
     }
 }
 
+/// SHA-256 fingerprint for one gallery file, stable across signed-query refreshes.
+pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) -> String {
+    use sha2::Digest as _;
+
+    let parsed = url::Url::parse(url).ok();
+    let host = parsed.as_ref().and_then(|parsed| parsed.host_str()).unwrap_or("");
+    let path = parsed.as_ref().map_or(url, |parsed| parsed.path());
+    let identity = format!("{host}\0{path}\0{filename}\0{extension}");
+    let digest = sha2::Sha256::digest(identity.as_bytes());
+
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hash = String::with_capacity(64);
+    for byte in digest {
+        hash.push(char::from(HEX[(byte >> 4) as usize]));
+        hash.push(char::from(HEX[(byte & 0x0f) as usize]));
+    }
+    hash
+}
+
+/// Whether a stored gallery identity has the expected lowercase SHA-256 shape.
+pub(crate) fn valid_file_url_sha256(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Build a global gallery-dl file filter from opaque media identities.
+pub(crate) fn selection_filter_config(
+    filter: GalleryFilter,
+    selected_file_hashes: &[String],
+) -> serde_json::Value {
+    let hashes = selected_file_hashes
+        .iter()
+        .map(|hash| format!("'{hash}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    serde_json::json!({
+        "extractor": {
+            "metadata-url": "_url"
+        },
+        "file-filter": [
+            filter.to_filter_expr(),
+            format!(
+                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + filename + '\\0' + extension).encode()).hexdigest() in ({hashes},)"
+            )
+        ]
+    })
+}
+
 /// Append the shared downloadable-file filter for the selected gallery mode.
 pub(crate) fn push_filter(argv: &mut Vec<String>, filter: GalleryFilter) {
     argv.push("--filter".to_string());
@@ -783,7 +833,11 @@ mod tests {
 
     #[test]
     fn selection_filter_config_keeps_the_gallery_filter_and_only_the_hash() {
-        let hash = file_url_sha256("https://cdn.example.test/private?token=secret");
+        let hash = file_selection_sha256(
+            "https://cdn.example.test/private?token=secret",
+            "private",
+            "jpg",
+        );
         let config = selection_filter_config(GalleryFilter::ImagesOnly, std::slice::from_ref(&hash));
         assert_eq!(
             config["file-filter"][0],
@@ -799,7 +853,11 @@ mod tests {
 
     #[test]
     fn selected_download_argv_omits_child_local_range_and_filter() {
-        let hashes = vec![file_url_sha256("https://cdn.example.test/a.jpg")];
+        let hashes = vec![file_selection_sha256(
+            "https://cdn.example.test/a.jpg",
+            "a",
+            "jpg",
+        )];
         let argv = download_argv(
             &tool(),
             "https://example.com/gallery",

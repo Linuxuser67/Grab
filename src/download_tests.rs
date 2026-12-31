@@ -8813,8 +8813,8 @@ fn manifest_estimated_total_is_retained_and_clamped() {
         item.detail()
     );
 
-    // A following bytes-only message keeps the estimate instead of blinking
-    // back to an indeterminate row, and the fraction is clamped at 100%.
+    // A following bytes-only message keeps the estimate, but cannot mark the
+    // manifest complete before its finalization event.
     tx.send(EngineMsg::Progress {
         downloaded: 150,
         total: None,
@@ -8824,11 +8824,15 @@ fn manifest_estimated_total_is_retained_and_clamped() {
     })
     .expect("send bytes-only progress");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while item.progress() < 1.0 && std::time::Instant::now() < deadline {
+    while item.progress() < 0.99 && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(item.progress(), 1.0, "downloaded bytes are clamped at 100%");
+    assert!(
+        (item.progress() - 0.99).abs() < 1e-9,
+        "estimated progress must stay below 100% until Finished, got {}",
+        item.progress()
+    );
     assert!(
         item.detail().contains("~100 bytes"),
         "the retained estimate must not blink away, got: {}",

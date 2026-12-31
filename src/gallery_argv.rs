@@ -294,6 +294,19 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
     let parsed = url::Url::parse(url).ok();
     let host = parsed.as_ref().and_then(|parsed| parsed.host_str()).unwrap_or("");
     let path = parsed.as_ref().map_or(url, |parsed| parsed.path());
+    // Probe JSON may return the display filename with its extension, while
+    // gallery-dl's file-filter metadata separates the stem and extension.
+    // Derive the extension if older extractors omit it from probe JSON.
+    let mut filename = filename;
+    let mut extension = extension.to_ascii_lowercase();
+    if let Some((stem, suffix)) = filename.rsplit_once('.') {
+        if extension.is_empty() {
+            filename = stem;
+            extension = suffix.to_ascii_lowercase();
+        } else if suffix.eq_ignore_ascii_case(&extension) {
+            filename = stem;
+        }
+    }
     let identity = format!("{host}\0{path}\0{filename}\0{extension}");
     let digest = sha2::Sha256::digest(identity.as_bytes());
 
@@ -331,7 +344,7 @@ pub(crate) fn selection_filter_config(
         "file-filter": [
             filter.to_filter_expr(),
             format!(
-                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + filename + '\\0' + extension).encode()).hexdigest() in ({hashes},)"
+                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + filename + '\\0' + extension).encode()).hexdigest() in {{{hashes}}}"
             )
         ]
     })
@@ -830,6 +843,24 @@ mod tests {
             "mp4",
         );
         assert_eq!(first, refreshed);
+        assert_eq!(
+            first,
+            file_selection_sha256(
+                "https://cdn.example.test/media/a.mp4?token=refreshed",
+                "a.mp4",
+                "mp4"
+            ),
+            "probe display filenames include the extension; gallery-dl filters use the stem"
+        );
+        assert_eq!(
+            first,
+            file_selection_sha256(
+                "https://cdn.example.test/media/a.mp4?token=refreshed",
+                "a.MP4",
+                ""
+            ),
+            "missing probe extensions are derived from the display filename"
+        );
         assert!(valid_file_url_sha256(&first));
         assert!(!valid_file_url_sha256(&first.to_ascii_uppercase()));
         assert!(!valid_file_url_sha256("short"));
@@ -859,6 +890,7 @@ mod tests {
             .as_str()
             .expect("identity predicate");
         assert!(expression.contains(&hash));
+        assert!(expression.contains(" in {"), "selected hashes use constant-time set membership");
         assert!(!config.to_string().contains("cdn.example.test"));
         assert!(!config.to_string().contains("token=secret"));
     }

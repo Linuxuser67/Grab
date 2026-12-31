@@ -3577,12 +3577,14 @@ segment-2.m4s
     server.await.expect("fMP4 fragment server task");
     let mut last_counts = None;
     while let Ok(message) = rx.try_recv() {
-        if let crate::engine_msg::EngineMsg::Progress {
-            resources: Some(counts),
+        if let crate::engine_msg::EngineMsg::ManifestResourceProgress {
+            track: TrackKind::Video,
+            completed,
+            planned,
             ..
         } = message
         {
-            last_counts = Some(counts);
+            last_counts = Some((completed, planned));
         }
     }
     assert_eq!(
@@ -4013,19 +4015,19 @@ async fn static_dash_fetches_concurrently_and_writes_in_manifest_order() {
 
     let mut count_reports = Vec::new();
     while let Ok(message) = rx.try_recv() {
-        if let crate::engine_msg::EngineMsg::Progress {
-            total,
-            resources: Some(counts),
+        if let crate::engine_msg::EngineMsg::ManifestResourceProgress {
+            track: TrackKind::Video,
+            completed,
+            planned,
             ..
         } = message
         {
-            assert_eq!(total, None, "count progress must not claim a byte total");
-            count_reports.push(counts);
+            count_reports.push((completed, planned));
         }
     }
     assert_eq!(
         count_reports,
-        vec![(1, 3), (2, 3), (3, 3)],
+        vec![(0, 3), (1, 3), (2, 3), (3, 3)],
         "the DASH ordered writer reports each committed resource monotonically"
     );
 

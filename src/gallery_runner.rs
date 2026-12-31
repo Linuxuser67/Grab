@@ -602,6 +602,7 @@ mod tests {
             login: None,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             file_rows: Vec::new(),
         };
         let updates = Arc::new(Mutex::new(Vec::<GalleryProgressUpdate>::new()));
@@ -691,6 +692,7 @@ mod tests {
             login: None,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             file_rows: Vec::new(),
         };
         let task =
@@ -766,6 +768,7 @@ mod tests {
             login: None,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             file_rows: Vec::new(),
         };
         let json = serde_json::to_string(&job).unwrap();

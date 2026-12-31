@@ -12,8 +12,10 @@ use std::time::Duration;
 use crate::gallery_tools::GalleryError;
 use crate::video_spawn::ProcessGroupGuard;
 
-/// Timeout for the gallery-dl probe (same as the yt-dlp probe).
-const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Timeout for the gallery-dl probe (same as the yt-dlp probe, whose
+/// `FETCH_TIMEOUT_SECS` is 60 s). A queue-dispatching profile walks every
+/// item-list page before the first file is emitted, which measured ~29 s.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Inputs for one gallery-dl preview probe.
 #[derive(Default)]
@@ -547,9 +549,17 @@ fn failure_message(what: &str, status: &std::process::ExitStatus, stderr: &[u8])
 /// is the fallback that keeps fatal errors visible. `-J` resolves
 /// queue-dispatched child extractors into file messages.
 fn enumerate_base_argv(jsonl: bool) -> Vec<String> {
+    // `-J` with `output.jsonl=true` crashes gallery-dl for a queue-dispatched
+    // URL (the child job keeps a jsonl sink with no file handle), so the
+    // streamed run uses `-j`. A streamed run that yields no files falls back
+    // to document mode (`-J`) further down, which resolves the queue.
     let mut argv = vec![
         "--config-ignore".to_string(),
-        "-J".to_string(),
+        if jsonl {
+            "-j".to_string()
+        } else {
+            "-J".to_string()
+        },
         "--no-download".to_string(),
         // Unbounded walk: the user decides how much of a gallery to walk
         // (huge collections stream in over time). Indices stay
@@ -2270,13 +2280,35 @@ fi
         );
     }
 
+    /// The gallery probe must outlive a slow profile walk: a TikTok-style
+    /// queue dispatch paginates every item list page before the first file
+    /// lands, which took ~29 s against the bundled tool. The yt-dlp probe
+    /// already budgets FETCH_TIMEOUT_SECS (60 s), and the comment on
+    /// PROBE_TIMEOUT promises the same.
+    #[test]
+    fn probe_timeout_matches_the_ytdlp_probe_budget() {
+        assert!(
+            PROBE_TIMEOUT >= Duration::from_secs(60),
+            "gallery probe budget {PROBE_TIMEOUT:?} would kill a full profile walk"
+        );
+    }
+
+    /// Streamed enumeration runs `-j`: `-J` together with `output.jsonl=true`
+    /// crashes gallery-dl for a queue-dispatched URL (the child job keeps a
+    /// jsonl sink with no file handle). Document mode stays `-J` so the
+    /// empty-stream fallback can resolve queued children.
     #[test]
     fn enumeration_uses_resolve_json_for_all_urls() {
-        for jsonl in [false, true] {
-            let args = enumerate_base_argv(jsonl);
-            assert!(args.contains(&"-J".to_string()), "argv: {args:?}");
-            assert!(!args.contains(&"-j".to_string()), "argv: {args:?}");
-        }
+        let streamed = enumerate_base_argv(true);
+        assert!(streamed.contains(&"-j".to_string()), "argv: {streamed:?}");
+        assert!(!streamed.contains(&"-J".to_string()), "argv: {streamed:?}");
+        assert!(
+            streamed.contains(&"output.jsonl=true".to_string()),
+            "argv: {streamed:?}"
+        );
+        let document = enumerate_base_argv(false);
+        assert!(document.contains(&"-J".to_string()), "argv: {document:?}");
+        assert!(!document.contains(&"-j".to_string()), "argv: {document:?}");
 
         let cmd = enumerate_command(
             std::path::Path::new("/nonexistent/gallery-dl"),
@@ -2308,9 +2340,10 @@ fi
         );
     }
 
-    /// Queue-dispatched pages yield no file messages in streamed `-J` mode
-    /// unless the queue children resolve into file lines. The streamed run
-    /// must get files directly, without a document-mode retry.
+    /// A queue-dispatched page (a profile) yields only queue messages in the
+    /// streamed `-j` run, so the streamed pass finds no files and the existing
+    /// empty-stream fallback resolves it once in document mode (`-J`), where
+    /// the queued children are walked into real file lines.
     #[tokio::test]
     #[cfg(target_os = "linux")]
     async fn streamed_enumerate_resolves_queue_dispatched_results() {
@@ -2324,20 +2357,21 @@ log="@LOG@"
 printf 'CALL\n' >> "$log"
 printf '%s\n' "$@" >> "$log"
 has_J=0
+has_j=0
 jsonl=0
 for a in "$@"; do
   if [ "$a" = "-J" ]; then has_J=1; fi
+  if [ "$a" = "-j" ]; then has_j=1; fi
   if [ "$a" = "output.jsonl=true" ]; then jsonl=1; fi
 done
-if [ "$jsonl" = "1" ] && [ "$has_J" = "1" ]; then
-  printf '%s\n' '[3, "https://cdn.example/one.jpg", {"filename":"one", "extension":"jpg", "category":"example"}]'
-  printf '%s\n' '[3, "https://cdn.example/two.mp4", {"filename":"two", "extension":"mp4", "category":"example"}]'
-elif [ "$jsonl" = "1" ]; then
+if [ "$jsonl" = "1" ] && [ "$has_j" = "1" ]; then
+  # Streamed pass: a queue dispatch carries no files of its own.
   printf '%s\n' '[6, "https://example.test/profile/posts", {"category":"example","subcategory":"posts"}]'
 elif [ "$has_J" = "1" ]; then
+  # Document fallback resolves the queued children into files.
   printf '%s' '[[3, "https://cdn.example/one.jpg", {"filename":"one", "extension":"jpg", "category":"example"}], [3, "https://cdn.example/two.mp4", {"filename":"two", "extension":"mp4", "category":"example"}]]'
 else
-  printf '%s' '[[6, "https://example.test/profile/posts", {"category":"example","subcategory":"posts"}]]'
+  printf '%s' '[]'
 fi
 "#;
         std::fs::write(&script, body.replace("@LOG@", &log.display().to_string())).unwrap();
@@ -2363,12 +2397,18 @@ fi
 
         let log = std::fs::read_to_string(&log).expect("fake tool never ran");
         let lines: Vec<&str> = log.lines().collect();
-        assert!(lines.contains(&"-J"), "log:\n{log}");
-        assert!(!lines.contains(&"-j"), "log:\n{log}");
+        assert!(
+            lines.contains(&"-j"),
+            "the streamed pass must not pair -J with jsonl: {log}"
+        );
+        assert!(
+            lines.contains(&"-J"),
+            "the empty-stream fallback must resolve the queue in document mode: {log}"
+        );
         assert_eq!(
             lines.iter().filter(|line| **line == "CALL").count(),
-            1,
-            "streamed enumeration must resolve directly: {log}"
+            2,
+            "one streamed run, then one document fallback: {log}"
         );
         assert!(
             !lines.iter().any(|line| line.contains("tiktok")),

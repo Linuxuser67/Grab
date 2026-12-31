@@ -229,7 +229,7 @@ fn manifest_resource_label(completed: u64, planned: u64) -> String {
     ngettext(
         "{completed} of {planned} resource",
         "{completed} of {planned} resources",
-        planned,
+        planned.min(u32::MAX as u64) as u32,
     )
     .replace("{completed}", &completed.to_string())
     .replace("{planned}", &planned.to_string())

@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.7" type="development" date="2026-12-31">
+      <description>
+        <ul>
+          <li>Gallery probing and enumeration: larger collections get a longer lookup window, a live item count while the picker fills, and no total wall-clock cap on streamed enumeration; stalled output is still detected.</li>
+          <li>Live LL-HLS: existing delivery directives are removed before planning and polling, preventing duplicate reload parameters and stale blocking reload requests.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.6" type="development" date="2026-12-31">
       <description>
         <ul>

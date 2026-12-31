@@ -432,7 +432,16 @@ impl GalleryPickerStream {
                 crate::gallery_probe::probe_title(item, item_url)
             })
             .collect::<Vec<_>>();
-        self.grid.append(&titles);
+        let file_hashes = items
+            .iter()
+            .map(|item| {
+                item.extra
+                    .get("_gallery_dl_url")
+                    .and_then(|value| value.as_str())
+                    .map(crate::gallery_argv::file_url_sha256)
+            })
+            .collect::<Vec<_>>();
+        self.grid.append_with_file_hashes(&titles, &file_hashes);
         let total = self.streamed.get() + items.len();
         self.streamed.set(total);
         self.progress_label.set_label(
@@ -589,14 +598,19 @@ pub(crate) fn push_gallery_picker_page(
                 error_caption.set_visible(true);
                 return;
             }
-            let range = match crate::gallery_argv::range_spec(&selected) {
-                Some(spec) => spec,
-                None => {
-                    error_caption.set_text(&gettext("Select at least one file"));
-                    error_caption.set_visible(true);
-                    return;
-                }
+            let Some(selected_file_hashes) = grid.selected_file_hashes() else {
+                error_caption.set_text(&gettext("Could not identify one or more selected files"));
+                error_caption.set_visible(true);
+                return;
             };
+            if selected_file_hashes.is_empty()
+                || selected_file_hashes.len()
+                    > crate::gallery_argv::MAX_STORED_GALLERY_SELECTED_FILES
+            {
+                error_caption.set_text(&gettext("Select fewer files"));
+                error_caption.set_visible(true);
+                return;
+            }
             // Disable while the enqueue runs: a second click would enqueue duplicates.
             add_btn.set_sensitive(false);
             let settings = manager.settings();
@@ -611,7 +625,8 @@ pub(crate) fn push_gallery_picker_page(
                 cookies_browser: settings.cookies_browser().to_string(),
                 login: login.clone(),
                 speed_limit: crate::gallery_runner::gallery_speed_limit(settings),
-                range: Some(range),
+                range: None,
+                selected_file_hashes: Some(selected_file_hashes),
                 file_rows: Vec::new(),
             };
             let manager = Rc::clone(&manager);

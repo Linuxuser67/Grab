@@ -180,6 +180,17 @@ impl DownloadManager {
                     }
                     job.file_rows
                         .truncate(crate::gallery_argv::MAX_GALLERY_FILE_ROWS);
+                    if job.selected_file_hashes.as_ref().is_some_and(|hashes| {
+                        hashes.is_empty()
+                            || hashes.len()
+                                > crate::gallery_argv::MAX_STORED_GALLERY_SELECTED_FILES
+                            || hashes.iter().any(|hash| {
+                                !crate::gallery_argv::valid_file_url_sha256(hash)
+                            })
+                    }) {
+                        tracing::warn!("skipping gallery entry: invalid file selection identities");
+                        return None;
+                    }
                     Some(job)
                 }
                 Err(e) => {
@@ -219,6 +230,7 @@ impl DownloadManager {
                         login: None,
                         speed_limit: None,
                         range: None,
+                        selected_file_hashes: None,
                         file_rows: Vec::new(),
                     })
                 } else {

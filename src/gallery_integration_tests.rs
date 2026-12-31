@@ -172,6 +172,7 @@ async fn gallery_integration_probe_download_resume() {
         login: None,
         speed_limit: None,
         range: None,
+        selected_file_hashes: None,
         file_rows: Vec::new(),
     };
     let completed = std::cell::Cell::new(0u32);
@@ -266,6 +267,7 @@ async fn gallery_integration_filtered_download() {
         login: None,
         speed_limit: None,
         range: None,
+        selected_file_hashes: None,
         file_rows: Vec::new(),
     };
     let result =
@@ -361,6 +363,7 @@ async fn gallery_integration_range_indexes_filtered_files() {
         login: None,
         speed_limit: None,
         range: Some(range),
+        selected_file_hashes: None,
         file_rows: Vec::new(),
     };
     let result =
@@ -411,9 +414,9 @@ selection_hashes = None
 if "--config-json" in args:
     config_path = Path(args[args.index("--config-json") + 1])
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    expression = config["extractor"]["*"]["file-filter"]
+    expression = config["file-filter"]
     if isinstance(expression, list):
-        expression = "\n".join(expression)
+        expression = expression[-1]
     selection_hashes = set(re.findall(r"\b[0-9a-f]{64}\b", expression))
 
 children = [
@@ -460,11 +463,12 @@ for child_name, files in children:
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
         .expect("make fake gallery-dl executable");
 
-    // The global picker positions 3-4 are child A's third item and child
-    // B's first item. gallery-dl interprets the same range independently
-    // in each child job, which currently selects A3 and B3 instead.
-    let range = crate::gallery_argv::range_spec(&[2, 3]).expect("global picker range");
-    assert_eq!(range, "3-4");
+    // The global picker selection spans two child jobs. Their local ranges
+    // differ, so selected-file identities must be filtered across both jobs.
+    let selected_file_hashes = vec![
+        crate::gallery_argv::file_url_sha256("https://cdn.example.test/a3.jpg"),
+        crate::gallery_argv::file_url_sha256("https://cdn.example.test/b1.jpg"),
+    ];
     let dest = directory.path().join("downloads");
     let job = crate::gallery_argv::GalleryJob {
         item_id: 9,
@@ -477,7 +481,8 @@ for child_name, files in children:
         cookies_browser: "none".to_string(),
         login: None,
         speed_limit: None,
-        range: Some(range),
+        range: None,
+        selected_file_hashes: Some(selected_file_hashes),
         file_rows: Vec::new(),
     };
 
@@ -500,7 +505,7 @@ for child_name, files in children:
     assert_eq!(
         names,
         ["a3.jpg", "b1.jpg"],
-        "global picker positions must map to each child's local file, not reuse one range"
+        "global picker selections must match their file identities across child jobs"
     );
 }
 
@@ -644,6 +649,7 @@ async fn gallery_integration_applies_source_headers_to_extractor_and_http_downlo
             filter: GalleryFilter::All,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             proxy: None,
             event_nonce: "origin-test",
             login_config: None,

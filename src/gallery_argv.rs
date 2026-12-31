@@ -385,6 +385,7 @@ mod tests {
             filter,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             proxy: None,
             event_nonce: "test-run",
             login_config: None,
@@ -702,6 +703,7 @@ mod tests {
                 filter: GalleryFilter::All,
                 speed_limit: None,
                 range: None,
+                selected_file_hashes: None,
                 proxy: Some(&proxy),
                 event_nonce: "test-run",
                 login_config: None,
@@ -754,6 +756,57 @@ mod tests {
     }
 
     #[test]
+    fn file_url_sha256_matches_the_standard_digest() {
+        let hash = file_url_sha256("abc");
+        assert_eq!(
+            hash,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(valid_file_url_sha256(&hash));
+        assert!(!valid_file_url_sha256(&hash.to_ascii_uppercase()));
+        assert!(!valid_file_url_sha256("short"));
+    }
+
+    #[test]
+    fn selection_filter_config_keeps_the_gallery_filter_and_only_the_hash() {
+        let hash = file_url_sha256("https://cdn.example.test/private?token=secret");
+        let config = selection_filter_config(GalleryFilter::ImagesOnly, std::slice::from_ref(&hash));
+        assert_eq!(
+            config["file-filter"][0],
+            GalleryFilter::ImagesOnly.to_filter_expr()
+        );
+        let expression = config["file-filter"][1]
+            .as_str()
+            .expect("identity predicate");
+        assert!(expression.contains(&hash));
+        assert!(!config.to_string().contains("cdn.example.test"));
+        assert!(!config.to_string().contains("token=secret"));
+    }
+
+    #[test]
+    fn selected_download_argv_omits_child_local_range_and_filter() {
+        let hashes = vec![file_url_sha256("https://cdn.example.test/a.jpg")];
+        let argv = download_argv(
+            &tool(),
+            "https://example.com/gallery",
+            Path::new("/tmp/dest"),
+            None,
+            None,
+            GalleryDownloadOptions {
+                filter: GalleryFilter::All,
+                speed_limit: None,
+                range: Some("3-4"),
+                selected_file_hashes: Some(&hashes),
+                proxy: None,
+                event_nonce: "test-run",
+                login_config: None,
+            },
+        );
+        assert!(!argv.iter().any(|argument| argument == "--range"));
+        assert!(!argv.iter().any(|argument| argument == "--filter"));
+    }
+
+    #[test]
     fn download_argv_range_selection() {
         // RED: a picker selection must reach gallery-dl as `--range <spec>`.
         let argv = download_argv(
@@ -766,6 +819,7 @@ mod tests {
                 filter: GalleryFilter::All,
                 speed_limit: None,
                 range: Some("1,3,5-7"),
+                selected_file_hashes: None,
                 proxy: None,
                 event_nonce: "test-run",
                 login_config: None,

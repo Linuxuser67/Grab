@@ -634,6 +634,7 @@ mod referrer_persistence_tests {
                 login: None,
                 speed_limit: None,
                 range: None,
+                selected_file_hashes: None,
                 file_rows: Vec::new(),
             },
         );

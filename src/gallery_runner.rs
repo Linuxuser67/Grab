@@ -15,6 +15,48 @@ use crate::gallery_progress::{GalleryProgress, ProgressLine, parse_progress_line
 use crate::gallery_tools::GalleryError;
 use crate::video_spawn::ProcessGroupGuard;
 
+fn gallery_selection_config_file(
+    job: &GalleryJob,
+) -> Result<Option<tempfile::NamedTempFile>, GalleryError> {
+    use std::io::Write as _;
+
+    let Some(hashes) = job.selected_file_hashes.as_deref() else {
+        return Ok(None);
+    };
+    if hashes.is_empty()
+        || hashes.len() > crate::gallery_argv::MAX_STORED_GALLERY_SELECTED_FILES
+        || hashes
+            .iter()
+            .any(|hash| !crate::gallery_argv::valid_file_url_sha256(hash))
+    {
+        return Err(GalleryError::probe(
+            "invalid gallery file selection".to_string(),
+        ));
+    }
+
+    let mut file = tempfile::Builder::new()
+        .prefix("grab-gallery-selection-")
+        .suffix(".json")
+        .tempfile()
+        .map_err(|error| {
+            GalleryError::runtime(format!(
+                "couldn't create gallery selection config: {error}"
+            ))
+        })?;
+    let config = crate::gallery_argv::selection_filter_config(job.filter, hashes);
+    serde_json::to_writer(&mut file, &config).map_err(|error| {
+        GalleryError::runtime(format!(
+            "couldn't write gallery selection config: {error}"
+        ))
+    })?;
+    file.flush().map_err(|error| {
+        GalleryError::runtime(format!(
+            "couldn't flush gallery selection config: {error}"
+        ))
+    })?;
+    Ok(Some(file))
+}
+
 /// Outcome of a gallery download.
 #[derive(Debug)]
 pub struct GalleryResult {
@@ -154,6 +196,9 @@ pub async fn run_gallery_download_with_proxy(
         ),
         None => None,
     };
+    // Keep this guard alive until gallery-dl exits; its Drop removes the
+    // temporary filter file on success, failure, or cancellation.
+    let selection_config_guard = gallery_selection_config_file(job)?;
     let mut argv = download_argv(
         tool,
         &job.page_url,
@@ -164,11 +209,25 @@ pub async fn run_gallery_download_with_proxy(
             filter: job.filter,
             speed_limit: job.speed_limit,
             range: job.range.as_deref(),
+            selected_file_hashes: job.selected_file_hashes.as_deref(),
             proxy,
             event_nonce: &event_nonce,
             login_config: login_config_guard.as_ref().map(|guard| guard.path()),
         },
     );
+    if let Some(config) = selection_config_guard.as_ref() {
+        let separator = argv
+            .iter()
+            .position(|argument| argument == "--")
+            .unwrap_or(argv.len());
+        argv.splice(
+            separator..separator,
+            [
+                "--config-json".to_string(),
+                config.path().to_string_lossy().into_owned(),
+            ],
+        );
+    }
     let source_context_args =
         crate::gallery_argv::source_context_cli_args(job.referer.as_deref().map(|source| {
             crate::referrer::RefererContext {
@@ -499,6 +558,7 @@ mod tests {
             login: None,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             file_rows: Vec::new(),
         };
         let result = run_gallery_download(&job, &tool, None, None, |_| {})

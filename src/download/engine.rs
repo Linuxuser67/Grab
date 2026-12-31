@@ -185,19 +185,20 @@ fn update_manifest_track_counts(
     }
 
     let slot = manifest_track_slot(track);
-    let (previous_completed, previous_planned) =
-        st.manifest_track_counts[slot].unwrap_or((0, 0));
+    let (previous_completed, previous_planned) = st.manifest_track_counts[slot].unwrap_or((0, 0));
     let planned = previous_planned.max(planned);
     let completed = previous_completed.max(completed).min(planned);
     st.manifest_track_counts[slot] = Some((completed, planned));
 
-    let aggregate = st
-        .manifest_track_counts
-        .iter()
-        .flatten()
-        .fold((0_u64, 0_u64), |(done, total), (track_done, track_total)| {
-            (done.saturating_add(*track_done), total.saturating_add(*track_total))
-        });
+    let aggregate = st.manifest_track_counts.iter().flatten().fold(
+        (0_u64, 0_u64),
+        |(done, total), (track_done, track_total)| {
+            (
+                done.saturating_add(*track_done),
+                total.saturating_add(*track_total),
+            )
+        },
+    );
     item.set_manifest_counts(aggregate.0, aggregate.1);
     aggregate
 }
@@ -992,27 +993,18 @@ impl DownloadManager {
                         completed,
                         planned,
                     } => {
-                        record_manifest_resource_progress(
-                            &item,
-                            &mut st,
-                            track,
-                            completed,
-                            planned,
-                        );
+                        record_manifest_resource_progress(&item, &mut st, track, completed, planned);
                         if st.phase_owned && downloaded == 0 {
                             if let Some((completed, planned)) =
                                 item.manifest_counts().filter(|(_, planned)| *planned > 0)
                             {
-                                item.set_progress(manifest_resource_progress_fraction(
-                                    completed,
-                                    planned,
-                                ));
+                                item.set_progress(manifest_resource_progress_fraction(completed, planned));
                             }
                             PumpStep::Next
                         } else {
                             this.pump_progress(&item, &mut st, downloaded, None, None, 0, 0)
                         }
-                    },
+                    }
                     EngineMsg::SeedProgress {
                         elapsed_seconds,
                         uploaded_bytes,
@@ -1280,9 +1272,11 @@ impl DownloadManager {
             / Instant::now().duration_since(tb).as_secs_f64().max(0.001);
         let speed = format!("{}/s", fmt_bytes(bps as u64));
         let up_suffix = if seeding || uploaded > 0 || upload_bps > 0 {
-            let ratio = total.filter(|&value| value > 0).map_or_else(String::new, |value| {
-                format!(" · ratio {:.1}", uploaded as f64 / value as f64)
-            });
+            let ratio = total
+                .filter(|&value| value > 0)
+                .map_or_else(String::new, |value| {
+                    format!(" · ratio {:.1}", uploaded as f64 / value as f64)
+                });
             gettext(" • ↑ {upspeed}/s · {up} up{ratio}")
                 .replace("{upspeed}", &fmt_bytes(upload_bps))
                 .replace("{up}", &fmt_bytes(uploaded))
@@ -1319,19 +1313,20 @@ impl DownloadManager {
                         let eta = counts.map_or_else(
                             || {
                                 if bps > 0.0 {
-                                    fmt_eta((byte_total.saturating_sub(downloaded) as f64 / bps)
-                                        .ceil() as u64)
+                                    fmt_eta(
+                                        (byte_total.saturating_sub(downloaded) as f64 / bps).ceil()
+                                            as u64,
+                                    )
                                 } else {
                                     "—".to_string()
                                 }
                             },
-                            |(completed, planned)| {
-                                manifest_resource_eta(st, completed, planned)
-                            },
+                            |(completed, planned)| manifest_resource_eta(st, completed, planned),
                         );
-                        let resource_detail = counts.map_or_else(String::new, |(completed, planned)| {
-                            format!(" • {}", manifest_resource_label(completed, planned))
-                        });
+                        let resource_detail =
+                            counts.map_or_else(String::new, |(completed, planned)| {
+                                format!(" • {}", manifest_resource_label(completed, planned))
+                            });
                         item.set_detail(
                             gettext("{pct}% ({amounts}){resources} • {speed} • About {eta} left{filter}{up}")
                                 .replace("{pct}", &((fraction * 100.0) as u64).to_string())

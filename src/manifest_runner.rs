@@ -6197,7 +6197,7 @@ fn complete_skipped_hls_subtitle_progress(
     let Some(plan) = plan else {
         return;
     };
-    let planned = u64::try_from(hls_resources(plan).len()).unwrap_or(u64::MAX);
+    let planned = u64::try_from(plan.resources.len()).unwrap_or(u64::MAX);
     if planned > 0 {
         tx.send(manifest_resource_progress_message(
             downloaded.load(Ordering::Relaxed),

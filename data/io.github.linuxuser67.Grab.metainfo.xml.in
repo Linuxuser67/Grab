@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.9" type="development" date="2026-12-31">
+      <description>
+        <ul>
+          <li>Gallery picker: the URL row now shows the live enumeration count while the collection is loading, then restores the editable URL when the run ends or is interrupted. The redundant document-mode enumeration pass is removed, avoiding a second silent walk of an empty collection.</li>
+          <li>Gallery actions: Select files is now the primary accent action, while Queue all files is visually secondary.</li>
+          <li>HLS audio: when a separate audio rendition is selected, finalization now requires and validates that audio input before muxing instead of silently completing a video-only file.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.8" type="development" date="2026-12-31">
       <description>
         <ul>

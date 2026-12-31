@@ -8410,6 +8410,7 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let phase_detail_preserved = item.detail() == "Manifest count updates drained";
+    let video_only_progress = item.progress();
 
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
@@ -8441,6 +8442,10 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
     assert!(
         second_phase_detail_preserved,
         "later track progress must not overwrite phase-owned detail"
+    );
+    assert!(
+        (video_only_progress - (10.0 / 30.0)).abs() < 1e-9,
+        "a completed video rendition must not hide the pending audio denominator, got {video_only_progress}"
     );
     assert_eq!(
         item.manifest_counts(),

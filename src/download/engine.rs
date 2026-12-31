@@ -218,6 +218,11 @@ fn record_manifest_resource_plan(
     update_manifest_track_counts(item, st, track, 0, planned);
 }
 
+/// Minimum interval between ETA rate samples, avoiding burst-driven spikes.
+const MANIFEST_ETA_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
+/// Blend new observed resource throughput with the previous rate.
+const MANIFEST_ETA_RATE_SMOOTHING: f64 = 0.5;
+
 /// Record a track sample and derive an aggregate resource transfer rate.
 fn record_manifest_resource_progress(
     item: &DownloadItem,
@@ -249,13 +254,19 @@ fn record_manifest_resource_progress(
             // baseline while retaining the established rate from active tracks.
             st.resource_rate = Some((aggregate.0, now, rate));
         }
-        Some((previous, sampled_at, _)) if aggregate.0 > previous => {
-            let elapsed = now.duration_since(sampled_at).as_secs_f64().max(0.001);
-            st.resource_rate = Some((
-                aggregate.0,
-                now,
-                aggregate.0.saturating_sub(previous) as f64 / elapsed,
-            ));
+        Some((previous, sampled_at, rate))
+            if aggregate.0 > previous
+                && now.duration_since(sampled_at) >= MANIFEST_ETA_SAMPLE_INTERVAL =>
+        {
+            let elapsed = now.duration_since(sampled_at).as_secs_f64();
+            let observed_rate = aggregate.0.saturating_sub(previous) as f64 / elapsed;
+            let smoothed_rate = if rate > 0.0 {
+                rate * MANIFEST_ETA_RATE_SMOOTHING
+                    + observed_rate * (1.0 - MANIFEST_ETA_RATE_SMOOTHING)
+            } else {
+                observed_rate
+            };
+            st.resource_rate = Some((aggregate.0, now, smoothed_rate));
         }
         None => st.resource_rate = Some((aggregate.0, now, 0.0)),
         _ => {}

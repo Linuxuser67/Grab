@@ -540,14 +540,14 @@ mod private_queue_dir_tests {
         let link = root.join("link");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(
-            super::super::open_private_queue_dir(&link).is_none(),
+            super::open_private_queue_dir(&link).is_none(),
             "a symlinked queue dir leaf must not open as the private dir"
         );
 
         let loose = root.join("loose");
         std::fs::create_dir_all(&loose).unwrap();
         std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let fd = super::super::open_private_queue_dir(&loose).expect("loose owned dir opens");
+        let fd = super::open_private_queue_dir(&loose).expect("loose owned dir opens");
         drop(fd);
         assert_eq!(
             std::fs::metadata(&loose).unwrap().permissions().mode() & 0o077,

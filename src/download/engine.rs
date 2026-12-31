@@ -181,7 +181,9 @@ fn record_manifest_resource_progress(
     }
 
     let slot = manifest_track_slot(track);
-    let (previous_completed, previous_planned) = st.manifest_track_counts[slot].unwrap_or((0, 0));
+    let previous_track = st.manifest_track_counts[slot];
+    let is_new_track = previous_track.is_none();
+    let (previous_completed, previous_planned) = previous_track.unwrap_or((0, 0));
     let planned = previous_planned.max(planned);
     let completed = previous_completed.max(completed).min(planned);
     st.manifest_track_counts[slot] = Some((completed, planned));
@@ -197,13 +199,18 @@ fn record_manifest_resource_progress(
 
     let now = Instant::now();
     match st.resource_rate {
-        Some((previous, sampled_at, _)) if aggregate.0 > previous => {
+        Some((previous, sampled_at, _)) if aggregate.0 > previous && !is_new_track => {
             let elapsed = now.duration_since(sampled_at).as_secs_f64().max(0.001);
             st.resource_rate = Some((
                 aggregate.0,
                 now,
                 aggregate.0.saturating_sub(previous) as f64 / elapsed,
             ));
+        }
+        Some((previous, _, rate)) if aggregate.0 > previous => {
+            // A newly observed rendition may arrive with a resumed prefix;
+            // do not mistake those pre-existing resources for transfer speed.
+            st.resource_rate = Some((aggregate.0, now, rate));
         }
         None => st.resource_rate = Some((aggregate.0, now, 0.0)),
         _ => {}

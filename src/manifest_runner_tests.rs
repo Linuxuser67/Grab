@@ -1052,6 +1052,14 @@ async fn subtitle_input_precedes_all_output_map_options() {
         last_input < subtitle_map,
         "the third-input subtitle map must also follow every -i: {args:?}"
     );
+    assert!(
+        args.windows(2).any(|pair| pair == ["-map", "1:a:0"]),
+        "the selected audio rendition must be mapped as a required stream: {args:?}"
+    );
+    assert!(
+        !args.iter().any(|argument| argument == "1:a:0?"),
+        "an optional audio map lets FFmpeg drop the rendition and still exit 0: {args:?}"
+    );
 }
 
 #[cfg(unix)]

@@ -3577,14 +3577,10 @@ segment-2.m4s
     server.await.expect("fMP4 fragment server task");
     let mut last_counts = None;
     while let Ok(message) = rx.try_recv() {
-        if let crate::engine_msg::EngineMsg::ManifestResourceProgress {
-            track: TrackKind::Video,
-            completed,
-            planned,
-            ..
-        } = message
+        if let crate::engine_msg::EngineMsg::ManifestResourceProgress(progress) = message
+            && progress.track == TrackKind::Video
         {
-            last_counts = Some((completed, planned));
+            last_counts = Some((progress.completed, progress.planned));
         }
     }
     assert_eq!(
@@ -4015,14 +4011,10 @@ async fn static_dash_fetches_concurrently_and_writes_in_manifest_order() {
 
     let mut count_reports = Vec::new();
     while let Ok(message) = rx.try_recv() {
-        if let crate::engine_msg::EngineMsg::ManifestResourceProgress {
-            track: TrackKind::Video,
-            completed,
-            planned,
-            ..
-        } = message
+        if let crate::engine_msg::EngineMsg::ManifestResourceProgress(progress) = message
+            && progress.track == TrackKind::Video
         {
-            count_reports.push((completed, planned));
+            count_reports.push((progress.completed, progress.planned));
         }
     }
     assert_eq!(

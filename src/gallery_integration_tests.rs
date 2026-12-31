@@ -315,7 +315,11 @@ async fn gallery_integration_selected_download_uses_global_file_filter() {
         }
         Err(error) => panic!("gallery enumeration failed: {error:?}"),
     };
-    assert_eq!(items.len(), 4, "fixture contains one video and three images");
+    assert_eq!(
+        items.len(),
+        4,
+        "fixture contains one video and three images"
+    );
 
     let selected = items
         .iter()

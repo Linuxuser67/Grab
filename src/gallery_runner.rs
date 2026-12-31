@@ -39,20 +39,14 @@ fn gallery_selection_config_file(
         .suffix(".json")
         .tempfile()
         .map_err(|error| {
-            GalleryError::runtime(format!(
-                "couldn't create gallery selection config: {error}"
-            ))
+            GalleryError::runtime(format!("couldn't create gallery selection config: {error}"))
         })?;
     let config = crate::gallery_argv::selection_filter_config(job.filter, hashes);
     serde_json::to_writer(&mut file, &config).map_err(|error| {
-        GalleryError::runtime(format!(
-            "couldn't write gallery selection config: {error}"
-        ))
+        GalleryError::runtime(format!("couldn't write gallery selection config: {error}"))
     })?;
     file.flush().map_err(|error| {
-        GalleryError::runtime(format!(
-            "couldn't flush gallery selection config: {error}"
-        ))
+        GalleryError::runtime(format!("couldn't flush gallery selection config: {error}"))
     })?;
     Ok(Some(file))
 }

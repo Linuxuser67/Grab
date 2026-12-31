@@ -292,7 +292,10 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
     use sha2::Digest as _;
 
     let parsed = url::Url::parse(url).ok();
-    let host = parsed.as_ref().and_then(|parsed| parsed.host_str()).unwrap_or("");
+    let host = parsed
+        .as_ref()
+        .and_then(|parsed| parsed.host_str())
+        .unwrap_or("");
     let path = parsed.as_ref().map_or(url, |parsed| parsed.path());
     let mut query = parsed
         .as_ref()
@@ -330,7 +333,10 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
 
 /// Whether a URL query parameter is an expiring or authentication signature.
 fn is_ephemeral_gallery_query_parameter(part: &str) -> bool {
-    let key = part.split_once('=').map_or(part, |(key, _)| key).to_ascii_lowercase();
+    let key = part
+        .split_once('=')
+        .map_or(part, |(key, _)| key)
+        .to_ascii_lowercase();
     matches!(
         key.as_str(),
         "access_token"
@@ -641,10 +647,7 @@ mod tests {
 
     #[test]
     fn gallery_job_rejects_oversized_selected_hash_lists() {
-        let hashes = vec![
-            "a".repeat(64);
-            MAX_STORED_GALLERY_SELECTED_FILES + 1
-        ];
+        let hashes = vec!["a".repeat(64); MAX_STORED_GALLERY_SELECTED_FILES + 1];
         let payload = serde_json::json!({
             "page_url": "https://example.test/gallery",
             "referer": null,
@@ -962,7 +965,8 @@ mod tests {
             "private",
             "jpg",
         );
-        let config = selection_filter_config(GalleryFilter::ImagesOnly, std::slice::from_ref(&hash));
+        let config =
+            selection_filter_config(GalleryFilter::ImagesOnly, std::slice::from_ref(&hash));
         assert_eq!(
             config["file-filter"][0],
             GalleryFilter::ImagesOnly.to_filter_expr()
@@ -971,7 +975,10 @@ mod tests {
             .as_str()
             .expect("identity predicate");
         assert!(expression.contains(&hash));
-        assert!(expression.contains(" in {"), "selected hashes use constant-time set membership");
+        assert!(
+            expression.contains(" in {"),
+            "selected hashes use constant-time set membership"
+        );
         assert!(!config.to_string().contains("cdn.example.test"));
         assert!(!config.to_string().contains("token=secret"));
     }

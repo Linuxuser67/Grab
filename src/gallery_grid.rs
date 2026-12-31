@@ -538,10 +538,7 @@ mod tests {
         );
 
         // A later streamed batch keeps existing positions and identities aligned.
-        grid.append_with_file_hashes(
-            &["fourth".into()],
-            &[Some("hash-fourth".to_string())],
-        );
+        grid.append_with_file_hashes(&["fourth".into()], &[Some("hash-fourth".to_string())]);
         assert_eq!(
             grid.selected_file_hashes(),
             Some(vec![

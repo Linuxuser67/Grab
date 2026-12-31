@@ -217,6 +217,11 @@ fn record_manifest_resource_progress(
     }
 }
 
+/// Progress fraction for finite-manifest work; finalization owns the last percent.
+fn manifest_resource_progress_fraction(completed: u64, planned: u64) -> f64 {
+    (completed as f64 / planned as f64).clamp(0.0, 0.99)
+}
+
 /// Estimate remaining finite-manifest work using the same resource counter as the bar.
 fn manifest_resource_eta(st: &PumpState, completed: u64, planned: u64) -> String {
     if completed >= planned {
@@ -953,7 +958,19 @@ impl DownloadManager {
                             completed,
                             planned,
                         );
-                        this.pump_progress(&item, &mut st, downloaded, None, None, 0, 0)
+                        if st.phase_owned && downloaded == 0 {
+                            if let Some((completed, planned)) =
+                                item.manifest_counts().filter(|(_, planned)| *planned > 0)
+                            {
+                                item.set_progress(manifest_resource_progress_fraction(
+                                    completed,
+                                    planned,
+                                ));
+                            }
+                            PumpStep::Next
+                        } else {
+                            this.pump_progress(&item, &mut st, downloaded, None, None, 0, 0)
+                        }
                     },
                     EngineMsg::SeedProgress {
                         elapsed_seconds,
@@ -1289,7 +1306,7 @@ impl DownloadManager {
                 _ => {
                     if !st.phase_owned {
                         if let Some((completed, planned)) = counts {
-                            let fraction = (completed as f64 / planned as f64).clamp(0.0, 0.99);
+                            let fraction = manifest_resource_progress_fraction(completed, planned);
                             let eta = manifest_resource_eta(st, completed, planned);
                             item.set_progress(fraction);
                             item.set_detail(

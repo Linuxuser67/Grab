@@ -8547,12 +8547,9 @@ fn manifest_eta_uses_resource_rate_when_byte_progress_is_idle() {
         planned: 5,
     })
     .expect("advance resource progress");
-    tx.send(EngineMsg::Phase("Resource ETA sampled".to_string()))
-        .expect("send ETA marker");
-
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while item.detail() != "Resource ETA sampled" && std::time::Instant::now() < deadline {
+    while !item.detail().contains("10%") && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }

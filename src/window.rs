@@ -492,6 +492,14 @@ pub fn build_window(
             let hook = Rc::clone(&hook);
             move || hook()
         });
+        manager.set_on_persist_warning({
+            let toasts = Rc::clone(&toasts);
+            move || {
+                toasts.add_toast(crate::ui_util::plain_toast(&gettext(
+                    "Grab could not save the current download queue. The last saved queue is unchanged; recent changes may be lost after restart.",
+                )));
+            }
+        });
         hook();
         // Flush the initial sync before returning: the window can be
         // presented before the idle-coalesced sync runs, which would

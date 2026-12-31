@@ -8,7 +8,7 @@ use super::{
 #[cfg(not(test))]
 use crate::runtime::tokio_rt;
 use gtk4::{gio, glib};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(not(test))]
 use std::time::Duration;
 
@@ -25,12 +25,18 @@ static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(not(test))]
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
-#[cfg(test)]
+/// Report the first consecutive failed queue write, then suppress repeats
+/// until a later snapshot is durably written.
 pub(super) fn queue_persist_warning_due(
-    _persisted: bool,
-    _warning_latched: &std::sync::atomic::AtomicBool,
+    persisted: bool,
+    warning_latched: &AtomicBool,
 ) -> bool {
-    false
+    if persisted {
+        warning_latched.store(false, Ordering::Release);
+        false
+    } else {
+        !warning_latched.swap(true, Ordering::AcqRel)
+    }
 }
 
 pub(super) fn next_queue_write_seq() -> u64 {

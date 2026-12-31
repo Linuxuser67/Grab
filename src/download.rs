@@ -527,6 +527,10 @@ pub struct DownloadManager {
     trash_before_execute_hook: RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     next_id: Cell<u64>,
     on_change: RefCell<Option<Box<dyn Fn()>>>,
+    /// Queue persistence failures are delivered from the writer onto the GLib main context.
+    on_persist_warning: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Retain a warning that arrives before the window installs its toast callback.
+    persist_warning_pending: Cell<bool>,
     batch: Cell<u32>,
     /// Server-advertised names, applied at Finished so the engine never writes through a renamed path mid-transfer.
     pending_names: RefCell<HashMap<u64, String>>,
@@ -967,17 +971,27 @@ impl DownloadManager {
         // `changed()` delivers the final value before the closed-channel Err,
         // so the last persist completes before shutdown awaits the task.
         #[cfg(not(test))]
-        let (persist_tx, persist_task) = {
+        let (persist_tx, persist_task, persist_warning_rx) = {
             let (tx, rx) = tokio::sync::watch::channel(None::<queue_persistence::SequencedQueue>);
+            let (warning_tx, warning_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let warning_latched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let task = tokio_rt().spawn(Self::persist_task_loop(
                 rx,
-                |(seq, queue): queue_persistence::SequencedQueue| {
-                    if let Some(text) = Self::serialize_snapshot(queue) {
-                        Self::write_queue_file(&text, seq);
+                {
+                    let warning_latched = std::sync::Arc::clone(&warning_latched);
+                    move |(seq, queue): queue_persistence::SequencedQueue| {
+                        let persisted = Self::serialize_snapshot(queue)
+                            .is_some_and(|text| Self::write_queue_file(&text, seq));
+                        if queue_persistence::queue_persist_warning_due(
+                            persisted,
+                            &warning_latched,
+                        ) {
+                            let _ = warning_tx.send(());
+                        }
                     }
                 },
             ));
-            (Some(tx), Some(task))
+            (Some(tx), Some(task), warning_rx)
         };
         let (restore_ready, _) = tokio::sync::watch::channel(false);
         let this = Rc::new(Self {
@@ -995,6 +1009,8 @@ impl DownloadManager {
             trash_before_execute_hook: RefCell::new(None),
             next_id: Cell::new(1),
             on_change: RefCell::new(None),
+            on_persist_warning: RefCell::new(None),
+            persist_warning_pending: Cell::new(false),
             batch: Cell::new(0),
             pending_names: RefCell::new(HashMap::new()),
             queued: Cell::new(0),
@@ -1035,6 +1051,19 @@ impl DownloadManager {
             #[cfg(not(test))]
             persist_task: RefCell::new(persist_task),
         });
+        #[cfg(not(test))]
+        {
+            let manager_weak = Rc::downgrade(&this);
+            glib::spawn_future_local(async move {
+                let mut warning_rx = persist_warning_rx;
+                while warning_rx.recv().await.is_some() {
+                    let Some(manager) = manager_weak.upgrade() else {
+                        break;
+                    };
+                    manager.queue_persist_warning();
+                }
+            });
+        }
         // Publish the Weak for `wake_queue()`'s `Send` closure (see `MANAGER_WEAK`).
         MANAGER_WEAK.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&this)));
         // Live preferences: raising the limit wakes queued rows now; lowering it parks the newest running rows. Weak ref: settings must not keep the manager alive.
@@ -1091,6 +1120,24 @@ impl DownloadManager {
     /// UI refresh callback, invoked after every state change.
     pub fn set_on_change(&self, cb: impl Fn() + 'static) {
         *self.on_change.borrow_mut() = Some(Box::new(cb));
+    }
+
+    /// Install the main-context callback for queue persistence failures.
+    pub(crate) fn set_on_persist_warning(&self, cb: impl Fn() + 'static) {
+        let callback: Rc<dyn Fn()> = Rc::new(cb);
+        *self.on_persist_warning.borrow_mut() = Some(Rc::clone(&callback));
+        if self.persist_warning_pending.replace(false) {
+            callback();
+        }
+    }
+
+    fn queue_persist_warning(&self) {
+        let callback = self.on_persist_warning.borrow().clone();
+        if let Some(callback) = callback {
+            callback();
+        } else {
+            self.persist_warning_pending.set(true);
+        }
     }
 
     /// Open a bulk-intake batch (playlist picker, worker expansion, queue restore).

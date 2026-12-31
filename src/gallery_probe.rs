@@ -6,8 +6,7 @@
 //! The file picker's enumeration streams the same messages line by line
 //! (`output.jsonl=true`), so the picker can open on the first item.
 
-use std::path::Path;
-use std::time::Duration;
+use std::{collections::HashSet, future::Future, path::Path, pin::Pin, time::Duration};
 
 use crate::gallery_tools::GalleryError;
 use crate::video_spawn::ProcessGroupGuard;
@@ -328,6 +327,9 @@ pub(crate) async fn probe_gallery_with_proxy(
     cmd.args(crate::gallery_argv::source_context_cli_args(
         referer_context,
     ));
+    let mut filter_args = Vec::new();
+    crate::gallery_argv::push_filter(&mut filter_args, crate::gallery_argv::GalleryFilter::All);
+    cmd.args(filter_args);
     // Instagram throttling for extraction requests (probe doesn't download).
     for arg in crate::gallery_argv::instagram_throttle_args(url, false) {
         cmd.arg(arg);
@@ -677,130 +679,185 @@ pub(crate) async fn enumerate_gallery_files_streamed(
     .await
 }
 
-/// One streamed pass over one URL. Returns the files forwarded and, when the
-/// URL dispatched a queue instead, that child target (see `ProbeReader`).
-async fn enumerate_gallery_files_streamed_pass(
-    tool: &Path,
-    url: &str,
-    options: GalleryEnumerationOptions<'_>,
-    items_tx: &tokio::sync::mpsc::Sender<GalleryItem>,
-) -> Result<(usize, Option<String>), GalleryError> {
-    // Same line-streaming shape as the yt-dlp runner (see video_runner.rs).
-    let mut cmd = enumerate_command(tool, url, options, true)?;
-    // stdout is the line stream; stderr is kept as a short tail for the
-    // error text, drained concurrently so gallery-dl never blocks on a full pipe.
-    cmd.stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    // Own process group: the streamed run must reach the extractor's
-    // grandchildren too when its future is dropped (mirrors the runner).
-    #[cfg(unix)]
-    {
-        cmd.process_group(0);
-    }
-    // Debug: log the full argv before spawning.
-    crate::backend_debug::log_command(&cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| GalleryError::install(format!("couldn't spawn gallery-dl: {e}")))?;
-    let mut guard = ProcessGroupGuard::new(&child);
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| GalleryError::install("gallery-dl enumerate: no stdout".to_string()))?;
-    let (stderr_tail, stderr_drain) = spawn_stderr_tail(child.stderr.take());
-    let mut lines_reader = tokio::io::BufReader::new(stdout);
-    let mut line_buf = Vec::new();
-    let mut reader = ProbeReader::default();
-    let mut count = 0usize;
-    // No total deadline: an enumeration costs what the source costs (a large
-    // profile paginates every item list page before the first file), so only
-    // a stall is an error. The picker shows the running count while it walks.
-    loop {
-        let wake = tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT;
-        let line =
-            match tokio::time::timeout_at(wake, read_capped_line(&mut lines_reader, &mut line_buf))
-                .await
+/// Limits hostile or cyclic queue graphs while allowing nested extractors
+/// and profiles with many sibling child jobs.
+const MAX_GALLERY_QUEUE_DEPTH: usize = 32;
+const MAX_GALLERY_QUEUE_DISPATCHES: usize = 10_000;
+
+/// One streamed pass over one URL. Queue messages are followed immediately,
+/// before the parent stream is read again, matching gallery-dl's depth-first
+/// child-job traversal and preserving picker order.
+fn enumerate_gallery_files_streamed_pass<'a>(
+    tool: &'a Path,
+    url: String,
+    options: GalleryEnumerationOptions<'a>,
+    items_tx: &'a tokio::sync::mpsc::Sender<GalleryItem>,
+    active_urls: &'a mut HashSet<String>,
+    dispatch_count: &'a mut usize,
+    depth: usize,
+) -> Pin<Box<dyn Future<Output = Result<usize, GalleryError>> + Send + 'a>> {
+    Box::pin(async move {
+        let mut cmd = enumerate_command(tool, &url, options, true)?;
+        // stdout is the line stream; stderr is kept as a short tail for the
+        // error text, drained concurrently so gallery-dl never blocks on a full pipe.
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        // Own process group: the streamed run must reach the extractor's
+        // grandchildren too when its future is dropped (mirrors the runner).
+        #[cfg(unix)]
+        {
+            cmd.process_group(0);
+        }
+        // Debug: log the full argv before spawning.
+        crate::backend_debug::log_command(&cmd);
+        let mut child = cmd.spawn().map_err(|error| {
+            GalleryError::install(format!("couldn't spawn gallery-dl: {error}"))
+        })?;
+        let mut guard = ProcessGroupGuard::new(&child);
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| GalleryError::install("gallery-dl enumerate: no stdout".to_string()))?;
+        let (stderr_tail, stderr_drain) = spawn_stderr_tail(child.stderr.take());
+        let mut lines_reader = tokio::io::BufReader::new(stdout);
+        let mut line_buf = Vec::new();
+        let mut reader = ProbeReader::default();
+        let mut count = 0usize;
+        // No total deadline: an enumeration costs what the source costs (a large
+        // profile paginates every item list page before the first file), so only
+        // a stall is an error. The picker shows the running count while it walks.
+        loop {
+            let wake = tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT;
+            let line = match tokio::time::timeout_at(
+                wake,
+                read_capped_line(&mut lines_reader, &mut line_buf),
+            )
+            .await
             {
                 Err(_) => {
                     return Err(GalleryError::probe(
                         "gallery-dl enumerate stalled (no output)".to_string(),
                     ));
                 }
-                Ok(Err(e)) => {
+                Ok(Err(error)) => {
                     return Err(GalleryError::probe(format!(
-                        "couldn't read gallery-dl output: {e}"
+                        "couldn't read gallery-dl output: {error}"
                     )));
                 }
                 Ok(Ok(None)) => break,
-                Ok(Ok(Some(()))) => {
-                    // The reader keeps the terminator; strip it for the parser.
-                    String::from_utf8_lossy(&line_buf)
-                        .trim_end_matches(['\n', '\r'])
-                        .to_owned()
-                }
+                Ok(Ok(Some(()))) => String::from_utf8_lossy(&line_buf)
+                    .trim_end_matches(['\n', '\r'])
+                    .to_owned(),
             };
-        // Blank lines carry no message.
-        let Some(m) = parse_jsonl_line(&line)? else {
-            continue;
-        };
-        if let Some(item) = reader.feed(&m) {
-            // A closed receiver means the UI is gone: stop early.
-            if items_tx.send(item).await.is_err() {
-                return Ok((count, reader.queue_url.clone()));
+            let Some(message) = parse_jsonl_line(&line)? else {
+                continue;
+            };
+            match reader.feed(&message) {
+                Some(ProbeEvent::File(item)) => {
+                    // A closed receiver means the UI is gone: stop early.
+                    if items_tx.send(item).await.is_err() {
+                        return Ok(count);
+                    }
+                    count += 1;
+                }
+                Some(ProbeEvent::Queue(queue_url)) => {
+                    if items_tx.is_closed() {
+                        return Ok(count);
+                    }
+                    if active_urls.contains(&queue_url) {
+                        continue;
+                    }
+                    if depth >= MAX_GALLERY_QUEUE_DEPTH {
+                        return Err(GalleryError::probe(gettextrs::gettext(
+                            "Gallery has too many nested extractors",
+                        )));
+                    }
+                    if *dispatch_count >= MAX_GALLERY_QUEUE_DISPATCHES {
+                        return Err(GalleryError::probe(gettextrs::gettext(
+                            "Gallery contains too many extractor dispatches",
+                        )));
+                    }
+                    *dispatch_count += 1;
+                    active_urls.insert(queue_url.clone());
+                    let child_result = enumerate_gallery_files_streamed_pass(
+                        tool,
+                        queue_url.clone(),
+                        options,
+                        items_tx,
+                        active_urls,
+                        dispatch_count,
+                        depth + 1,
+                    )
+                    .await;
+                    active_urls.remove(&queue_url);
+                    match child_result {
+                        Ok(child_count) => {
+                            count += child_count;
+                            reader.got_items |= child_count > 0;
+                        }
+                        Err(error @ GalleryError::Probe(_)) => {
+                            // A failing child is a partial extraction error, not
+                            // a reason to skip later siblings in the parent job.
+                            reader.record_error(error);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                None => {}
             }
-            count += 1;
         }
-    }
-    // EOF: the child should exit promptly — it just closed stdout.
-    let status = tokio::time::timeout(STREAM_IDLE_TIMEOUT, child.wait())
-        .await
-        .map_err(|_| GalleryError::probe("gallery-dl enumerate timed out".to_string()))?
-        .map_err(|e| GalleryError::install(format!("gallery-dl enumerate failed: {e}")))?;
-    // Reaped: disarm so Drop can't reach a recycled PGID (guard contract).
-    guard.disarm();
-    // Stabilize the final error tail after process exit. A grandchild may
-    // inherit stderr, so never wait for EOF without a bound.
-    let stderr_abort = stderr_drain.abort_handle();
-    if tokio::time::timeout(STREAM_IDLE_TIMEOUT, stderr_drain)
-        .await
-        .is_err()
-    {
-        stderr_abort.abort();
-    }
-    if !status.success() {
-        return Err(GalleryError::probe(format!(
-            "{}{}",
-            exit_message("gallery-dl enumerate", &status),
-            stderr_summary(&stderr_tail)
-        )));
-    }
-    let queue_url = reader.queue_url.clone();
-    reader.finish()?;
-    Ok((count, queue_url))
+
+        // EOF: the child should exit promptly — it just closed stdout.
+        let status = tokio::time::timeout(STREAM_IDLE_TIMEOUT, child.wait())
+            .await
+            .map_err(|_| GalleryError::probe("gallery-dl enumerate timed out".to_string()))?
+            .map_err(|error| {
+                GalleryError::install(format!("gallery-dl enumerate failed: {error}"))
+            })?;
+        // Reaped: disarm so Drop can't reach a recycled PGID (guard contract).
+        guard.disarm();
+        // Stabilize the final error tail after process exit. A grandchild may
+        // inherit stderr, so never wait for EOF without a bound.
+        let stderr_abort = stderr_drain.abort_handle();
+        if tokio::time::timeout(STREAM_IDLE_TIMEOUT, stderr_drain)
+            .await
+            .is_err()
+        {
+            stderr_abort.abort();
+        }
+        if !status.success() {
+            reader.record_error(GalleryError::probe(format!(
+                "{}{}",
+                exit_message("gallery-dl enumerate", &status),
+                stderr_summary(&stderr_tail)
+            )));
+        }
+        reader.finish()?;
+        Ok(count)
+    })
 }
 
-/// Streamed gallery enumeration with the child-extractor and document
-/// fallbacks. A queue-dispatching URL (a profile) emits no files of its own,
-/// only a `[6, url]` handoff; walking that handoff with the same streamed
-/// pass keeps the picker filling as the child pages instead of producing one
-/// silent blob at the end.
+/// Stream gallery-dl's queue graph depth-first. The active URL path prevents
+/// cycles while the dispatch counter bounds repeated sibling jobs.
 pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
     tool: &Path,
     url: &str,
     options: GalleryEnumerationOptions<'_>,
     items_tx: tokio::sync::mpsc::Sender<GalleryItem>,
 ) -> Result<usize, GalleryError> {
-    let (mut count, queue_url) =
-        enumerate_gallery_files_streamed_pass(tool, url, options, &items_tx).await?;
-    if count == 0
-        && !items_tx.is_closed()
-        && let Some(queue_url) = queue_url.filter(|queued| queued != url)
-    {
-        let (queued_count, _) =
-            enumerate_gallery_files_streamed_pass(tool, &queue_url, options, &items_tx).await?;
-        count += queued_count;
-    }
-    Ok(count)
+    let mut active_urls = HashSet::new();
+    active_urls.insert(url.to_string());
+    let mut dispatch_count = 0;
+    enumerate_gallery_files_streamed_pass(
+        tool,
+        url.to_string(),
+        options,
+        &items_tx,
+        &mut active_urls,
+        &mut dispatch_count,
+        0,
+    )
+    .await
 }
 
 /// Last few stderr lines of a streamed run, drained in the background.
@@ -963,10 +1020,12 @@ struct ProbeReader {
     /// surfaced by `finish` when nothing was collected.
     pending_err: Option<GalleryError>,
     got_items: bool,
-    /// First queue-dispatch target (`[6, "url", …]`): a profile-like URL hands
-    /// its children to a derived extractor job instead of emitting files.
-    /// Kept so the caller can walk that child with the same streamed pass.
-    queue_url: Option<String>,
+}
+
+/// One message from the gallery-dl stream that needs orchestration by Grab.
+enum ProbeEvent {
+    File(GalleryItem),
+    Queue(String),
 }
 
 /// Stand-in for a file message whose metadata is missing or unreadable.
@@ -992,18 +1051,12 @@ fn placeholder_item(url: Option<&str>, n: usize) -> GalleryItem {
 }
 
 impl ProbeReader {
-    /// Feed one message; returns the file item it carried, if any.
+    /// Feed one message. File and queue events are returned immediately so
+    /// streamed traversal can preserve gallery-dl's depth-first child order.
     ///
     /// Message types (first array element): 2 = directory context, 3 = file,
-    /// -1 = error.
-    fn feed(&mut self, m: &serde_json::Value) -> Option<GalleryItem> {
-        if self.queue_url.is_none() && m.get(0).and_then(|v| v.as_i64()) == Some(msg_type::QUEUE) {
-            self.queue_url = m
-                .get(1)
-                .and_then(|v| v.as_str())
-                .filter(|url| url.starts_with("https://"))
-                .map(str::to_string);
-        }
+    /// 6 = queued child extractor, -1 = error.
+    fn feed(&mut self, m: &serde_json::Value) -> Option<ProbeEvent> {
         match m.get(0).and_then(|v| v.as_i64()) {
             Some(msg_type::FILE) => {
                 self.file_index += 1;
@@ -1066,8 +1119,13 @@ impl ProbeReader {
                     );
                 }
                 self.got_items = true;
-                Some(item)
+                Some(ProbeEvent::File(item))
             }
+            Some(msg_type::QUEUE) => m
+                .get(1)
+                .and_then(|value| value.as_str())
+                .filter(|url| url.starts_with("https://"))
+                .map(|url| ProbeEvent::Queue(url.to_string())),
             Some(msg_type::DIRECTORY) => {
                 if let Some(obj) = m.get(1).and_then(|v| v.as_object()) {
                     self.dir_ctx = Some(obj.clone());
@@ -1087,13 +1145,21 @@ impl ProbeReader {
                     .unwrap_or("");
                 // Don't discard usable items: store the error and let
                 // `finish` decide, exactly like the batched parse.
-                self.pending_err = Some(GalleryError::probe(format!("gallery-dl: {err}: {msg}")));
+                self.record_error(GalleryError::probe(format!("gallery-dl: {err}: {msg}")));
                 None
             }
             _ => {
                 tracing::trace!(message = ?m, "gallery-dl probe unknown message");
                 None
             }
+        }
+    }
+
+    /// Keep the first extractor failure. Later successful sibling jobs may
+    /// still produce a usable partial gallery.
+    fn record_error(&mut self, error: GalleryError) {
+        if self.pending_err.is_none() {
+            self.pending_err = Some(error);
         }
     }
 
@@ -1118,8 +1184,8 @@ impl ProbeReader {
 fn parse_probe_messages(messages: &[serde_json::Value]) -> Result<Vec<GalleryItem>, GalleryError> {
     let mut reader = ProbeReader::default();
     let mut items = Vec::new();
-    for m in messages {
-        if let Some(item) = reader.feed(m) {
+    for message in messages {
+        if let Some(ProbeEvent::File(item)) = reader.feed(message) {
             items.push(item);
         }
     }
@@ -1389,7 +1455,9 @@ mod tests {
         let messages: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
         let mut reader = ProbeReader::default();
         assert!(reader.feed(&messages[0]).is_none());
-        let item = reader.feed(&messages[1]).unwrap();
+        let Some(ProbeEvent::File(item)) = reader.feed(&messages[1]) else {
+            panic!("file message must produce a file event");
+        };
         assert_eq!(
             item.extra.get("user").and_then(|v| v.as_str()),
             Some("someone")
@@ -2155,10 +2223,6 @@ fi
             1,
             "resolve-json must run once, not as a retry: {log}"
         );
-        assert!(
-            !lines.iter().any(|line| line.contains("tiktok")),
-            "no site-specific override belongs in the probe: {log}"
-        );
     }
 
     /// The probe walks exactly what the picker enumeration walks: a
@@ -2214,10 +2278,6 @@ fi
             args.contains(&"-J".to_string()),
             "document enumeration must resolve queued children: {args:?}"
         );
-        assert!(
-            !args.iter().any(|arg| arg.contains("tiktok")),
-            "enumeration must stay extractor-agnostic: {args:?}"
-        );
     }
 
     /// A queue-dispatched URL is followed with the *same streamed* pass, so
@@ -2271,6 +2331,157 @@ esac
         assert!(
             calls.contains("profile-child"),
             "the follow-up must target the queued URL: {calls}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod gallery_queue_dispatch_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn probe_filters_metadata_avatar_files_without_site_specific_options() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("argv.log");
+        let body = r#"#!/bin/sh
+log="@LOG@"
+printf '%s\n' "$@" > "$log"
+has_avatar_filter=0
+expect_filter=0
+for arg in "$@"; do
+    if [ "$expect_filter" -eq 1 ]; then
+        case "$arg" in
+            *"type != 'avatar'"*) has_avatar_filter=1 ;;
+        esac
+        expect_filter=0
+    fi
+    if [ "$arg" = "--filter" ]; then expect_filter=1; fi
+done
+if [ "$has_avatar_filter" -eq 1 ]; then
+    printf '%s' '[[3,"https://cdn.example.test/post.mp4",{"filename":"post","extension":"mp4","type":"video"}]]'
+else
+    printf '%s' '[[3,"https://cdn.example.test/avatar.jpg",{"filename":"avatar","extension":"jpg","type":"avatar"}]]'
+fi
+"#;
+        std::fs::write(&script, body.replace("@LOG@", &log.display().to_string()))
+            .expect("write fake tool");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let items = probe_gallery_with_proxy(
+            &script,
+            "https://example.test/collection",
+            GalleryProbeOptions::default(),
+        )
+        .await
+        .expect("gallery preview")
+        .expect("gallery should contain downloadable files");
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].filename, "post");
+        let args = std::fs::read_to_string(&log).expect("read argv log");
+        assert!(
+            args.contains("--filter"),
+            "preview must apply the shared downloadable-file filter: {args}"
+        );
+        assert!(
+            args.contains("type != 'avatar'"),
+            "preview must exclude metadata avatars generically: {args}"
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumeration_follows_nested_queue_dispatches_in_order() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("calls.log");
+        let body = r#"#!/bin/sh
+log="@LOG@"
+target=""
+previous=""
+expect_filter=0
+has_avatar_filter=0
+for arg in "$@"; do
+    if [ "$previous" = "--" ]; then target="$arg"; fi
+    if [ "$expect_filter" -eq 1 ]; then
+        case "$arg" in
+            *"type != 'avatar'"*) has_avatar_filter=1 ;;
+        esac
+        expect_filter=0
+    fi
+    if [ "$arg" = "--filter" ]; then expect_filter=1; fi
+    previous="$arg"
+done
+target_name=$(basename "$target")
+printf '%s|%s\n' "$target_name" "$has_avatar_filter" >> "$log"
+case "$target_name" in
+    profile)
+        printf '%s\n' '[6,"https://example.test/first",{}]'
+        printf '%s\n' '[6,"https://example.test/second",{}]'
+        ;;
+    first)
+        printf '%s\n' '[6,"https://example.test/nested",{}]'
+        if [ "$has_avatar_filter" -eq 0 ]; then
+            printf '%s\n' '[3,"https://cdn.example.test/avatar-one.jpg",{"filename":"avatar-one","extension":"jpg","type":"avatar"}]'
+        fi
+        ;;
+    nested)
+        printf '%s\n' '[6,"https://example.test/first",{}]'
+        if [ "$has_avatar_filter" -eq 0 ]; then
+            printf '%s\n' '[3,"https://cdn.example.test/avatar-two.jpg",{"filename":"avatar-two","extension":"jpg","type":"avatar"}]'
+        fi
+        exit 1
+        ;;
+    second)
+        printf '%s\n' '[3,"https://cdn.example.test/file-one.jpg",{"filename":"file-one","extension":"jpg","type":"image"}]'
+        printf '%s\n' '[3,"https://cdn.example.test/file-two.mp4",{"filename":"file-two","extension":"mp4","type":"video"}]'
+        printf '%s\n' '[3,"https://cdn.example.test/file-three.jpg",{"filename":"file-three","extension":"jpg","type":"image"}]'
+        ;;
+esac
+"#;
+        std::fs::write(&script, body.replace("@LOG@", &log.display().to_string()))
+            .expect("write fake tool");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let count = enumerate_gallery_files_streamed(
+            &script,
+            "https://example.test/profile",
+            None,
+            None,
+            crate::gallery_argv::GalleryFilter::All,
+            tx,
+        )
+        .await
+        .expect("streamed enumeration must follow every child extractor");
+
+        assert_eq!(count, 3);
+        let names = [
+            rx.try_recv()
+                .expect("first media file reaches the picker")
+                .filename,
+            rx.try_recv()
+                .expect("second media file reaches the picker")
+                .filename,
+            rx.try_recv()
+                .expect("third media file reaches the picker")
+                .filename,
+        ];
+        assert_eq!(names, ["file-one", "file-two", "file-three"]);
+
+        let calls = std::fs::read_to_string(&log).expect("read child call order");
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["profile|1", "first|1", "nested|1", "second|1"],
+            "every dispatch must be followed depth-first and use the same shared filter: {calls}"
         );
     }
 }

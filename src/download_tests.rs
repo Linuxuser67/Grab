@@ -8380,17 +8380,13 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
     manager.pump(item.clone(), id, 1, rx);
     tx.send(EngineMsg::Phase("Downloading HLS renditions…".to_string()))
         .expect("set manifest phase");
-    tx.send(EngineMsg::ManifestResourceProgress {
-        downloaded: 0,
+    tx.send(EngineMsg::ManifestResourcePlan {
         track: crate::manifest_destination::TrackKind::Video,
-        completed: 0,
         planned: 10,
     })
     .expect("register video rendition");
-    tx.send(EngineMsg::ManifestResourceProgress {
-        downloaded: 0,
+    tx.send(EngineMsg::ManifestResourcePlan {
         track: crate::manifest_destination::TrackKind::Audio,
-        completed: 0,
         planned: 20,
     })
     .expect("register pending audio rendition");
@@ -8478,6 +8474,16 @@ fn manifest_resource_completion_does_not_finish_the_row_before_finalization() {
         upload_bps: 0,
     })
     .expect("send estimated byte completion");
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Video,
+        planned: 10,
+    })
+    .expect("register video rendition");
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Audio,
+        planned: 20,
+    })
+    .expect("register audio rendition");
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 100,
         track: crate::manifest_destination::TrackKind::Video,
@@ -8528,20 +8534,30 @@ fn manifest_eta_uses_resource_rate_when_byte_progress_is_idle() {
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Video,
+        planned: 5,
+    })
+    .expect("register video resources");
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Audio,
+        planned: 5,
+    })
+    .expect("register audio resources");
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Video,
         completed: 0,
         planned: 5,
     })
-    .expect("register video resources");
+    .expect("initialize video progress sample");
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Audio,
         completed: 0,
         planned: 5,
     })
-    .expect("register audio resources");
+    .expect("initialize audio progress sample");
     tx.send(EngineMsg::Progress {
         downloaded: 0,
         total: None,

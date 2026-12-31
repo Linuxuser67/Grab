@@ -3361,6 +3361,25 @@ async fn run_incremental_hls_vod(
     let video = Arc::from(video);
     let audio = audio.map(Arc::from);
     let mut subtitle = subtitle.map(Arc::from);
+    register_manifest_track_progress(
+        &tx,
+        TrackKind::Video,
+        hls_resources(video.as_ref()).len(),
+    );
+    if let Some(audio_plan) = audio.as_deref() {
+        register_manifest_track_progress(
+            &tx,
+            TrackKind::Audio,
+            hls_resources(audio_plan).len(),
+        );
+    }
+    if let Some(subtitle_plan) = subtitle.as_deref() {
+        register_manifest_track_progress(
+            &tx,
+            TrackKind::Subtitles,
+            hls_resources(subtitle_plan).len(),
+        );
+    }
     let video_playlist = video_dir.join("local.m3u8");
     let audio_playlist = audio.as_ref().map(|_| audio_dir.join("local.m3u8"));
     let mut fetchers = tokio::task::JoinSet::<(usize, Result<bool, ManifestRunError>)>::new();

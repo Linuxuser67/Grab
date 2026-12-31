@@ -58,6 +58,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.5" type="development" date="2026-12-31">
+      <description>
+        <ul>
+          <li>Gallery extraction: queue-dispatched gallery results are now resolved during probing and enumeration instead of being mistaken for empty results. Avatar entries are excluded from downloadable profile items, and probing stops waiting for a slower fallback once multiple gallery items are available.</li>
+          <li>Large queue restores: every active download is retained even when active rows exceed the completed-history limit. Oversized active-only snapshots are rejected rather than replacing the last readable queue state.</li>
+          <li>Live HLS capture: journal rewrites are throttled during long captures to reduce repeated disk I/O, while ENDLIST snapshots and track finalization still force a durable flush.</li>
+          <li>Guarded HTTP proxy: response bodies now stop at their HTTP message boundary, so a completed response no longer waits for an otherwise-idle origin connection to close.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.4" type="development" date="2026-12-30">
       <description>
         <ul>

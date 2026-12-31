@@ -143,6 +143,7 @@ pub(crate) struct GalleryDownloadOptions<'a> {
     pub filter: GalleryFilter,
     pub speed_limit: Option<u64>,
     pub range: Option<&'a str>,
+    pub selected_file_hashes: Option<&'a [String]>,
     pub proxy: Option<&'a crate::net_types::ResolvedProxy>,
     pub event_nonce: &'a str,
     pub login_config: Option<&'a Path>,
@@ -193,6 +194,7 @@ pub fn download_argv(
         filter,
         speed_limit,
         range,
+        selected_file_hashes,
         proxy,
         event_nonce,
         login_config,
@@ -237,13 +239,19 @@ pub fn download_argv(
         argv.push("--user-agent".to_string());
         argv.push(ua.to_string());
     }
-    push_filter(&mut argv, filter);
+    // A picker uses stable file identities across child jobs; its temporary
+    // global filter replaces both the shared type filter and positional range.
+    if selected_file_hashes.is_none() {
+        push_filter(&mut argv, filter);
+    }
     if let Some(limit) = speed_limit {
         argv.push("-r".to_string());
         argv.push(limit.to_string());
     }
-    // Picker selection: only download the chosen indices.
-    if let Some(spec) = range {
+    // Legacy queue entries still use --range; new picker entries filter by identity.
+    if selected_file_hashes.is_none()
+        && let Some(spec) = range
+    {
         argv.push("--range".to_string());
         argv.push(spec.to_string());
     }
@@ -279,6 +287,121 @@ pub(crate) fn cookie_source_args(
     }
 }
 
+/// SHA-256 fingerprint for one gallery file, stable across signed-query refreshes.
+pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) -> String {
+    use sha2::Digest as _;
+
+    let parsed = url::Url::parse(url).ok();
+    let host = parsed
+        .as_ref()
+        .and_then(|parsed| parsed.host_str())
+        .unwrap_or("");
+    let path = parsed.as_ref().map_or(url, |parsed| parsed.path());
+    let mut query = parsed
+        .as_ref()
+        .and_then(|parsed| parsed.query())
+        .unwrap_or("")
+        .split('&')
+        .filter(|part| !part.is_empty() && !is_ephemeral_gallery_query_parameter(part))
+        .collect::<Vec<_>>();
+    query.sort_unstable();
+    let query = query.join("&");
+    // Probe JSON may return the display filename with its extension, while
+    // gallery-dl's file-filter metadata separates the stem and extension.
+    // Derive the extension if older extractors omit it from probe JSON.
+    let mut filename = filename;
+    let mut extension = extension.to_ascii_lowercase();
+    if let Some((stem, suffix)) = filename.rsplit_once('.') {
+        if extension.is_empty() {
+            filename = stem;
+            extension = suffix.to_ascii_lowercase();
+        } else if suffix.eq_ignore_ascii_case(&extension) {
+            filename = stem;
+        }
+    }
+    let identity = format!("{host}\0{path}\0{query}\0{filename}\0{extension}");
+    let digest = sha2::Sha256::digest(identity.as_bytes());
+
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hash = String::with_capacity(64);
+    for byte in digest {
+        hash.push(char::from(HEX[(byte >> 4) as usize]));
+        hash.push(char::from(HEX[(byte & 0x0f) as usize]));
+    }
+    hash
+}
+
+/// Whether a URL query parameter is an expiring or authentication signature.
+fn is_ephemeral_gallery_query_parameter(part: &str) -> bool {
+    let key = part
+        .split_once('=')
+        .map_or(part, |(key, _)| key)
+        .to_ascii_lowercase();
+    matches!(
+        key.as_str(),
+        "access_token"
+            | "auth"
+            | "authorization"
+            | "awsaccesskeyid"
+            | "exp"
+            | "expire"
+            | "expires"
+            | "expiry"
+            | "googleaccessid"
+            | "hdnea"
+            | "hmac"
+            | "jwt"
+            | "key-pair-id"
+            | "policy"
+            | "se"
+            | "sig"
+            | "sign"
+            | "signature"
+            | "sp"
+            | "sr"
+            | "st"
+            | "sv"
+            | "token"
+            | "x-expires"
+            | "x-signature"
+            | "x-tt-sig"
+            | "x-tt-token"
+    ) || key.starts_with("x-amz-")
+        || key.starts_with("x-goog-")
+        || key.starts_with("x-ms-")
+}
+
+/// Whether a stored gallery identity has the expected lowercase SHA-256 shape.
+pub(crate) fn valid_file_url_sha256(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Build a global gallery-dl file filter from opaque media identities.
+pub(crate) fn selection_filter_config(
+    filter: GalleryFilter,
+    selected_file_hashes: &[String],
+) -> serde_json::Value {
+    let hashes = selected_file_hashes
+        .iter()
+        .map(|hash| format!("'{hash}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    serde_json::json!({
+        "extractor": {
+            "metadata-url": "_url"
+        },
+        "file-filter": [
+            filter.to_filter_expr(),
+            format!(
+                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
+            )
+        ]
+    })
+}
+
 /// Append the shared downloadable-file filter for the selected gallery mode.
 pub(crate) fn push_filter(argv: &mut Vec<String>, filter: GalleryFilter) {
     argv.push("--filter".to_string());
@@ -304,9 +427,67 @@ pub struct GalleryFileState {
 /// Upper bound on gallery file rows retained per collection, applied at
 /// queue restore (truncation) and live append (creation stop).
 pub(crate) const MAX_GALLERY_FILE_ROWS: usize = 10_000;
+/// Maximum stable file identities retained by a gallery picker job.
+pub(crate) const MAX_STORED_GALLERY_SELECTED_FILES: usize = 100_000;
 /// Bounds for restored selection/caption lists, mirroring the row cap.
 pub(crate) const MAX_STORED_SELECTED_FILES: usize = 10_000;
 pub(crate) const MAX_STORED_CAPTION_SIDECARS: usize = 1_000;
+
+mod selected_file_hashes_serde {
+    use serde::de::{self, SeqAccess, Visitor};
+    use serde::{Deserialize, Deserializer};
+
+    struct BoundedHashes(Vec<String>);
+
+    impl<'de> Deserialize<'de> for BoundedHashes {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            struct BoundedHashesVisitor;
+
+            impl<'de> Visitor<'de> for BoundedHashesVisitor {
+                type Value = BoundedHashes;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    write!(
+                        formatter,
+                        "a sequence of at most {} selected-file hashes",
+                        super::MAX_STORED_GALLERY_SELECTED_FILES
+                    )
+                }
+
+                fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+                where
+                    A: SeqAccess<'de>,
+                {
+                    let capacity = sequence
+                        .size_hint()
+                        .unwrap_or(0)
+                        .min(super::MAX_STORED_GALLERY_SELECTED_FILES);
+                    let mut hashes = Vec::with_capacity(capacity);
+                    while let Some(hash) = sequence.next_element::<String>()? {
+                        if hashes.len() == super::MAX_STORED_GALLERY_SELECTED_FILES {
+                            return Err(de::Error::invalid_length(hashes.len() + 1, &self));
+                        }
+                        hashes.push(hash);
+                    }
+                    Ok(BoundedHashes(hashes))
+                }
+            }
+
+            deserializer.deserialize_seq(BoundedHashesVisitor)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<BoundedHashes>::deserialize(deserializer)
+            .map(|hashes| hashes.map(|hashes| hashes.0))
+    }
+}
 
 /// Inputs for one gallery-dl process and its expandable collection UI.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -335,11 +516,16 @@ pub struct GalleryJob {
     pub login: Option<crate::download_auth::LoginCredentials>,
     /// Per-download speed cap in bytes/sec (`-r`/`--limit-rate`); `None` = unlimited.
     pub speed_limit: Option<u64>,
-    /// gallery-dl `--range` spec for a file-picker selection (e.g. "1,3,5-7");
-    /// `None` = download everything. Set by the picker (Phase 3); the backend
-    /// just threads it through to the argv.
+    /// Legacy positional selection, retained as a downgrade fallback for older Grab builds.
     #[serde(default)]
     pub range: Option<String>,
+    /// SHA-256 media identities selected by the picker; signed URLs are not persisted.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "selected_file_hashes_serde::deserialize"
+    )]
+    pub selected_file_hashes: Option<Vec<String>>,
     /// File rows are projected into the collection UI and persist with the
     /// single gallery owner, not as independently scheduled queue entries.
     #[serde(default)]
@@ -385,6 +571,7 @@ mod tests {
             filter,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             proxy: None,
             event_nonce: "test-run",
             login_config: None,
@@ -519,6 +706,29 @@ mod tests {
     }
 
     #[test]
+    fn gallery_job_rejects_oversized_selected_hash_lists() {
+        let hashes = vec!["a".repeat(64); MAX_STORED_GALLERY_SELECTED_FILES + 1];
+        let payload = serde_json::json!({
+            "page_url": "https://example.test/gallery",
+            "referer": null,
+            "title": "Gallery",
+            "file_count": Some(100_001),
+            "dest_dir": "/tmp/gallery",
+            "filter": "All",
+            "cookies_browser": "none",
+            "speed_limit": null,
+            "range": null,
+            "selected_file_hashes": hashes,
+            "file_rows": []
+        });
+
+        assert!(
+            serde_json::from_value::<GalleryJob>(payload).is_err(),
+            "queue deserialization must reject oversized identity lists before restore"
+        );
+    }
+
+    #[test]
     fn older_gallery_job_payloads_default_to_no_file_rows() {
         let job = GalleryJob {
             item_id: 41,
@@ -532,6 +742,7 @@ mod tests {
             login: None,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             file_rows: Vec::new(),
         };
         let mut payload = serde_json::to_value(job).expect("serialize gallery job");
@@ -702,6 +913,7 @@ mod tests {
                 filter: GalleryFilter::All,
                 speed_limit: None,
                 range: None,
+                selected_file_hashes: None,
                 proxy: Some(&proxy),
                 event_nonce: "test-run",
                 login_config: None,
@@ -754,6 +966,111 @@ mod tests {
     }
 
     #[test]
+    fn file_selection_identity_ignores_signed_query_parameters() {
+        let first = file_selection_sha256(
+            "https://cdn.example.test/media/a.mp4?id=42&token=first",
+            "a",
+            "mp4",
+        );
+        let refreshed = file_selection_sha256(
+            "https://cdn.example.test/media/a.mp4?token=refreshed&id=42",
+            "a",
+            "mp4",
+        );
+        assert_eq!(first, refreshed);
+        assert_eq!(
+            first,
+            file_selection_sha256(
+                "https://cdn.example.test/media/a.mp4?id=42&token=refreshed",
+                "a.mp4",
+                "mp4"
+            ),
+            "probe filenames include the extension and volatile tokens are ignored"
+        );
+        assert_eq!(
+            first,
+            file_selection_sha256(
+                "https://cdn.example.test/media/a.mp4?token=another&id=42",
+                "a.MP4",
+                ""
+            ),
+            "query order and missing probe extensions do not change identity"
+        );
+        assert_ne!(
+            first,
+            file_selection_sha256(
+                "https://cdn.example.test/media/a.mp4?id=43&token=refreshed",
+                "a",
+                "mp4"
+            ),
+            "stable query identifiers distinguish media sharing one endpoint path"
+        );
+        assert!(valid_file_url_sha256(&first));
+        assert!(!valid_file_url_sha256(&first.to_ascii_uppercase()));
+        assert!(!valid_file_url_sha256("short"));
+        assert_ne!(
+            first,
+            file_selection_sha256(
+                "https://cdn.example.test/media/a.mp4?id=42&token=refreshed",
+                "different",
+                "mp4"
+            )
+        );
+    }
+
+    #[test]
+    fn selection_filter_config_keeps_the_gallery_filter_and_only_the_hash() {
+        let hash = file_selection_sha256(
+            "https://cdn.example.test/private?token=secret",
+            "private",
+            "jpg",
+        );
+        let config =
+            selection_filter_config(GalleryFilter::ImagesOnly, std::slice::from_ref(&hash));
+        assert_eq!(
+            config["file-filter"][0],
+            GalleryFilter::ImagesOnly.to_filter_expr()
+        );
+        let expression = config["file-filter"][1]
+            .as_str()
+            .expect("identity predicate");
+        assert!(expression.contains(&hash));
+        assert!(
+            expression.contains(" in {"),
+            "selected hashes use constant-time set membership"
+        );
+        assert!(!config.to_string().contains("cdn.example.test"));
+        assert!(!config.to_string().contains("token=secret"));
+    }
+
+    #[test]
+    fn selected_download_argv_omits_child_local_range_and_filter() {
+        let hashes = vec![file_selection_sha256(
+            "https://cdn.example.test/a.jpg",
+            "a",
+            "jpg",
+        )];
+        let argv = download_argv(
+            &tool(),
+            "https://example.com/gallery",
+            Path::new("/tmp/dest"),
+            None,
+            None,
+            GalleryDownloadOptions {
+                filter: GalleryFilter::All,
+                speed_limit: None,
+                range: Some("3-4"),
+                selected_file_hashes: Some(&hashes),
+                proxy: None,
+                event_nonce: "test-run",
+                login_config: None,
+            },
+        );
+        assert!(!argv.iter().any(|argument| argument == "--range"));
+        assert!(!argv.iter().any(|argument| argument == "--filter"));
+    }
+
+    #[test]
     fn download_argv_range_selection() {
         // RED: a picker selection must reach gallery-dl as `--range <spec>`.
         let argv = download_argv(
@@ -766,6 +1083,7 @@ mod tests {
                 filter: GalleryFilter::All,
                 speed_limit: None,
                 range: Some("1,3,5-7"),
+                selected_file_hashes: None,
                 proxy: None,
                 event_nonce: "test-run",
                 login_config: None,

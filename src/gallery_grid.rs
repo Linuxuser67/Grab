@@ -29,9 +29,9 @@ use std::rc::Rc;
 type CountSink = (glib::WeakRef<gtk4::Button>, Rc<dyn Fn(usize) -> String>);
 
 struct Inner {
-    /// Titles in entry order; the store position is the entry index, which
-    /// `selected_indices` maps to a `--range` spec.
+    /// Titles and optional stable file identities share the store's entry order.
     store: gtk4::StringList,
+    file_hashes: RefCell<Vec<Option<String>>>,
     selection: gtk4::MultiSelection,
     view: gtk4::GridView,
     scrolled: gtk4::ScrolledWindow,
@@ -312,20 +312,40 @@ impl GalleryGrid {
                 scrolled,
                 count: RefCell::new(None),
                 title_bytes: std::cell::Cell::new(0),
+                file_hashes: RefCell::new(Vec::new()),
             }),
         }
     }
 
     /// Append titles (each arrives selected), e.g. as enumeration streams.
     pub(crate) fn append(&self, titles: &[String]) {
+        let file_hashes = vec![None; titles.len()];
+        self.append_with_file_hashes(titles, &file_hashes);
+    }
+
+    /// Append gallery titles alongside opaque file identities in the same store order.
+    pub(crate) fn append_with_file_hashes(
+        &self,
+        titles: &[String],
+        file_hashes: &[Option<String>],
+    ) {
         if titles.is_empty() {
+            return;
+        }
+        if titles.len() != file_hashes.len() {
+            tracing::warn!(
+                titles = titles.len(),
+                hashes = file_hashes.len(),
+                "gallery picker append has mismatched file identities"
+            );
             return;
         }
         let start = self.inner.store.n_items() as usize;
         let entry_budget = MAX_PICKER_ENTRIES.saturating_sub(start);
         let mut retained = self.inner.title_bytes.get();
         let mut additions: Vec<&str> = Vec::new();
-        for title in titles {
+        let mut added_hashes = Vec::new();
+        for (title, file_hash) in titles.iter().zip(file_hashes) {
             if additions.len() >= entry_budget {
                 break;
             }
@@ -334,6 +354,7 @@ impl GalleryGrid {
             }
             retained += title.len();
             additions.push(title.as_str());
+            added_hashes.push(file_hash.clone());
         }
         if additions.is_empty() {
             return;
@@ -341,6 +362,7 @@ impl GalleryGrid {
         self.inner.title_bytes.set(retained);
         let added = additions.len() as u32;
         self.inner.store.splice(start as u32, 0, &additions);
+        self.inner.file_hashes.borrow_mut().extend(added_hashes);
         // Match the column limit to the number of available items. GTK's
         // GridView needs at least one column even while the model is empty.
         self.inner
@@ -370,6 +392,17 @@ impl GalleryGrid {
         let bitset = self.inner.selection.selection();
         (0..bitset.size())
             .map(|i| bitset.nth(i as u32) as usize)
+            .collect()
+    }
+
+    /// Selected file hashes in picker order, or `None` when any selected
+    /// gallery item did not provide a usable identity.
+    pub(crate) fn selected_file_hashes(&self) -> Option<Vec<String>> {
+        let selected = self.selected_indices();
+        let file_hashes = self.inner.file_hashes.borrow();
+        selected
+            .iter()
+            .map(|index| file_hashes.get(*index)?.as_ref().cloned())
             .collect()
     }
 
@@ -461,6 +494,7 @@ mod tests {
     fn picker_grid_gallery_selection() {
         gtk4::init().expect("gtk::init (run under Xvfb)");
         selection_semantics();
+        selected_file_hashes_follow_streamed_entries();
         append_keeps_existing_selection();
         append_stops_at_the_entry_and_byte_caps();
         empty_grid();
@@ -485,6 +519,39 @@ mod tests {
         assert_eq!(grid.selected_indices(), vec![2]);
         grid.inner.selection.select_item(1, false);
         assert_eq!(grid.selected_indices(), vec![1, 2]);
+    }
+
+    fn selected_file_hashes_follow_streamed_entries() {
+        let grid = GalleryGrid::new();
+        grid.append_with_file_hashes(
+            &["first".into(), "second".into(), "third".into()],
+            &[
+                Some("hash-first".to_string()),
+                Some("hash-second".to_string()),
+                Some("hash-third".to_string()),
+            ],
+        );
+        grid.unselect(1);
+        assert_eq!(
+            grid.selected_file_hashes(),
+            Some(vec!["hash-first".to_string(), "hash-third".to_string()])
+        );
+
+        // A later streamed batch keeps existing positions and identities aligned.
+        grid.append_with_file_hashes(&["fourth".into()], &[Some("hash-fourth".to_string())]);
+        assert_eq!(
+            grid.selected_file_hashes(),
+            Some(vec![
+                "hash-first".to_string(),
+                "hash-third".to_string(),
+                "hash-fourth".to_string(),
+            ])
+        );
+
+        // Other picker types can append title-only entries, but a gallery
+        // selection must fail closed rather than silently download everything.
+        grid.append(&["identity-less".into()]);
+        assert_eq!(grid.selected_file_hashes(), None);
     }
 
     fn append_stops_at_the_entry_and_byte_caps() {

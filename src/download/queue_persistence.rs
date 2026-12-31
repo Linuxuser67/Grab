@@ -599,6 +599,12 @@ mod referrer_persistence_tests {
 
     #[test]
     fn gallery_payload_persistence_uses_the_sanitized_queue_row_referer() {
+        let selected_hash = crate::gallery_argv::file_selection_sha256(
+            "https://media.example.test/private.mp4?token=must-not-persist",
+            "private",
+            "mp4",
+        );
+
         let manager = DownloadManager::new(
             gio::ListStore::new::<DownloadItem>(),
             crate::settings::AppSettings::new(),
@@ -633,7 +639,8 @@ mod referrer_persistence_tests {
                 cookies_browser: "none".to_string(),
                 login: None,
                 speed_limit: None,
-                range: None,
+                range: Some("3-4".to_string()),
+                selected_file_hashes: Some(vec![selected_hash.clone()]),
                 file_rows: Vec::new(),
             },
         );
@@ -655,6 +662,22 @@ mod referrer_persistence_tests {
                 .and_then(serde_json::Value::as_str),
             Some("https://source.example.test/"),
             "the gallery payload must carry the queue row's sanitized source origin"
+        );
+        assert_eq!(
+            queue.items[0]
+                .gallery
+                .as_ref()
+                .and_then(|job| job.get("selected_file_hashes"))
+                .and_then(serde_json::Value::as_array)
+                .and_then(|hashes| hashes.first())
+                .and_then(serde_json::Value::as_str),
+            Some(selected_hash.as_str()),
+            "the queue retains the selected identity without retaining its signed media URL"
+        );
+        assert!(
+            !serialized.contains("media.example.test/private.mp4")
+                && !serialized.contains("token=must-not-persist"),
+            "selected media URLs and their query tokens must not persist"
         );
     }
 }

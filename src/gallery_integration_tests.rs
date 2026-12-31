@@ -172,6 +172,7 @@ async fn gallery_integration_probe_download_resume() {
         login: None,
         speed_limit: None,
         range: None,
+        selected_file_hashes: None,
         file_rows: Vec::new(),
     };
     let completed = std::cell::Cell::new(0u32);
@@ -266,6 +267,7 @@ async fn gallery_integration_filtered_download() {
         login: None,
         speed_limit: None,
         range: None,
+        selected_file_hashes: None,
         file_rows: Vec::new(),
     };
     let result =
@@ -286,6 +288,108 @@ async fn gallery_integration_filtered_download() {
     );
 
     std::fs::remove_dir_all(&dest).ok();
+}
+
+#[tokio::test]
+async fn gallery_integration_selected_download_uses_global_file_filter() {
+    let Some(tool) = find_gallery_dl() else {
+        eprintln!("SKIP: gallery-dl not on PATH");
+        return;
+    };
+    let Some((_server, _port)) = start_server() else {
+        if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+            panic!("GRAB_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
+        }
+        eprintln!("SKIP: cannot bind to port 80 (need root for integration test)");
+        return;
+    };
+    let url = "generic:http://127.0.0.1/".to_string();
+    let items = match enumerate_all(&tool, &url, GalleryFilter::All).await {
+        Ok(items) => items,
+        Err(error) if is_gallery_dl_internal_bug(&error) => {
+            if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {error:?}");
+            }
+            eprintln!("SKIP: gallery-dl has an internal bug in this environment: {error:?}");
+            return;
+        }
+        Err(error) => panic!("gallery enumeration failed: {error:?}"),
+    };
+    assert_eq!(
+        items.len(),
+        4,
+        "fixture contains one video and three images"
+    );
+
+    let selected = items
+        .iter()
+        .find(|item| item.extension.eq_ignore_ascii_case("jpg"))
+        .expect("fixture contains a JPEG");
+    let selected_url = selected
+        .extra
+        .get("_gallery_dl_url")
+        .and_then(|value| value.as_str())
+        .expect("probe keeps the file download URL");
+    let selected_file_hashes = vec![crate::gallery_argv::file_selection_sha256(
+        selected_url,
+        &selected.filename,
+        &selected.extension,
+    )];
+
+    let directory = tempfile::tempdir().expect("create selected-download directory");
+    let dest = directory.path().join("selected");
+    std::fs::create_dir_all(&dest).expect("create selected-download target");
+    let job = crate::gallery_argv::GalleryJob {
+        item_id: 4,
+        page_url: url,
+        referer: None,
+        title: "test-gallery-selection".to_string(),
+        file_count: Some(1),
+        dest_dir: dest.clone(),
+        filter: GalleryFilter::ImagesOnly,
+        cookies_browser: "none".to_string(),
+        login: None,
+        speed_limit: None,
+        range: Some("1".to_string()),
+        selected_file_hashes: Some(selected_file_hashes),
+        file_rows: Vec::new(),
+    };
+    let expected_stem = selected
+        .filename
+        .rsplit_once('.')
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case(&selected.extension))
+        .map_or(selected.filename.as_str(), |(stem, _)| stem);
+    let expected_filename = format!("{expected_stem}.{}", selected.extension);
+    let result =
+        match crate::gallery_runner::run_gallery_download(&job, &tool, None, None, |_| {}).await {
+            Ok(result) => result,
+            Err(error) if is_gallery_dl_internal_bug(&error) => {
+                if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                    panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {error:?}");
+                }
+                eprintln!("SKIP: gallery-dl has an internal bug in this environment: {error:?}");
+                return;
+            }
+            Err(error) => panic!("selected gallery download failed: {error:?}"),
+        };
+
+    assert_eq!(result.files_completed, 1);
+    let mut files = std::fs::read_dir(&dest)
+        .expect("read selected-download directory")
+        .map(|entry| {
+            entry
+                .expect("read selected file entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    assert_eq!(
+        files,
+        vec![expected_filename],
+        "identity filter downloads exactly the item returned by enumeration"
+    );
 }
 
 #[tokio::test]
@@ -361,6 +465,7 @@ async fn gallery_integration_range_indexes_filtered_files() {
         login: None,
         speed_limit: None,
         range: Some(range),
+        selected_file_hashes: None,
         file_rows: Vec::new(),
     };
     let result =
@@ -385,6 +490,156 @@ async fn gallery_integration_range_indexes_filtered_files() {
     );
 
     std::fs::remove_dir_all(&dest).ok();
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn gallery_integration_global_picker_range_is_not_reapplied_per_child() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("create child-selection fixture");
+    let tool = directory.path().join("fake-gallery-dl.py");
+    let script = r#"#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+args = sys.argv[1:]
+dest = Path(args[args.index("-D") + 1])
+dest.mkdir(parents=True, exist_ok=True)
+range_value = args[args.index("--range") + 1] if "--range" in args else None
+selection_hashes = None
+
+if "--config-json" in args:
+    config_path = Path(args[args.index("--config-json") + 1])
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    expression = config["file-filter"]
+    if isinstance(expression, list):
+        expression = expression[-1]
+    selection_hashes = set(re.findall(r"\b[0-9a-f]{64}\b", expression))
+
+children = [
+    ("child-a", [
+        ("a1.jpg", "https://cdn.example.test/a1.jpg"),
+        ("a2.jpg", "https://cdn.example.test/a2.jpg"),
+        ("a3.jpg", "https://cdn.example.test/a3.jpg"),
+    ]),
+    ("child-b", [
+        ("b1.jpg", "https://cdn.example.test/b1.jpg"),
+        ("b2.jpg", "https://cdn.example.test/b2.jpg"),
+        ("b3.jpg", "https://cdn.example.test/b3.jpg"),
+    ]),
+]
+
+def selection_hash(url, filename):
+    parsed = urlsplit(url)
+    stem, extension = os.path.splitext(filename)
+    volatile = {
+        "access_token", "auth", "authorization", "awsaccesskeyid", "exp",
+        "expire", "expires", "expiry", "googleaccessid", "hdnea", "hmac",
+        "jwt", "key-pair-id", "policy", "se", "sig", "sign", "signature",
+        "sp", "sr", "st", "sv", "token", "x-expires", "x-signature",
+        "x-tt-sig", "x-tt-token",
+    }
+    query = sorted(
+        part for part in parsed.query.split("&")
+        if part
+        and part.partition("=")[0].lower() not in volatile
+        and not part.partition("=")[0].lower().startswith(("x-amz-", "x-goog-", "x-ms-"))
+    )
+    identity = (
+        (parsed.hostname or "") + "\0" + parsed.path + "\0" + "&".join(query)
+        + "\0" + stem + "\0" + extension.lstrip(".").lower()
+    )
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+def range_contains(index, spec):
+    if not spec:
+        return True
+    for part in spec.split(","):
+        if "-" in part:
+            first, last = (int(value) for value in part.split("-", 1))
+        else:
+            first = last = int(part)
+        if first <= index <= last:
+            return True
+    return False
+
+nonce = os.environ["GRAB_GALLERY_EVENT_NONCE"]
+for child_name, files in children:
+    for local_index, (filename, url) in enumerate(files, 1):
+        if selection_hashes is not None:
+            selected = selection_hash(url, filename) in selection_hashes
+        else:
+            # gallery-dl applies --range within each child extractor job.
+            selected = range_contains(local_index, range_value)
+        if not selected:
+            continue
+        path = dest / filename
+        path.write_text(f"{child_name}:{local_index}:{url}", encoding="utf-8")
+        print(f"@GRAB:{nonce}:START:{path}", flush=True)
+        print(f"@GRAB:{nonce}:DONE:{path}", flush=True)
+"#;
+    std::fs::write(&tool, script).expect("write fake gallery-dl");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+        .expect("make fake gallery-dl executable");
+
+    // The global picker selection spans two child jobs. Their local ranges
+    // differ, so selected-file identities must be filtered across both jobs.
+    let selected_file_hashes = vec![
+        crate::gallery_argv::file_selection_sha256(
+            "https://cdn.example.test/a3.jpg?token=preview",
+            "a3",
+            "jpg",
+        ),
+        crate::gallery_argv::file_selection_sha256(
+            "https://cdn.example.test/b1.jpg?token=preview",
+            "b1",
+            "jpg",
+        ),
+    ];
+    let dest = directory.path().join("downloads");
+    let job = crate::gallery_argv::GalleryJob {
+        item_id: 9,
+        page_url: "https://example.test/gallery".to_string(),
+        referer: None,
+        title: "child selection".to_string(),
+        file_count: Some(2),
+        dest_dir: dest.clone(),
+        filter: GalleryFilter::All,
+        cookies_browser: "none".to_string(),
+        login: None,
+        speed_limit: None,
+        range: Some("3-4".to_string()),
+        selected_file_hashes: Some(selected_file_hashes),
+        file_rows: Vec::new(),
+    };
+
+    let result = crate::gallery_runner::run_gallery_download(&job, &tool, None, None, |_| {})
+        .await
+        .expect("fake gallery-dl should complete");
+    assert_eq!(result.files_completed, 2);
+
+    let mut names = std::fs::read_dir(&dest)
+        .expect("read downloaded child files")
+        .map(|entry| {
+            entry
+                .expect("read child file entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(
+        names,
+        ["a3.jpg", "b1.jpg"],
+        "global picker selections must match their file identities across child jobs"
+    );
 }
 
 #[tokio::test]
@@ -527,6 +782,7 @@ async fn gallery_integration_applies_source_headers_to_extractor_and_http_downlo
             filter: GalleryFilter::All,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             proxy: None,
             event_nonce: "origin-test",
             login_config: None,

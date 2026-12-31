@@ -39,6 +39,7 @@ pub(crate) struct ManifestResourceProgressEvent {
     pub(crate) track: crate::manifest_destination::TrackKind,
     pub(crate) completed: u64,
     pub(crate) planned: u64,
+    pub(crate) counts_for_rate: bool,
 }
 
 pub(crate) enum EngineMsg {

@@ -6170,12 +6170,14 @@ fn manifest_resource_progress_message(
     completed: u64,
     planned: u64,
 ) -> EngineMsg {
-    EngineMsg::ManifestResourceProgress {
-        downloaded,
-        track,
-        completed,
-        planned,
-    }
+    EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded,
+            track,
+            completed,
+            planned,
+        },
+    ))
 }
 
 /// Register a rendition's full denominator before any selected track starts transferring.

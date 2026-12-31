@@ -979,14 +979,6 @@ impl DownloadManager {
                     ),
                     EngineMsg::ManifestResourcePlan { track, planned } => {
                         record_manifest_resource_plan(&item, &mut st, track, planned);
-                        if let Some((completed, planned)) =
-                            item.manifest_counts().filter(|(_, planned)| *planned > 0)
-                        {
-                            item.set_progress(manifest_resource_progress_fraction(
-                                completed,
-                                planned,
-                            ));
-                        }
                         PumpStep::Next
                     }
                     EngineMsg::ManifestResourceProgress {

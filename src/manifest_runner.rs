@@ -3496,6 +3496,11 @@ async fn run_incremental_hls_vod(
                             error = %error,
                             "native HLS subtitle staging failed; continuing without subtitles"
                         );
+                        complete_skipped_hls_subtitle_progress(
+                            subtitle.as_deref(),
+                            &tx,
+                            downloaded.as_ref(),
+                        );
                         subtitle = None;
                         subtitle_language = None;
                         subtitle_metadata = None;
@@ -3506,6 +3511,11 @@ async fn run_incremental_hls_vod(
                             error = %error,
                             "native HLS subtitle staging task failed; continuing without subtitles"
                         );
+                        complete_skipped_hls_subtitle_progress(
+                            subtitle.as_deref(),
+                            &tx,
+                            downloaded.as_ref(),
+                        );
                         subtitle = None;
                         subtitle_language = None;
                         subtitle_metadata = None;
@@ -3514,6 +3524,11 @@ async fn run_incremental_hls_vod(
                         tracing::warn!(
                             item_id = job.item_id,
                             "native HLS subtitle staging task ended without a result; continuing without subtitles"
+                        );
+                        complete_skipped_hls_subtitle_progress(
+                            subtitle.as_deref(),
+                            &tx,
+                            downloaded.as_ref(),
                         );
                         subtitle = None;
                         subtitle_language = None;
@@ -6126,6 +6141,27 @@ fn manifest_resource_progress_message(
         track,
         completed,
         planned,
+    }
+}
+
+/// Treat an unstageable optional subtitle rendition as skipped, not pending work.
+fn complete_skipped_hls_subtitle_progress(
+    plan: Option<&HlsPlan>,
+    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
+    downloaded: &AtomicU64,
+) {
+    let Some(plan) = plan else {
+        return;
+    };
+    let planned = u64::try_from(hls_resources(plan).len()).unwrap_or(u64::MAX);
+    if planned > 0 {
+        tx.send(manifest_resource_progress_message(
+            downloaded.load(Ordering::Relaxed),
+            TrackKind::Subtitles,
+            planned,
+            planned,
+        ))
+        .ok();
     }
 }
 

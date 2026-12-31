@@ -851,6 +851,8 @@ impl DownloadManager {
                     } => this.pump_progress(
                         &item, &mut st, downloaded, total, resources, uploaded, upload_bps,
                     ),
+                    // Resource accounting is wired by the manifest-progress follow-up.
+                    EngineMsg::ManifestResourceProgress { .. } => PumpStep::Next,
                     EngineMsg::SeedProgress {
                         elapsed_seconds,
                         uploaded_bytes,

@@ -47,21 +47,6 @@ fn open_private_queue_dir(parent: &std::path::Path) -> Option<std::os::fd::Owned
     Some(fd)
 }
 
-/// Create the queue parent if needed and require it to be a real directory
-/// owned by the current user and owner-only. Loose-but-owned dirs (older
-/// installs) are tightened to 0700; symlinked or foreign-owned dirs refuse
-/// the write, so a planted parent cannot capture the persisted queue.
-fn ensure_private_queue_dir(parent: &std::path::Path) -> bool {
-    #[cfg(unix)]
-    {
-        open_private_queue_dir(parent).is_some()
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir_all(parent).is_ok()
-    }
-}
-
 /// Run queue serialization and disk I/O on a worker, never on the GTK caller.
 pub(super) async fn run_queue_persist_blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
@@ -455,74 +440,17 @@ impl DownloadManager {
     /// `spawn_blocking`, never on the async runtime — except the deliberate
     /// synchronous ack-gated persists, which call this on the GTK thread.
     pub(super) fn write_queue_file(text: &str, seq: u64) -> bool {
-        // Resolve and prepare the parent here: this function runs on the writer
-        // task, synchronously in unit tests, or on the GTK thread for the
-        // rare ack-gated persists.
+        // The application queue path is absolute. Refuse a malformed relative
+        // debug override rather than falling back to pathname-based writes.
         let queue_file = Self::queue_file();
-        #[cfg(unix)]
-        if let Some(parent) = queue_file.parent() {
-            return Self::write_queue_file_bound(parent, &queue_file, text, seq);
-        }
-        if let Some(parent) = queue_file.parent()
-            && !ensure_private_queue_dir(parent)
-        {
-            tracing::error!(
-                "download queue directory is not private to this user; refusing to persist"
-            );
+        let Some(parent) = queue_file
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        else {
+            tracing::error!("download queue path has no parent; refusing to persist");
             return false;
-        }
-        // Temp name is unique per write (PID + monotonic counter): a pre-existing
-        // symlink at this path cannot be predicted, and `create_new` refuses to
-        // follow symlinks or overwrite an existing file.
-        let tmp = queue_file.with_extension(format!(
-            "json.tmp.{}.{}",
-            std::process::id(),
-            QUEUE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let write_tmp = || -> std::io::Result<()> {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                // URLs can carry signed tokens: restrict to owner.
-                .mode(0o600)
-                .open(&tmp)?;
-            f.write_all(text.as_bytes())?;
-            f.sync_all()?;
-            Ok(())
         };
-        match write_tmp() {
-            Ok(()) => {
-                // Serialize renames and drop stale generations: a sync
-                // write must never be rolled back by an older snapshot
-                // whose async write landed later.
-                let _write_guard = crate::runtime::lock_strict(&QUEUE_WRITE_LOCK);
-                if seq <= QUEUE_LAST_WRITTEN_SEQ.load(Ordering::Relaxed) {
-                    // A newer generation already landed: this snapshot is
-                    // durable by supersession, so report success.
-                    let _ = std::fs::remove_file(&tmp);
-                    return true;
-                }
-                if let Err(e) = std::fs::rename(&tmp, &queue_file) {
-                    tracing::error!("could not replace download queue: {e}");
-                    let _ = std::fs::remove_file(&tmp);
-                    return false;
-                }
-                QUEUE_LAST_WRITTEN_SEQ.store(seq, Ordering::Relaxed);
-                if let Some(parent) = queue_file.parent()
-                    && let Ok(dir) = std::fs::File::open(parent)
-                {
-                    let _ = dir.sync_all();
-                }
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                tracing::error!("could not persist download queue: {e}");
-                return false;
-            }
-        }
-        true
+        Self::write_queue_file_bound(parent, &queue_file, text, seq)
     }
 
     /// Dirfd-bound variant of [`Self::write_queue_file`]: the temp file
@@ -600,25 +528,8 @@ impl DownloadManager {
 }
 
 #[cfg(all(test, unix))]
-mod queue_dir_ownership_tests {
-    use super::ensure_private_queue_dir;
+mod private_queue_dir_tests {
     use std::os::unix::fs::PermissionsExt as _;
-
-    #[test]
-    fn ensure_private_queue_dir_tightens_loose_owned_dir() {
-        let root =
-            std::env::temp_dir().join(format!("grab-queue-dir-loose-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(ensure_private_queue_dir(&root));
-        assert_eq!(
-            std::fs::metadata(&root).unwrap().permissions().mode() & 0o077,
-            0,
-            "loose owned queue dir is tightened to owner-only"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
 
     #[test]
     fn open_private_queue_dir_refuses_symlink_and_tightens_loose() {
@@ -642,22 +553,6 @@ mod queue_dir_ownership_tests {
             std::fs::metadata(&loose).unwrap().permissions().mode() & 0o077,
             0,
             "loose owned queue dir is tightened to owner-only on the fd"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn ensure_private_queue_dir_refuses_symlink() {
-        let root =
-            std::env::temp_dir().join(format!("grab-queue-dir-symlink-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let target = root.join("target");
-        std::fs::create_dir_all(&target).unwrap();
-        let link = root.join("link");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(
-            !ensure_private_queue_dir(&link),
-            "a symlinked queue dir must be refused"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

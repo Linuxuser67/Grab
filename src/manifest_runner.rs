@@ -5482,14 +5482,18 @@ async fn fetch_resources_with_stop_and_retry(
         ResourceFetchResult::Stopped(intent) => {
             progress
                 .tx
-                .send(progress_message(progress.downloaded.load(Ordering::Relaxed)))
+                .send(progress_message(
+                    progress.downloaded.load(Ordering::Relaxed),
+                ))
                 .ok();
             Ok(ResourceFetchOutcome::Stopped(intent))
         }
         ResourceFetchResult::Failed(error) => {
             progress
                 .tx
-                .send(progress_message(progress.downloaded.load(Ordering::Relaxed)))
+                .send(progress_message(
+                    progress.downloaded.load(Ordering::Relaxed),
+                ))
                 .ok();
             Err(error)
         }

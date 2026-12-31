@@ -294,6 +294,15 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
     let parsed = url::Url::parse(url).ok();
     let host = parsed.as_ref().and_then(|parsed| parsed.host_str()).unwrap_or("");
     let path = parsed.as_ref().map_or(url, |parsed| parsed.path());
+    let mut query = parsed
+        .as_ref()
+        .and_then(|parsed| parsed.query())
+        .unwrap_or("")
+        .split('&')
+        .filter(|part| !part.is_empty() && !is_ephemeral_gallery_query_parameter(part))
+        .collect::<Vec<_>>();
+    query.sort_unstable();
+    let query = query.join("&");
     // Probe JSON may return the display filename with its extension, while
     // gallery-dl's file-filter metadata separates the stem and extension.
     // Derive the extension if older extractors omit it from probe JSON.
@@ -307,7 +316,7 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
             filename = stem;
         }
     }
-    let identity = format!("{host}\0{path}\0{filename}\0{extension}");
+    let identity = format!("{host}\0{path}\0{query}\0{filename}\0{extension}");
     let digest = sha2::Sha256::digest(identity.as_bytes());
 
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -317,6 +326,43 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
         hash.push(char::from(HEX[(byte & 0x0f) as usize]));
     }
     hash
+}
+
+/// Whether a URL query parameter is an expiring or authentication signature.
+fn is_ephemeral_gallery_query_parameter(part: &str) -> bool {
+    let key = part.split_once('=').map_or(part, |(key, _)| key).to_ascii_lowercase();
+    matches!(
+        key.as_str(),
+        "access_token"
+            | "auth"
+            | "authorization"
+            | "awsaccesskeyid"
+            | "exp"
+            | "expire"
+            | "expires"
+            | "expiry"
+            | "googleaccessid"
+            | "hdnea"
+            | "hmac"
+            | "jwt"
+            | "key-pair-id"
+            | "policy"
+            | "se"
+            | "sig"
+            | "sign"
+            | "signature"
+            | "sp"
+            | "sr"
+            | "st"
+            | "sv"
+            | "token"
+            | "x-expires"
+            | "x-signature"
+            | "x-tt-sig"
+            | "x-tt-token"
+    ) || key.starts_with("x-amz-")
+        || key.starts_with("x-goog-")
+        || key.starts_with("x-ms-")
 }
 
 /// Whether a stored gallery identity has the expected lowercase SHA-256 shape.
@@ -344,7 +390,7 @@ pub(crate) fn selection_filter_config(
         "file-filter": [
             filter.to_filter_expr(),
             format!(
-                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + filename + '\\0' + extension).encode()).hexdigest() in {{{hashes}}}"
+                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension).encode()).hexdigest() in {{{hashes}}}"
             )
         ]
     })
@@ -846,20 +892,29 @@ mod tests {
         assert_eq!(
             first,
             file_selection_sha256(
-                "https://cdn.example.test/media/a.mp4?token=refreshed",
+                "https://cdn.example.test/media/a.mp4?id=42&token=refreshed",
                 "a.mp4",
                 "mp4"
             ),
-            "probe display filenames include the extension; gallery-dl filters use the stem"
+            "probe filenames include the extension and volatile tokens are ignored"
         );
         assert_eq!(
             first,
             file_selection_sha256(
-                "https://cdn.example.test/media/a.mp4?token=refreshed",
+                "https://cdn.example.test/media/a.mp4?token=another&id=42",
                 "a.MP4",
                 ""
             ),
-            "missing probe extensions are derived from the display filename"
+            "query order and missing probe extensions do not change identity"
+        );
+        assert_ne!(
+            first,
+            file_selection_sha256(
+                "https://cdn.example.test/media/a.mp4?id=43&token=refreshed",
+                "a",
+                "mp4"
+            ),
+            "stable query identifiers distinguish media sharing one endpoint path"
         );
         assert!(valid_file_url_sha256(&first));
         assert!(!valid_file_url_sha256(&first.to_ascii_uppercase()));

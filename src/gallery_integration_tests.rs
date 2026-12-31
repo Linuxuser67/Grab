@@ -534,7 +534,23 @@ children = [
 def selection_hash(url, filename):
     parsed = urlsplit(url)
     stem, extension = os.path.splitext(filename)
-    identity = (parsed.hostname or "") + "\0" + parsed.path + "\0" + stem + "\0" + extension.lstrip(".")
+    volatile = {
+        "access_token", "auth", "authorization", "awsaccesskeyid", "exp",
+        "expire", "expires", "expiry", "googleaccessid", "hdnea", "hmac",
+        "jwt", "key-pair-id", "policy", "se", "sig", "sign", "signature",
+        "sp", "sr", "st", "sv", "token", "x-expires", "x-signature",
+        "x-tt-sig", "x-tt-token",
+    }
+    query = sorted(
+        part for part in parsed.query.split("&")
+        if part
+        and part.partition("=")[0].lower() not in volatile
+        and not part.partition("=")[0].lower().startswith(("x-amz-", "x-goog-", "x-ms-"))
+    )
+    identity = (
+        (parsed.hostname or "") + "\0" + parsed.path + "\0" + "&".join(query)
+        + "\0" + stem + "\0" + extension.lstrip(".")
+    )
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 def range_contains(index, spec):

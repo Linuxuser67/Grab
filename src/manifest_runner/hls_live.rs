@@ -1604,6 +1604,9 @@ async fn apply_live_hls_snapshot_step_inner(
     track.next_poll_at = next_poll_at;
     track.target_duration = plan.source_target_duration;
     track.low_latency = plan.low_latency.clone();
+    // ENDLIST is terminal: persist the final playlist even when the last update
+    // arrives inside the periodic journal throttle window.
+    persist_live_hls_journal(track, end_list).await?;
     Ok(LiveHlsApplyOutcome::Snapshot(
         LiveHlsSnapshotOutcome::Committed,
     ))
@@ -7726,8 +7729,7 @@ mod live_hls_journal_persist_tests {
         let first_snapshot = tokio::fs::read_to_string(&journal)
             .await
             .expect("read first persisted snapshot");
-        assert!(first_snapshot.contains("700.ts"));
-        assert!(!first_snapshot.contains("701.ts"));
+        assert_eq!(first_snapshot.matches("#EXTINF").count(), 1);
 
         // Pin the throttle window so CI scheduling cannot turn this into a
         // time-dependent assertion.
@@ -7745,8 +7747,9 @@ mod live_hls_journal_persist_tests {
         let throttled_snapshot = tokio::fs::read_to_string(&journal)
             .await
             .expect("read throttled journal snapshot");
-        assert!(
-            !throttled_snapshot.contains("701.ts"),
+        assert_eq!(
+            throttled_snapshot.matches("#EXTINF").count(),
+            1,
             "the unpersisted update must remain in memory until the next journal flush"
         );
         assert_eq!(
@@ -7763,7 +7766,7 @@ mod live_hls_journal_persist_tests {
         let final_snapshot = tokio::fs::read_to_string(&journal)
             .await
             .expect("read finalized journal snapshot");
-        assert!(final_snapshot.contains("701.ts"));
+        assert_eq!(final_snapshot.matches("#EXTINF").count(), 2);
         assert_ne!(
             second_inode, final_inode,
             "track finalization must flush the pending journal snapshot"

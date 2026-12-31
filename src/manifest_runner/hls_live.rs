@@ -3573,7 +3573,7 @@ mod destination_part_tests {
         .await;
 
         assert!(
-            matches!(result, Err(ManifestRunError::Failed(message)) if message == original_error),
+            matches!(&result, Err(ManifestRunError::Failed(message)) if message == original_error),
             "journal recovery must preserve the original capture error: {result:?}"
         );
         assert!(

@@ -221,6 +221,14 @@ enum RequestBodyFraming {
     Chunked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResponseBodyFraming {
+    None,
+    ContentLength(u64),
+    Chunked,
+    UntilEof,
+}
+
 /// Parse the declared body framing of a plain-HTTP request. Returns `None`
 /// for a conflicting, unparsable, or unsupported declaration so the caller
 /// can refuse the request instead of falling back to a free copy.
@@ -439,8 +447,49 @@ async fn forward_request_body(
 async fn copy_response_with_idle_timeout(
     upstream: &mut TcpStream,
     client: &mut TcpStream,
+    head_request: bool,
     idle_timeout: Duration,
-) -> io::Result<u64> {
+) -> io::Result<()> {
+    let mut initial = Vec::new();
+    loop {
+        let (header, trailing) =
+            read_response_header_with_timeout(upstream, &initial, idle_timeout).await?;
+        let (status, framing) = response_status_and_framing(&header, head_request)?;
+        if (100..200).contains(&status) && status != 101 {
+            client.write_all(&header).await?;
+            initial = trailing;
+            continue;
+        }
+        if status == 101 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "protocol upgrades are not supported by the single-exchange proxy",
+            ));
+        }
+        client
+            .write_all(&response_header_connection_close(&header)?)
+            .await?;
+        return match framing {
+            ResponseBodyFraming::None => Ok(()),
+            ResponseBodyFraming::ContentLength(length) => {
+                copy_exact_body(upstream, client, &trailing, length, idle_timeout).await
+            }
+            ResponseBodyFraming::Chunked => {
+                copy_chunked_body(upstream, client, &trailing, idle_timeout).await
+            }
+            ResponseBodyFraming::UntilEof => {
+                copy_response_body_until_eof(upstream, client, &trailing, idle_timeout).await
+            }
+        };
+    }
+}
+
+async fn copy_response_body_until_eof(
+    upstream: &mut TcpStream,
+    client: &mut TcpStream,
+    trailing: &[u8],
+    idle_timeout: Duration,
+) -> io::Result<()> {
     let last_activity_ms = Arc::new(AtomicU64::new(proxy_clock_ms()));
     let mut upstream = ActivityStream {
         inner: upstream,
@@ -450,8 +499,9 @@ async fn copy_response_with_idle_timeout(
         inner: client,
         last_activity_ms: Arc::clone(&last_activity_ms),
     };
+    client.write_all(trailing).await?;
     tokio::select! {
-        result = tokio::io::copy(&mut upstream, &mut client) => result,
+        result = tokio::io::copy(&mut upstream, &mut client) => result.map(|_| ()),
         _ = wait_for_tunnel_idle(last_activity_ms, idle_timeout) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "guarded proxy tunnel was idle for too long",
@@ -468,10 +518,11 @@ async fn relay_single_http_exchange(
     upstream: &mut TcpStream,
     trailing: &[u8],
     framing: RequestBodyFraming,
+    head_request: bool,
     idle_timeout: Duration,
 ) -> io::Result<()> {
     forward_request_body(client, upstream, trailing, framing, idle_timeout).await?;
-    let _ = copy_response_with_idle_timeout(upstream, client, idle_timeout).await;
+    let _ = copy_response_with_idle_timeout(upstream, client, head_request, idle_timeout).await;
     let _ = client.shutdown().await;
     let _ = upstream.shutdown().await;
     Ok(())
@@ -627,6 +678,245 @@ async fn read_header_with_timeout(
             "proxy request headers timed out",
         )),
     }
+}
+
+async fn read_response_header_with_timeout(
+    stream: &mut TcpStream,
+    initial: &[u8],
+    timeout: Duration,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    tokio::time::timeout(timeout, async {
+        let mut received = initial.to_vec();
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(end) = received
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .map(|position| position + 4)
+            {
+                if end > MAX_HEADER_BYTES {
+                    break;
+                }
+                let trailing = received.split_off(end);
+                return Ok((received, trailing));
+            }
+            if received.len() >= MAX_HEADER_BYTES {
+                break;
+            }
+            let count = stream.read(&mut chunk).await?;
+            if count == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "origin closed before completing response headers",
+                ));
+            }
+            received.extend_from_slice(&chunk[..count]);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "origin response headers exceed limit",
+        ))
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "origin response headers timed out"))?
+}
+
+fn trim_ascii_whitespace(mut value: &[u8]) -> &[u8] {
+    while value.first().is_some_and(u8::is_ascii_whitespace) {
+        value = &value[1..];
+    }
+    while value.last().is_some_and(u8::is_ascii_whitespace) {
+        value = &value[..value.len() - 1];
+    }
+    value
+}
+
+fn response_status_and_framing(
+    header: &[u8],
+    head_request: bool,
+) -> io::Result<(u16, ResponseBodyFraming)> {
+    let header_end = header
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "origin response headers are incomplete",
+            )
+        })?;
+    let mut lines = header[..header_end].split(|byte| *byte == b'\n');
+    let status_line = lines.next().unwrap_or_default();
+    let status_line = status_line.strip_suffix(b"\r").unwrap_or(status_line);
+    let mut status_parts = status_line
+        .split(u8::is_ascii_whitespace)
+        .filter(|part| !part.is_empty());
+    let status = status_parts
+        .nth(1)
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "origin response status is invalid",
+            )
+        })?;
+    if head_request || (100..200).contains(&status) || matches!(status, 204 | 205 | 304) {
+        return Ok((status, ResponseBodyFraming::None));
+    }
+
+    let mut content_length = None;
+    let mut has_content_length = false;
+    let mut transfer_codings: Vec<Vec<u8>> = Vec::new();
+    for line in lines {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            continue;
+        }
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+            continue;
+        };
+        let name = trim_ascii_whitespace(&line[..colon]);
+        let value = trim_ascii_whitespace(&line[colon + 1..]);
+        if name.eq_ignore_ascii_case(b"content-length") {
+            has_content_length = true;
+            for item in value.split(|byte| *byte == b',') {
+                let length = std::str::from_utf8(trim_ascii_whitespace(item))
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "origin response Content-Length is invalid",
+                        )
+                    })?;
+                if content_length.is_some_and(|existing| existing != length) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "origin response has conflicting Content-Length values",
+                    ));
+                }
+                content_length = Some(length);
+            }
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            for coding in value.split(|byte| *byte == b',') {
+                let coding = trim_ascii_whitespace(coding);
+                if coding.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "origin response Transfer-Encoding is empty",
+                    ));
+                }
+                transfer_codings.push(coding.to_ascii_lowercase());
+            }
+        }
+    }
+
+    if has_content_length && !transfer_codings.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "origin response declares both Content-Length and Transfer-Encoding",
+        ));
+    }
+    if !transfer_codings.is_empty() {
+        let chunked_count = transfer_codings
+            .iter()
+            .filter(|coding| coding.eq_ignore_ascii_case(b"chunked"))
+            .count();
+        if chunked_count > 1
+            || (chunked_count == 1
+                && !transfer_codings
+                    .last()
+                    .is_some_and(|coding| coding.eq_ignore_ascii_case(b"chunked")))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "origin response has invalid chunked transfer coding order",
+            ));
+        }
+        if chunked_count == 1 {
+            return Ok((status, ResponseBodyFraming::Chunked));
+        }
+        return Ok((status, ResponseBodyFraming::UntilEof));
+    }
+    if let Some(length) = content_length {
+        return Ok((
+            status,
+            if length == 0 {
+                ResponseBodyFraming::None
+            } else {
+                ResponseBodyFraming::ContentLength(length)
+            },
+        ));
+    }
+    Ok((status, ResponseBodyFraming::UntilEof))
+}
+
+fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
+    let header_end = header
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "origin response headers are incomplete",
+            )
+        })?;
+    let mut lines = header[..header_end].split(|byte| *byte == b'\n');
+    let status = lines.next().unwrap_or_default();
+    let status = status.strip_suffix(b"\r").unwrap_or(status);
+    if status.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "origin response has no status line",
+        ));
+    }
+
+    let remaining: Vec<&[u8]> = lines
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect();
+    let mut hop_by_hop: Vec<Vec<u8>> = vec![
+        b"connection".to_vec(),
+        b"keep-alive".to_vec(),
+        b"proxy-connection".to_vec(),
+    ];
+    for line in &remaining {
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+            continue;
+        };
+        if !trim_ascii_whitespace(&line[..colon]).eq_ignore_ascii_case(b"connection") {
+            continue;
+        }
+        for token in line[colon + 1..].split(|byte| *byte == b',') {
+            let token = trim_ascii_whitespace(token);
+            if !token.is_empty() && !token.eq_ignore_ascii_case(b"transfer-encoding") {
+                hop_by_hop.push(token.to_ascii_lowercase());
+            }
+        }
+    }
+
+    let mut output = Vec::with_capacity(header.len() + 24);
+    output.extend_from_slice(status);
+    output.extend_from_slice(b"\r\n");
+    for line in remaining {
+        if line.is_empty() {
+            continue;
+        }
+        let is_hop_by_hop = line
+            .iter()
+            .position(|byte| *byte == b':')
+            .is_some_and(|colon| {
+                let name = trim_ascii_whitespace(&line[..colon]);
+                hop_by_hop
+                    .iter()
+                    .any(|header| header.eq_ignore_ascii_case(name))
+            });
+        if !is_hop_by_hop {
+            output.extend_from_slice(line);
+            output.extend_from_slice(b"\r\n");
+        }
+    }
+    output.extend_from_slice(b"Connection: close\r\n\r\n");
+    Ok(output)
 }
 
 fn parse_authority(value: &str, default_port: u16) -> Option<(String, u16)> {
@@ -870,6 +1160,7 @@ async fn serve_connection(
         &mut upstream,
         &trailing,
         framing,
+        method.eq_ignore_ascii_case("HEAD"),
         TUNNEL_IDLE_TIMEOUT,
     )
     .await;
@@ -1148,6 +1439,7 @@ mod tests {
                 &mut upstream,
                 &[],
                 RequestBodyFraming::None,
+                false,
                 Duration::from_secs(5),
             )
             .await;
@@ -1158,7 +1450,8 @@ mod tests {
             .write_all(b"GET http://first.example/first HTTP/1.1\r\nHost: first.example\r\n\r\n")
             .await
             .unwrap();
-        let expected: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+        let expected: &[u8] =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
         let mut response = Vec::new();
         let mut chunk = [0u8; 256];
         while response.len() < expected.len() {
@@ -1175,12 +1468,21 @@ mod tests {
         assert_eq!(response, expected);
 
         // The pooled client reuses the connection for a different host.
-        client
+        match client
             .write_all(
                 b"GET http://second.example/next HTTP/1.1\r\nHost: second.example\r\nCookie: session=secret\r\n\r\n",
             )
             .await
-            .unwrap();
+        {
+            Ok(()) => {}
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                ),
+                "a closed single-exchange proxy connection may reject reuse with a socket-close error: {error}"
+            ),
+        }
         tokio::time::sleep(Duration::from_millis(400)).await;
 
         let forwarded = upstream.await.unwrap();
@@ -1194,6 +1496,93 @@ mod tests {
             "a second request on the same proxy connection reached the first origin: {text}"
         );
         proxy.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn content_length_response_finishes_without_waiting_for_origin_eof() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi",
+                )
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        });
+        let mut upstream = TcpStream::connect(address).await.unwrap();
+        let (client_listener, client_address) = {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let address = listener.local_addr().unwrap();
+            (listener, address)
+        };
+        let client_connect =
+            tokio::spawn(async move { TcpStream::connect(client_address).await.unwrap() });
+        let (mut client, _) = client_listener.accept().await.unwrap();
+        let mut client_peer = client_connect.await.unwrap();
+
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            copy_response_with_idle_timeout(
+                &mut upstream,
+                &mut client,
+                false,
+                Duration::from_millis(200),
+            ),
+        )
+        .await
+        .expect("Content-Length must delimit the response before the idle timeout")
+        .expect("a complete framed response should be relayed");
+
+        let expected = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
+        let mut response = vec![0; expected.len()];
+        client_peer.read_exact(&mut response).await.unwrap();
+        assert_eq!(response, expected);
+        origin.await.unwrap();
+    }
+
+    #[test]
+    fn response_framing_handles_chunked_and_head_responses() {
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert_eq!(
+            response_status_and_framing(chunked, false).unwrap(),
+            (200, ResponseBodyFraming::Chunked)
+        );
+
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\n";
+        assert_eq!(
+            response_status_and_framing(head, true).unwrap(),
+            (200, ResponseBodyFraming::None)
+        );
+    }
+
+    #[test]
+    fn response_header_rewrite_preserves_opaque_values_and_removes_hop_by_hop_fields() {
+        let header = b"HTTP/1.1 200 OK\r\nX-Opaque: \x80\r\nConnection: keep-alive, X-Hop, Transfer-Encoding\r\nX-Hop: remove\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let rewritten = response_header_connection_close(header).unwrap();
+
+        assert!(
+            rewritten.contains(&0x80),
+            "opaque header bytes must be preserved"
+        );
+        assert!(
+            !rewritten.windows(6).any(|window| window == b"X-Hop:"),
+            "headers nominated by Connection must be removed"
+        );
+        assert!(
+            rewritten
+                .windows(b"Connection: close".len())
+                .any(|window| window == b"Connection: close"),
+            "the downstream connection must be closed after this response"
+        );
+        assert!(
+            rewritten
+                .windows(b"Transfer-Encoding: chunked".len())
+                .any(|window| window == b"Transfer-Encoding: chunked"),
+            "response framing must be retained when the origin nominates it as hop-by-hop"
+        );
     }
 
     #[test]

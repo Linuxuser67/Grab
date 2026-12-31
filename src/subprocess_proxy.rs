@@ -820,13 +820,13 @@ fn response_status_and_framing(
     if !transfer_codings.is_empty() {
         let chunked_count = transfer_codings
             .iter()
-            .filter(|coding| coding.as_slice().eq_ignore_ascii_case(b"chunked"))
+            .filter(|coding| coding.eq_ignore_ascii_case(b"chunked"))
             .count();
         if chunked_count > 1
             || (chunked_count == 1
                 && !transfer_codings
                     .last()
-                    .is_some_and(|coding| coding.as_slice().eq_ignore_ascii_case(b"chunked")))
+                    .is_some_and(|coding| coding.eq_ignore_ascii_case(b"chunked")))
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -908,7 +908,7 @@ fn response_header_connection_close(header: &[u8]) -> io::Result<Vec<u8>> {
                 let name = trim_ascii_whitespace(&line[..colon]);
                 hop_by_hop
                     .iter()
-                    .any(|header| header.as_slice().eq_ignore_ascii_case(name))
+                    .any(|header| header.eq_ignore_ascii_case(name))
             });
         if !is_hop_by_hop {
             output.extend_from_slice(line);

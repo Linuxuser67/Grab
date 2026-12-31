@@ -1786,14 +1786,12 @@ async fn transfer_static_manifest_tracks(
         } => {
             register_manifest_track_progress(
                 tx,
-                downloaded.as_ref(),
                 TrackKind::Video,
                 hls_resources(video.as_ref()).len(),
             );
             if let Some(audio) = audio.as_ref() {
                 register_manifest_track_progress(
                     tx,
-                    downloaded.as_ref(),
                     TrackKind::Audio,
                     hls_resources(audio.as_ref()).len(),
                 );
@@ -1801,7 +1799,6 @@ async fn transfer_static_manifest_tracks(
             if let Some(subtitle_plan) = subtitle.as_deref() {
                 register_manifest_track_progress(
                     tx,
-                    downloaded.as_ref(),
                     TrackKind::Subtitles,
                     hls_resources(subtitle_plan).len(),
                 );
@@ -1980,14 +1977,12 @@ async fn transfer_static_manifest_tracks(
         } => {
             register_manifest_track_progress(
                 tx,
-                downloaded.as_ref(),
                 TrackKind::Video,
                 dash_resources(video.as_ref()).len(),
             );
             if let Some(audio) = audio.as_ref() {
                 register_manifest_track_progress(
                     tx,
-                    downloaded.as_ref(),
                     TrackKind::Audio,
                     dash_resources(audio).len(),
                 );
@@ -1995,7 +1990,6 @@ async fn transfer_static_manifest_tracks(
             if let Some(subtitle_plan) = subtitle.as_ref() {
                 register_manifest_track_progress(
                     tx,
-                    downloaded.as_ref(),
                     TrackKind::Subtitles,
                     dash_resources(subtitle_plan).len(),
                 );
@@ -6177,19 +6171,13 @@ fn manifest_resource_progress_message(
 /// Register a rendition's full denominator before any selected track starts transferring.
 fn register_manifest_track_progress(
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
-    downloaded: &AtomicU64,
     track: TrackKind,
     planned: usize,
 ) {
     let planned = u64::try_from(planned).unwrap_or(u64::MAX);
     if planned > 0 {
-        tx.send(manifest_resource_progress_message(
-            downloaded.load(Ordering::Relaxed),
-            track,
-            0,
-            planned,
-        ))
-        .ok();
+        tx.send(EngineMsg::ManifestResourcePlan { track, planned })
+            .ok();
     }
 }
 

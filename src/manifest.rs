@@ -5507,7 +5507,10 @@ pub(crate) fn plan_hls_media_playlist_with_variables(
     let mouflon_body = rewrite_mouflon_media_uris(&base_url, body)?;
     let body = mouflon_body.as_deref().unwrap_or(body);
     validate_rfc8216_playlist_structure(body, HlsPlaylistKind::Media)?;
-    if let Some(mut plan) = hls_ll::plan_hls_media_playlist(manifest_url, body)? {
+    // The LL planner keeps the URL it is given, so hand it the stripped one:
+    // otherwise the handoff's delivery directive survives into
+    // `plan.playlist_url` and every reload appends a second `_HLS_msn`.
+    if let Some(mut plan) = hls_ll::plan_hls_media_playlist(base_url.as_str(), body)? {
         plan.inherited_variables = inherited_variables.to_vec().into_boxed_slice();
         plan.independent_segments = master_independent_segments;
         if master_independent_segments && let Some(low_latency) = plan.low_latency.as_mut() {

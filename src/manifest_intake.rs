@@ -2479,8 +2479,12 @@ fn hls_live_reload_url(
     blocking_reload: Option<(u64, Option<u64>)>,
     can_skip_until: Option<Duration>,
 ) -> Result<Url, ManifestIntakeError> {
-    let mut requested_url = Url::parse(raw_url)
+    let parsed = Url::parse(raw_url)
         .map_err(|_| ManifestIntakeError::Failed(gettext("Invalid stream manifest URL")))?;
+    // Never stack a second directive on a URL that already carries one: the
+    // edge rejects the duplicate (`invalid parameter _HLS_msn`) and a caller
+    // that hands over the player's URL would otherwise keep its stale one.
+    let mut requested_url = strip_hls_blocking_reload_query(&parsed);
     let mut reload_parameters = Vec::with_capacity(3);
     if let Some((media_sequence, part_index)) = blocking_reload {
         reload_parameters.push(format!("_HLS_msn={media_sequence}"));

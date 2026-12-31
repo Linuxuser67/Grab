@@ -636,7 +636,10 @@ fn enumerate_command(
 
 /// Wall-clock bound for the document-mode enumeration. It buffers the whole
 /// output itself, so the streamed path's idle bound doesn't apply.
-const ENUMERATE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Batch (document) enumeration budget. The walk scales with the source, so
+/// this only bounds a wedged tool: closing the picker drops the future and
+/// kills the child (kill_on_drop).
+const ENUMERATE_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Non-streamed enumeration in document mode: the whole output arrives as one
 /// pretty-printed JSON array, the fatal error's `[-1]` message included. The
@@ -659,11 +662,10 @@ pub(crate) async fn enumerate_gallery_files_with_proxy(
     parse_document(&output.stdout)
 }
 
-/// Idle bound between lines and the overall wall-clock bound for the
-/// streamed enumeration. Large galleries throttle between items, so the
-/// idle bound is generous; the total bound still stops a pathological run.
+/// Idle bound between lines for the streamed enumeration. Large galleries
+/// throttle between items, so the idle bound is generous; an enumeration has
+/// no separate wall-clock cap because its cost is the source's size.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Limit queued gallery metadata to keep a fast extractor from outrunning GTK.
 pub(crate) const GALLERY_ENUMERATION_CHANNEL_CAPACITY: usize = 8;
@@ -734,19 +736,15 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
     let mut line_buf = Vec::new();
     let mut reader = ProbeReader::default();
     let mut count = 0usize;
-    let deadline = tokio::time::Instant::now() + STREAM_TOTAL_TIMEOUT;
+    // No total deadline: an enumeration costs what the source costs (a large
+    // profile paginates every item list page before the first file), so only
+    // a stall is an error. The picker shows the running count while it walks.
     loop {
-        // Wake at the idle bound or the total deadline, whichever is first.
-        let wake = (tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT).min(deadline);
+        let wake = tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT;
         let line =
             match tokio::time::timeout_at(wake, read_capped_line(&mut lines_reader, &mut line_buf))
                 .await
             {
-                Err(_) if tokio::time::Instant::now() >= deadline => {
-                    return Err(GalleryError::probe(
-                        "gallery-dl enumerate timed out".to_string(),
-                    ));
-                }
                 Err(_) => {
                     return Err(GalleryError::probe(
                         "gallery-dl enumerate stalled (no output)".to_string(),

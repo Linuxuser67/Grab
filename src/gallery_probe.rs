@@ -1,7 +1,7 @@
 //! gallery-dl probe: JSON metadata extraction, content classification, routing.
 //!
 //! On paste, Grab spawns the yt-dlp probe (existing) and the gallery-dl probe
-//! (here) concurrently. This module parses gallery-dl's `-j` output and decides
+//! (here) concurrently. This module parses gallery-dl's JSON output and decides
 //! which mode the New Download card shows, per the routing table in the design.
 //! The file picker's enumeration streams the same messages line by line
 //! (`output.jsonl=true`), so the picker can open on the first item.
@@ -29,7 +29,7 @@ pub(crate) struct GalleryProbeOptions<'a> {
 /// Maximum number of items returned by the fast inline preview.
 pub(crate) const GALLERY_PREVIEW_ITEM_LIMIT: usize = 5;
 
-/// One file from `gallery-dl -j` output. Extractors emit wildly different
+/// One file from `gallery-dl` JSON output. Extractors emit wildly different
 /// metadata keys; `filename`/`extension`/`category` are the reliable core,
 /// everything else lands in `extra` for best-effort title derivation.
 /// Some extractors omit `extension`/`category`, hence the defaults.
@@ -258,8 +258,9 @@ fn apply_guarded_proxy(
     Ok(true)
 }
 
-/// Run the gallery-dl probe: `gallery-dl --config-ignore -j --no-download
-/// --range 1-5 <url>`. Document mode, not jsonl: the probe isn't streamed,
+/// Run the gallery-dl probe: `gallery-dl --config-ignore -J --no-download
+/// --range 1-5 <url>`. `-J` resolves queue-dispatched child extractors.
+/// Document mode, not jsonl: the probe isn't streamed,
 /// and jsonl mode drops a fatal extraction error's `[-1]` message (see
 /// `enumerate_gallery_files_streamed`).
 ///
@@ -306,7 +307,7 @@ pub(crate) async fn probe_gallery_with_proxy(
     // and with kill_on_drop it is SIGKILLed instead of orphaned.
     cmd.kill_on_drop(true);
     cmd.arg("--config-ignore")
-        .arg("-j")
+        .arg("-J")
         .arg("--no-download")
         .arg("--range")
         .arg(format!("1-{GALLERY_PREVIEW_ITEM_LIMIT}"))
@@ -492,7 +493,7 @@ async fn join_bounded(
     }
 }
 
-/// Parse a complete `gallery-dl -j` document (one JSON array of messages).
+/// Parse a complete `gallery-dl -j`/`-J` document (one JSON array of messages).
 fn parse_document(stdout: &[u8]) -> Result<Vec<GalleryItem>, GalleryError> {
     let messages: Vec<serde_json::Value> = serde_json::from_slice(stdout)
         .map_err(|e| GalleryError::probe(format!("couldn't parse gallery-dl output: {e}")))?;
@@ -543,11 +544,12 @@ fn failure_message(what: &str, status: &std::process::ExitStatus, stderr: &[u8])
 
 /// Base argv for the file enumeration (before auth, filter, and URL).
 /// `jsonl` selects line-framed streaming output; document mode (jsonl off)
-/// is the fallback that keeps fatal errors visible.
+/// is the fallback that keeps fatal errors visible. `-J` resolves
+/// queue-dispatched child extractors into file messages.
 fn enumerate_base_argv(jsonl: bool) -> Vec<String> {
     let mut argv = vec![
         "--config-ignore".to_string(),
-        "-j".to_string(),
+        "-J".to_string(),
         "--no-download".to_string(),
         // Unbounded walk: the user decides how much of a gallery to walk
         // (huge collections stream in over time). Indices stay

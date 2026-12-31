@@ -368,12 +368,34 @@ pub(crate) async fn dual_probe(ctx: DualProbeCtx<'_>) -> DualProbeOutcome {
         r
     };
 
-    let (ytdlp, gallery) = tokio::join!(ytdlp_fut, gallery_fut);
+    // A multi-item gallery wins the route regardless of yt-dlp, so return
+    // as soon as it lands and cancel a slow yt-dlp probe instead of waiting
+    // out its timeout.
+    tokio::pin!(ytdlp_fut);
+    tokio::pin!(gallery_fut);
+    let (ytdlp, gallery) = tokio::select! {
+        gallery = &mut gallery_fut => {
+            if matches!(&gallery, Ok(Some(items)) if items.len() >= 2) {
+                (Err(crate::video_tools::VideoError::Cancelled), gallery)
+            } else {
+                let ytdlp = (&mut ytdlp_fut).await;
+                (ytdlp, gallery)
+            }
+        }
+        ytdlp = &mut ytdlp_fut => {
+            let gallery = (&mut gallery_fut).await;
+            (ytdlp, gallery)
+        }
+    };
     tracing::info!(
         url_host = %host,
         dual_probe_total_ms = total_started.elapsed().as_millis() as u64,
         gallery_result = if gallery.is_ok() { "ok" } else { "error" },
-        ytdlp_result = if ytdlp.is_ok() { "ok" } else { "error" },
+        ytdlp_result = match &ytdlp {
+            Ok(_) => "ok",
+            Err(crate::video_tools::VideoError::Cancelled) => "cancelled",
+            Err(_) => "error",
+        },
         "dual media probe timing"
     );
     DualProbeOutcome::Complete { gallery, ytdlp }

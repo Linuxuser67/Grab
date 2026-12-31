@@ -8676,9 +8676,7 @@ fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
 
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("5 of 15 resources")
-        && std::time::Instant::now() < deadline
-    {
+    while !item.detail().contains("5 of 15 resources") && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -8700,18 +8698,14 @@ fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
     )))
     .expect("advance a transferred video resource");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("6 of 15 resources")
-        && std::time::Instant::now() < deadline
-    {
+    while !item.detail().contains("6 of 15 resources") && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
     let transferred_detail = item.detail();
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while manager.pump_handles.borrow().contains_key(&id)
-        && std::time::Instant::now() < deadline
-    {
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }

@@ -8626,6 +8626,97 @@ fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
 }
 
 #[test]
+fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-skipped-subtitle-eta");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_223_100 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    for track in [
+        crate::manifest_destination::TrackKind::Video,
+        crate::manifest_destination::TrackKind::Audio,
+        crate::manifest_destination::TrackKind::Subtitles,
+    ] {
+        tx.send(EngineMsg::ManifestResourcePlan { track, planned: 5 })
+            .expect("register selected rendition");
+        tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+            crate::engine_msg::ManifestResourceProgressEvent {
+                downloaded: 0,
+                track,
+                completed: 0,
+                planned: 5,
+                counts_for_rate: true,
+            },
+        )))
+        .expect("initialize rendition progress sample");
+    }
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Subtitles,
+            completed: 5,
+            planned: 5,
+            counts_for_rate: false,
+        },
+    )))
+    .expect("mark optional subtitle resources as skipped");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("5 of 15 resources")
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let skipped_detail = item.detail();
+    assert!(
+        skipped_detail.contains("About — left"),
+        "skipped resources must not create transfer velocity, got: {skipped_detail}"
+    );
+
+    std::thread::sleep(Duration::from_millis(500));
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 1,
+            planned: 5,
+            counts_for_rate: true,
+        },
+    )))
+    .expect("advance a transferred video resource");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("6 of 15 resources")
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let transferred_detail = item.detail();
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id)
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        transferred_detail.contains("6 of 15 resources")
+            && !transferred_detail.contains("About — left"),
+        "ETA should become available from transferred resources only, got: {transferred_detail}"
+    );
+}
+
+#[test]
 fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("manifest-counts");

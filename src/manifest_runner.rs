@@ -6979,10 +6979,8 @@ async fn fetch_and_write_ordered_track(
                                 match writer.append_next(abort).await {
                                     Ok(true) => {
                                         next_resource_index += 1;
-                                        // Report the committed index, not the
-                                        // fetched one: parallel tracks and
-                                        // resumed prefixes merge by maximum in
-                                        // the row, so counts only ever grow.
+                                        // Report committed resources for this rendition.
+                                        // The pump aggregates track totals and retains resumed prefixes.
                                         let completed = u64::try_from(next_resource_index)
                                             .unwrap_or(u64::MAX)
                                             .min(planned);

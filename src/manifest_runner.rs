@@ -1787,20 +1787,20 @@ async fn transfer_static_manifest_tracks(
             register_manifest_track_progress(
                 tx,
                 TrackKind::Video,
-                hls_resources(video.as_ref()).len(),
+                video.resources.len(),
             );
             if let Some(audio) = audio.as_ref() {
                 register_manifest_track_progress(
                     tx,
                     TrackKind::Audio,
-                    hls_resources(audio.as_ref()).len(),
+                    audio.resources.len(),
                 );
             }
             if let Some(subtitle_plan) = subtitle.as_deref() {
                 register_manifest_track_progress(
                     tx,
                     TrackKind::Subtitles,
-                    hls_resources(subtitle_plan).len(),
+                    subtitle_plan.resources.len(),
                 );
             }
             if destination_parts {
@@ -1978,16 +1978,16 @@ async fn transfer_static_manifest_tracks(
             register_manifest_track_progress(
                 tx,
                 TrackKind::Video,
-                dash_resources(video.as_ref()).len(),
+                video.resources.len(),
             );
             if let Some(audio) = audio.as_ref() {
-                register_manifest_track_progress(tx, TrackKind::Audio, dash_resources(audio).len());
+                register_manifest_track_progress(tx, TrackKind::Audio, audio.resources.len());
             }
             if let Some(subtitle_plan) = subtitle.as_ref() {
                 register_manifest_track_progress(
                     tx,
                     TrackKind::Subtitles,
-                    dash_resources(subtitle_plan).len(),
+                    subtitle_plan.resources.len(),
                 );
             }
             if let Some(audio) = audio {
@@ -3357,15 +3357,15 @@ async fn run_incremental_hls_vod(
     let video = Arc::from(video);
     let audio = audio.map(Arc::from);
     let mut subtitle = subtitle.map(Arc::from);
-    register_manifest_track_progress(&tx, TrackKind::Video, hls_resources(video.as_ref()).len());
+    register_manifest_track_progress(&tx, TrackKind::Video, video.resources.len());
     if let Some(audio_plan) = audio.as_deref() {
-        register_manifest_track_progress(&tx, TrackKind::Audio, hls_resources(audio_plan).len());
+        register_manifest_track_progress(&tx, TrackKind::Audio, audio_plan.resources.len());
     }
     if let Some(subtitle_plan) = subtitle.as_deref() {
         register_manifest_track_progress(
             &tx,
             TrackKind::Subtitles,
-            hls_resources(subtitle_plan).len(),
+            subtitle_plan.resources.len(),
         );
     }
     let video_playlist = video_dir.join("local.m3u8");

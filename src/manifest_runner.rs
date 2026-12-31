@@ -6180,6 +6180,7 @@ fn manifest_resource_progress_message(
             track,
             completed,
             planned,
+            counts_for_rate: true,
         },
     ))
 }
@@ -6208,12 +6209,15 @@ fn complete_skipped_hls_subtitle_progress(
     };
     let planned = u64::try_from(plan.resources.len()).unwrap_or(u64::MAX);
     if planned > 0 {
-        tx.send(manifest_resource_progress_message(
-            downloaded.load(Ordering::Relaxed),
-            TrackKind::Subtitles,
-            planned,
-            planned,
-        ))
+        tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+            crate::engine_msg::ManifestResourceProgressEvent {
+                downloaded: downloaded.load(Ordering::Relaxed),
+                track: TrackKind::Subtitles,
+                completed: planned,
+                planned,
+                counts_for_rate: false,
+            },
+        )))
         .ok();
     }
 }

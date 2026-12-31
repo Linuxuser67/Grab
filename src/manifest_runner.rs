@@ -7146,7 +7146,9 @@ async fn add_hls_staging_options(command: &mut tokio::process::Command, ffmpeg_b
     if crate::video_tools::ffmpeg_supports_allowed_segment_extensions(ffmpeg_bin).await {
         command.args(["-allowed_segment_extensions", "bin"]);
     }
-    command.args(["-extension_picky", "0"]);
+    if crate::video_tools::ffmpeg_supports_hls_extension_picky(ffmpeg_bin).await {
+        command.args(["-extension_picky", "0"]);
+    }
 }
 
 /// Create a finite copy of a growing local HLS playlist for timestamp probing.

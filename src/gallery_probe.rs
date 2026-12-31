@@ -555,7 +555,11 @@ fn enumerate_base_argv(jsonl: bool) -> Vec<String> {
     // to document mode (`-J`) further down, which resolves the queue.
     let mut argv = vec![
         "--config-ignore".to_string(),
-        if jsonl { "-j".to_string() } else { "-J".to_string() },
+        if jsonl {
+            "-j".to_string()
+        } else {
+            "-J".to_string()
+        },
         "--no-download".to_string(),
         // Unbounded walk: the user decides how much of a gallery to walk
         // (huge collections stream in over time). Indices stay

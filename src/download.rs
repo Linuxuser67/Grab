@@ -973,7 +973,7 @@ impl DownloadManager {
         #[cfg(not(test))]
         let (persist_tx, persist_task, persist_warning_rx) = {
             let (tx, rx) = tokio::sync::watch::channel(None::<queue_persistence::SequencedQueue>);
-            let (warning_tx, warning_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let (warning_tx, warning_rx) = tokio::sync::watch::channel(false);
             let warning_latched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let task = tokio_rt().spawn(Self::persist_task_loop(
                 rx,
@@ -986,7 +986,11 @@ impl DownloadManager {
                             persisted,
                             &warning_latched,
                         ) {
-                            let _ = warning_tx.send(());
+                            warning_tx.send_replace(true);
+                        } else if persisted {
+                            // A successful save also clears an undelivered
+                            // warning before the GTK receiver displays it.
+                            warning_tx.send_replace(false);
                         }
                     }
                 },
@@ -1056,7 +1060,10 @@ impl DownloadManager {
             let manager_weak = Rc::downgrade(&this);
             glib::spawn_future_local(async move {
                 let mut warning_rx = persist_warning_rx;
-                while warning_rx.recv().await.is_some() {
+                while warning_rx.changed().await.is_ok() {
+                    if !*warning_rx.borrow_and_update() {
+                        continue;
+                    }
                     let Some(manager) = manager_weak.upgrade() else {
                         break;
                     };

@@ -7597,3 +7597,58 @@ mod live_hls_shared_commit_tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod live_hls_journal_throttle_red_tests {
+    use super::{commit_live_hls_update, load_live_hls_track};
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn second_live_hls_commit_within_the_interval_does_not_rewrite_journal() {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = tempfile::tempdir().expect("create live HLS journal staging");
+        let first_plan = crate::manifest::plan_hls_media_playlist(
+            "https://origin.example.test/live.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n",
+        )
+        .expect("plan first live HLS snapshot");
+        let next_plan = crate::manifest::plan_hls_media_playlist(
+            "https://origin.example.test/live.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n",
+        )
+        .expect("plan next live HLS snapshot");
+        let mut track = load_live_hls_track(&first_plan, directory.path())
+            .await
+            .expect("load initial live HLS track");
+
+        let first_update = track
+            .accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare first live HLS snapshot");
+        commit_live_hls_update(&mut track, first_update, 188, 0, &first_plan.playlist_url)
+            .await
+            .expect("commit first live HLS snapshot");
+        let journal = directory.path().join("local.m3u8");
+        let first_inode = std::fs::metadata(&journal)
+            .expect("stat first journal")
+            .ino();
+
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("prepare next live HLS snapshot");
+        commit_live_hls_update(&mut track, next_update, 188, 0, &next_plan.playlist_url)
+            .await
+            .expect("commit next live HLS snapshot");
+        let second_inode = std::fs::metadata(&journal)
+            .expect("stat second journal")
+            .ino();
+
+        assert_eq!(
+            first_inode, second_inode,
+            "a live HLS update inside the journal interval must not atomically replace the complete journal"
+        );
+    }
+}

@@ -1311,6 +1311,456 @@ impl DownloadManager {
         PumpStep::Next
     }
 
+    async fn pump_finished(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        size: u64,
+        caption_sidecars: Vec<String>,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        let weak = Rc::downgrade(&this);
+        if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused {
+            // A pause keeps its pending name: resumed single-stream attempts never re-suggest.
+            let pending = this.pending_names.borrow_mut().remove(&id);
+            // Drop the strong manager reference across the blocking directory
+            // listing. Re-upgrade into the arm's continuing binding afterward.
+            let (this, pending, existing) = if let Some(name) = pending {
+                // Re-apply the final name policy before yielding; idempotent on finalized names.
+                let name = this.finalize_filename(&name);
+                let current = item.filename().to_string();
+                let dir = item.dest_dir().to_string();
+                let listing_dir = dir.clone();
+                drop(this);
+                let existing = match gio::spawn_blocking(move || {
+                    crate::video_staging::dir_file_names(std::path::Path::new(&listing_dir))
+                })
+                .await
+                {
+                    Ok(names) => names,
+                    Err(error) => {
+                        tracing::warn!(error = ?error, dir = %dir, "finished-name directory listing failed");
+                        Vec::new()
+                    }
+                };
+                let Some(this) = weak.upgrade() else {
+                    st.done = true;
+                    return PumpStep::Stop;
+                };
+                if !this.is_current(id, generation) {
+                    st.done = true;
+                    return PumpStep::Stop;
+                }
+                (this, Some((name, current, dir)), Some(existing))
+            } else {
+                (this, None, None)
+            };
+            if let Some((name, current, dir)) = pending {
+                let existing = existing.unwrap_or_default();
+                // The main context was yielded while the directory was read. Do not finalize a row that was
+                // paused/cancelled, removed, or replaced while the worker ran.
+                if item.status() == DownloadStatus::Cancelled
+                    || item.status() == DownloadStatus::Paused
+                {
+                    st.done = true;
+                    return PumpStep::Stop;
+                }
+                // If the current file is present, the collision path must
+                // claim-then-move it. Keep GTK objects on this context and send
+                // only plain paths/candidate names to the blocking worker.
+                if existing.iter().any(|entry| entry == &current) {
+                    match this.reserve_final_name_candidates(&dir, &name, &existing) {
+                        Some((candidates, mut claims)) => {
+                            let old_path = item.file_path();
+                            let sidecar_suffixes = caption_sidecars.clone();
+                            let worker_old_path = old_path.clone();
+                            let worker_dir = std::path::PathBuf::from(dir.as_str());
+                            let worker_sidecar_suffixes = sidecar_suffixes.clone();
+                            #[cfg(test)]
+                            let after_move_hook =
+                                this.final_name_after_move_hook.borrow_mut().take();
+                            drop(this);
+                            let worker_result = gio::spawn_blocking(move || {
+                                let adopted = Self::adopt_final_name_candidates(
+                                    &worker_old_path,
+                                    &worker_dir,
+                                    &candidates,
+                                    &worker_sidecar_suffixes,
+                                );
+                                #[cfg(test)]
+                                if let Some(hook) = after_move_hook {
+                                    hook();
+                                }
+                                adopted
+                            })
+                            .await;
+                            let adopted = match worker_result {
+                                Ok(name) => name,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        item_id = id,
+                                        error = ?error,
+                                        "finished-name rename worker failed"
+                                    );
+                                    None
+                                }
+                            };
+                            let Some(this) = weak.upgrade() else {
+                                // The manager is gone. Restore the original path
+                                // when possible rather than leaving an untracked move.
+                                if let Some(final_name) = adopted {
+                                    let moved_path = std::path::Path::new(&dir).join(&final_name);
+                                    let rollback_old_path = old_path.clone();
+                                    let rollback_sidecar_suffixes = sidecar_suffixes.clone();
+                                    let rollback = gio::spawn_blocking(move || {
+                                        crate::caption_intake::rename_media_with_caption_sidecars(
+                                            &moved_path,
+                                            &rollback_old_path,
+                                            &rollback_sidecar_suffixes,
+                                        )
+                                    })
+                                    .await;
+                                    if !matches!(rollback, Ok(Ok(()))) {
+                                        item.set_filename(final_name);
+                                        update_output_dir_after_finished_rename(item, &old_path);
+                                    }
+                                }
+                                st.done = true;
+                                return PumpStep::Stop;
+                            };
+                            let current_attempt = this.is_current(id, generation);
+                            let stopped = matches!(
+                                item.status(),
+                                DownloadStatus::Cancelled | DownloadStatus::Paused
+                            );
+                            if !current_attempt || stopped {
+                                // Preserve the pre-yield path on removal/pause
+                                // when possible. If an external file took it,
+                                // retain the moved path for discard cleanup.
+                                let row_removed = this.find(id).is_none();
+                                let update_detached_path = stopped || row_removed;
+                                if let Some(final_name) = adopted {
+                                    let moved_path = std::path::Path::new(&dir).join(&final_name);
+                                    let rollback_moved_path = moved_path.clone();
+                                    let rollback_old_path = old_path.clone();
+                                    drop(this);
+                                    let rollback_sidecar_suffixes = sidecar_suffixes.clone();
+                                    let rollback = gio::spawn_blocking(move || {
+                                        crate::caption_intake::rename_media_with_caption_sidecars(
+                                            &rollback_moved_path,
+                                            &rollback_old_path,
+                                            &rollback_sidecar_suffixes,
+                                        )
+                                    })
+                                    .await;
+                                    if !matches!(rollback, Ok(Ok(()))) && update_detached_path {
+                                        item.set_filename(final_name);
+                                        update_output_dir_after_finished_rename(item, &old_path);
+                                        if row_removed {
+                                            // Removal already reserved old_path. Keep the
+                                            // new path until its discard finalizer finishes.
+                                            claims.retain_path(&moved_path);
+                                        }
+                                    }
+                                }
+                                st.done = true;
+                                return PumpStep::Stop;
+                            }
+                            if let Some(final_name) = adopted
+                                && final_name != current
+                            {
+                                item.set_filename(final_name);
+                                // Keep the recorded torrent output path aligned
+                                // with the new row path for Trash and finish cleanup.
+                                update_output_dir_after_finished_rename(item, &old_path);
+                            }
+                        }
+                        None => {
+                            tracing::warn!(
+                                item_id = id,
+                                "could not reserve a finished filename candidate; keeping the current name"
+                            );
+                        }
+                    }
+                } else {
+                    // The engine no longer has the old path; only update the
+                    // suggested name using the original in-memory dedupe policy.
+                    let final_name = dedupe_filename(&name, |candidate| {
+                        this.is_name_taken(&dir, &existing, candidate)
+                    });
+                    if final_name != current {
+                        item.set_filename(final_name);
+                    }
+                }
+            }
+            let Some(this) = weak.upgrade() else {
+                st.done = true;
+                return PumpStep::Stop;
+            };
+            // Torrent stats report the complete metainfo size, including files
+            // the user deselected. Their bytes are removed below, so measure the
+            // output only after cleanup. Other engines' size remains authoritative.
+            let cleanup_torrent = crate::torrent::is_torrent(&st.url);
+            if cleanup_torrent {
+                item.set_detail(gettext("Finished"));
+            } else {
+                // The engine measured the pre-rename path; the on-disk size
+                // refines this after final-name adoption.
+                this.set_finished_detail(item, size);
+            }
+            // Server-date stamping and torrent directory cleanup can perform filesystem
+            // metadata reads and recursive walks; snapshot plain inputs and defer them.
+            let mtime = this.server_mtime.borrow_mut().remove(&id);
+            let keep_server_date = this.settings.keep_server_date();
+            // Snapshot the filter before dropping its row-scoped state.
+            let cleanup_selection = cleanup_torrent.then(|| st.selection.clone()).flatten();
+            let finished_path = item.file_path();
+            let torrent_dest_dir = item.dest_dir().to_string();
+            let torrent_output_dir = item.output_dir().to_string();
+            let sizing_guard =
+                cleanup_torrent.then(|| super::SizingGuard::new(Rc::clone(&this.sizing_inflight)));
+            let weak_manager = Rc::downgrade(&this);
+            let weak_item = item.downgrade();
+            item.set_progress(1.0);
+            item.set_caption_sidecars(caption_sidecars);
+            item.set_status(DownloadStatus::Done);
+            this.persist_queue();
+            this.segment_state.borrow_mut().remove(&id);
+            this.torrent_pieces.borrow_mut().remove(&id);
+            if cleanup_torrent {
+                // The intake filter is spent: keeping it would pin the index list for a done row.
+                crate::torrent::drop_selection(&st.url);
+            }
+            if this.find(id).is_some() {
+                this.notify_finished(item, Ok(()));
+            }
+            if (keep_server_date && mtime.is_some()) || cleanup_torrent {
+                let worker_url = st.url.clone();
+                glib::spawn_future_local(async move {
+                    // Keep the in-flight count balanced when this
+                    // fire-and-forget future completes or is cancelled.
+                    let _sizing_guard = sizing_guard;
+                    let measured_size = gio::spawn_blocking(move || {
+                        if keep_server_date
+                            && let Some(time) = mtime
+                            && let (Some(parent), Some(name)) =
+                                (finished_path.parent(), finished_path.file_name())
+                        {
+                            let _ = super::stamp_contained_mtime(parent, name, time);
+                        }
+                        if cleanup_torrent {
+                            let destination = std::path::Path::new(&torrent_dest_dir);
+                            match super::deletion::resolve_torrent_output_folder(
+                                destination,
+                                &worker_url,
+                                &torrent_output_dir,
+                            ) {
+                                Ok(Some(folder)) => crate::torrent::cleanup_unselected_and_measure(
+                                    &folder,
+                                    &worker_url,
+                                    cleanup_selection.as_deref(),
+                                ),
+                                Ok(None) => {
+                                    crate::torrent::single_file_path(destination, &worker_url)
+                                        .and_then(|path| crate::file_names::path_size(&path))
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        error = %error,
+                                        "torrent cleanup refused an unsafe output path"
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        }
+                    })
+                    .await;
+                    if cleanup_torrent
+                        && let (Ok(Some(size)), Some(manager), Some(item)) =
+                            (measured_size, weak_manager.upgrade(), weak_item.upgrade())
+                        && manager.find(id).is_some()
+                        && manager.is_current(id, generation)
+                    {
+                        item.set_detail(
+                            gettext("Finished • {size}").replace("{size}", &fmt_bytes(size)),
+                        );
+                    }
+                });
+            }
+        }
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    async fn pump_expand_playlist(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        pl: Box<crate::media_types::PlaylistInfo>,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        // Pause/cancel during resolve must not enqueue: the carrier stays put and nothing new appears.
+        if item.status() == DownloadStatus::Cancelled || item.status() == DownloadStatus::Paused {
+            st.done = true;
+            return PumpStep::Stop;
+        }
+        // Playlist expansion runs on the main thread where queueing is legal; the new rows are the feedback.
+        let weak = Rc::downgrade(&this);
+        drop(this);
+        let (added, total, skipped_by_host_limit) =
+            Self::expand_playlist_rows_async(weak.clone(), id, generation, item, &pl).await;
+        let Some(this) = weak.upgrade() else {
+            st.done = true;
+            return PumpStep::Stop;
+        };
+        if !this.is_current(id, generation) {
+            st.done = true;
+            return PumpStep::Stop;
+        }
+        let skipped_detail = || {
+            ngettext(
+                "{skipped} item skipped because a public-host protection limit was reached",
+                "{skipped} items skipped because a public-host protection limit was reached",
+                skipped_by_host_limit as u32,
+            )
+            .replace("{skipped}", &skipped_by_host_limit.to_string())
+        };
+        if added == 0 {
+            let e = if skipped_by_host_limit > 0 {
+                format!(
+                    "{}; {}",
+                    crate::video_probe::playlist_resolve_error(None),
+                    skipped_detail()
+                )
+            } else {
+                crate::video_probe::playlist_resolve_error(None).to_string()
+            };
+            if item.status() != DownloadStatus::Cancelled && item.status() != DownloadStatus::Paused
+            {
+                item.set_detail(e.clone());
+                item.set_status(DownloadStatus::Failed);
+                this.torrent_pieces.borrow_mut().remove(&id);
+                this.notify_finished(item, Err(e));
+            }
+        } else if item.status() != DownloadStatus::Cancelled
+            && item.status() != DownloadStatus::Paused
+        {
+            let detail = ngettext(
+                "Expanded into {added} of {total} item",
+                "Expanded into {added} of {total} items",
+                added as u32,
+            )
+            .replace("{added}", &added.to_string())
+            .replace("{total}", &total.to_string());
+            item.set_detail(if skipped_by_host_limit > 0 {
+                format!("{detail}; {}", skipped_detail())
+            } else {
+                detail
+            });
+            // The carrier is now a playlist owner whose children are
+            // projections: start_next only schedules Queued owners, so
+            // retiring it Done would strand the expanded entries. The
+            // pump tail dispatches it.
+            if item.is_collection_owner() {
+                item.set_status(DownloadStatus::Queued);
+            } else {
+                item.set_status(DownloadStatus::Done);
+                item.set_progress(1.0);
+            }
+            this.pending_names.borrow_mut().remove(&id);
+            this.server_mtime.borrow_mut().remove(&id);
+        }
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    async fn pump_manifest_fallback(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        url: String,
+        error: String,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        let weak = Rc::downgrade(&this);
+        drop(this);
+        Self::fallback_manifest_to_ytdlp(weak, item.clone(), id, generation, url, error).await;
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    async fn pump_manifest_retryable(
+        self: Rc<Self>,
+        item: &DownloadItem,
+        id: u64,
+        generation: u64,
+        url: String,
+        error: String,
+        st: &mut PumpState,
+    ) -> PumpStep {
+        let this = self;
+        let weak = Rc::downgrade(&this);
+        let fallback_is_explicitly_allowed = matches!(
+            this.video_source(id),
+            Some(crate::media_types::VideoSource::Manifest { source })
+                if source.authenticated_manifest_hint
+        );
+        // The epoch is this row's native attempt counter. A hinted
+        // manifest gets one native retry on its first attempt, which
+        // re-enters the runner and resumes its staging; only a later
+        // transient failure switches to yt-dlp.
+        if fallback_is_explicitly_allowed && generation > 1 {
+            drop(this);
+            Self::fallback_manifest_to_ytdlp(weak, item.clone(), id, generation, url, error).await;
+            st.done = true;
+            return PumpStep::Stop;
+        }
+        this.pending_names.borrow_mut().remove(&id);
+        this.server_mtime.borrow_mut().remove(&id);
+        if matches!(
+            item.status(),
+            DownloadStatus::Cancelled | DownloadStatus::Paused
+        ) {
+            st.done = true;
+            return PumpStep::Stop;
+        }
+        if fallback_is_explicitly_allowed {
+            item.set_detail(
+                gettext("Temporary stream failure: {error}. Retrying…").replace("{error}", &error),
+            );
+            item.set_status(DownloadStatus::Queued);
+            this.persist_queue();
+            this.changed();
+            st.done = true;
+            return PumpStep::Stop;
+        }
+
+        // Preserve the native source and completed staging resources.
+        // DownloadManager::retry will re-enter the native runner.
+        item.set_detail(
+            gettext("Temporary stream failure: {error}. Retry to resume.")
+                .replace("{error}", &error),
+        );
+        item.set_status(DownloadStatus::Failed);
+        this.torrent_pieces.borrow_mut().remove(&id);
+        this.persist_queue();
+        this.notify_finished(item, Err(error));
+        this.changed();
+        st.done = true;
+        PumpStep::Stop
+    }
+
+    /// Shared terminal-failure tail for the pump handlers: run the
+    /// requested cleanup, mark the row failed (detail before status, via
+    /// `mark_attempt_failed`), notify, and stop the pump.
     fn fail_attempt(
         self: Rc<Self>,
         item: &DownloadItem,

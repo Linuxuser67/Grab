@@ -44,6 +44,12 @@ pub(crate) enum EngineMsg {
         uploaded: u64,
         upload_bps: u64,
     },
+    /// Planned denominator for one selected finite-manifest rendition.
+    /// Sent before any selected track begins transferring resources.
+    ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind,
+        planned: u64,
+    },
     /// Cumulative completion for one selected finite-manifest rendition.
     /// Downloaded bytes accompany it so the pump can refresh one coherent row state.
     ManifestResourceProgress {

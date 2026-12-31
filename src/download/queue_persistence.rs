@@ -25,6 +25,14 @@ static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(not(test))]
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
+#[cfg(test)]
+pub(super) fn queue_persist_warning_due(
+    _persisted: bool,
+    _warning_latched: &std::sync::atomic::AtomicBool,
+) -> bool {
+    false
+}
+
 pub(super) fn next_queue_write_seq() -> u64 {
     QUEUE_WRITE_SEQ.fetch_add(1, Ordering::Relaxed) + 1
 }
@@ -802,6 +810,32 @@ mod queue_size_budget_tests {
                 .done
                 .len(),
             65_536
+        );
+    }
+}
+
+#[cfg(test)]
+mod queue_persist_warning_tests {
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn queue_persist_warning_is_reported_once_until_a_write_succeeds() {
+        let warning_latched = AtomicBool::new(false);
+        assert!(
+            super::queue_persist_warning_due(false, &warning_latched),
+            "the first failed queue persist must notify the user"
+        );
+        assert!(
+            !super::queue_persist_warning_due(false, &warning_latched),
+            "repeated failures must not flood the toast overlay"
+        );
+        assert!(
+            !super::queue_persist_warning_due(true, &warning_latched),
+            "a successful persist resets the latch without warning"
+        );
+        assert!(
+            super::queue_persist_warning_due(false, &warning_latched),
+            "a new failure after recovery must notify again"
         );
     }
 }

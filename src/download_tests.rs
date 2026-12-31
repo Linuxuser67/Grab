@@ -8522,7 +8522,7 @@ fn manifest_resource_completion_does_not_finish_the_row_before_finalization() {
 }
 
 #[test]
-fn manifest_eta_uses_resource_rate_when_byte_progress_is_idle() {
+fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("manifest-resource-eta");
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
@@ -8547,17 +8547,17 @@ fn manifest_eta_uses_resource_rate_when_byte_progress_is_idle() {
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Video,
-        completed: 0,
+        completed: 3,
         planned: 5,
     })
-    .expect("initialize video progress sample");
+    .expect("initialize video progress sample with resumed prefix");
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Audio,
-        completed: 0,
+        completed: 2,
         planned: 5,
     })
-    .expect("initialize audio progress sample");
+    .expect("initialize audio progress sample with resumed prefix");
     tx.send(EngineMsg::Progress {
         downloaded: 0,
         total: None,
@@ -8571,13 +8571,13 @@ fn manifest_eta_uses_resource_rate_when_byte_progress_is_idle() {
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Video,
-        completed: 1,
+        completed: 4,
         planned: 5,
     })
-    .expect("advance resource progress");
+    .expect("advance resource progress after resumed prefixes");
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("10%") && std::time::Instant::now() < deadline {
+    while !item.detail().contains("60%") && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -8590,7 +8590,7 @@ fn manifest_eta_uses_resource_rate_when_byte_progress_is_idle() {
     }
 
     assert!(
-        detail.contains("10%") && !detail.contains("About — left"),
+        detail.contains("60%") && !detail.contains("About — left"),
         "resource-based progress must calculate ETA even with zero byte velocity, got: {detail}"
     );
 }

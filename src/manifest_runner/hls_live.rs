@@ -7729,6 +7729,9 @@ mod live_hls_journal_persist_tests {
         assert!(first_snapshot.contains("700.ts"));
         assert!(!first_snapshot.contains("701.ts"));
 
+        // Pin the throttle window so CI scheduling cannot turn this into a
+        // time-dependent assertion.
+        track.last_journal_persisted_at = Some(std::time::Instant::now());
         let next_update = track
             .accumulator
             .prepare_update(&next_plan)

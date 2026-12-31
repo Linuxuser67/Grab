@@ -8396,6 +8396,7 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
             track: crate::manifest_destination::TrackKind::Video,
             completed: 10,
             planned: 10,
+            counts_for_rate: true,
         },
     )))
     .expect("complete video rendition");
@@ -8420,6 +8421,7 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
             track: crate::manifest_destination::TrackKind::Audio,
             completed: 5,
             planned: 20,
+            counts_for_rate: true,
         },
     )))
     .expect("advance the pending audio rendition");
@@ -8499,6 +8501,7 @@ fn manifest_resource_completion_does_not_finish_the_row_before_finalization() {
             track: crate::manifest_destination::TrackKind::Video,
             completed: 10,
             planned: 10,
+            counts_for_rate: true,
         },
     )))
     .expect("complete video rendition");
@@ -8508,6 +8511,7 @@ fn manifest_resource_completion_does_not_finish_the_row_before_finalization() {
             track: crate::manifest_destination::TrackKind::Audio,
             completed: 20,
             planned: 20,
+            counts_for_rate: true,
         },
     )))
     .expect("complete audio rendition");
@@ -8563,6 +8567,7 @@ fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
             track: crate::manifest_destination::TrackKind::Video,
             completed: 3,
             planned: 5,
+            counts_for_rate: true,
         },
     )))
     .expect("initialize video progress sample with resumed prefix");
@@ -8572,6 +8577,7 @@ fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
             track: crate::manifest_destination::TrackKind::Audio,
             completed: 2,
             planned: 5,
+            counts_for_rate: true,
         },
     )))
     .expect("initialize audio progress sample with resumed prefix");
@@ -8603,6 +8609,7 @@ fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
             track: crate::manifest_destination::TrackKind::Video,
             completed: 4,
             planned: 5,
+            counts_for_rate: true,
         },
     )))
     .expect("advance resource progress after resumed prefixes");
@@ -8735,6 +8742,7 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
             track: crate::manifest_destination::TrackKind::Video,
             completed: 3,
             planned: 10,
+            counts_for_rate: true,
         },
     )))
     .expect("send byte-less resource progress");
@@ -8775,6 +8783,7 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
             track: crate::manifest_destination::TrackKind::Video,
             completed: 1,
             planned: 4,
+            counts_for_rate: true,
         },
     )))
     .expect("send late smaller resource progress");
@@ -8876,6 +8885,7 @@ fn manifest_counts_own_the_bar_over_the_estimated_total() {
             track: crate::manifest_destination::TrackKind::Video,
             completed: 2,
             planned: 10,
+            counts_for_rate: true,
         },
     )))
     .expect("send counted progress");

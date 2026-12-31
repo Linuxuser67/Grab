@@ -3495,6 +3495,14 @@ pub(super) async fn run_live_hls_tracks(
 }
 
 #[cfg(test)]
+async fn persist_live_hls_journals_after_error<T>(
+    result: Result<T, ManifestRunError>,
+    _video: &mut LiveHlsTrack,
+    _audio: Option<&mut LiveHlsTrack>,
+) -> Result<T, ManifestRunError> {
+    result
+}
+#[cfg(test)]
 mod destination_part_tests {
     use super::*;
 
@@ -3533,6 +3541,52 @@ mod destination_part_tests {
         }
     }
 
+    #[tokio::test]
+    async fn capture_error_forces_dirty_video_journal_before_returning() {
+        let root = tempfile::tempdir().expect("create error-path staging");
+        let video_dir = root.path().join("video");
+        std::fs::create_dir_all(&video_dir).expect("create video staging");
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:12\n#EXTINF:4,\n12.ts\n",
+        )
+        .expect("plan committed live segment");
+        let mut track = track_with_destination_part(&plan, TrackFileFormat::Ts, "video-track.ts");
+        track.directory = video_dir.clone();
+        let update = track
+            .accumulator
+            .prepare_update(&plan)
+            .expect("prepare committed live segment");
+        track
+            .accumulator
+            .commit_update_with_budget(update, 12, 0)
+            .expect("commit live segment before injected error");
+        track.journal_dirty = true;
+        track.last_journal_persisted_at = Some(Instant::now());
+
+        let original_error = "injected capture failure";
+        let result = persist_live_hls_journals_after_error(
+            Err::<(), _>(ManifestRunError::Failed(original_error.to_string())),
+            &mut track,
+            None,
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(ManifestRunError::Failed(message)) if message == original_error),
+            "journal recovery must preserve the original capture error: {result:?}"
+        );
+        assert!(
+            !track.journal_dirty,
+            "a successful error-path journal write clears the dirty flag"
+        );
+        let journal = tokio::fs::read(video_dir.join("local.m3u8"))
+            .await
+            .expect("error path must persist the latest committed journal");
+        let local = parse_local_playlist(&journal);
+        assert_eq!(local.segments.len(), 1);
+        assert!(local.segments[0].uri.contains("12"));
+    }
     #[tokio::test]
     async fn journal_rebase_retires_an_armed_fmp4_destination_part() {
         let root = tempfile::tempdir().expect("create destination staging");

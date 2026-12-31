@@ -291,6 +291,93 @@ async fn gallery_integration_filtered_download() {
 }
 
 #[tokio::test]
+async fn gallery_integration_selected_download_uses_global_file_filter() {
+    let Some(tool) = find_gallery_dl() else {
+        eprintln!("SKIP: gallery-dl not on PATH");
+        return;
+    };
+    let Some((_server, port)) = start_server() else {
+        if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+            panic!("GRAB_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
+        }
+        eprintln!("SKIP: cannot bind to port 80 (need root for integration test)");
+        return;
+    };
+    let url = "generic:http://127.0.0.1/".to_string();
+    let items = match enumerate_all(&tool, &url, GalleryFilter::All).await {
+        Ok(items) => items,
+        Err(error) if is_gallery_dl_internal_bug(&error) => {
+            if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {error:?}");
+            }
+            eprintln!("SKIP: gallery-dl has an internal bug in this environment: {error:?}");
+            return;
+        }
+        Err(error) => panic!("gallery enumeration failed: {error:?}"),
+    };
+    assert_eq!(items.len(), 4, "fixture contains one video and three images");
+
+    let selected = items
+        .iter()
+        .find(|item| item.extension.eq_ignore_ascii_case("jpg"))
+        .expect("fixture contains a JPEG");
+    let selected_url = selected
+        .extra
+        .get("_gallery_dl_url")
+        .and_then(|value| value.as_str())
+        .expect("probe keeps the file download URL");
+    let selected_file_hashes = vec![crate::gallery_argv::file_selection_sha256(
+        selected_url,
+        &selected.filename,
+        &selected.extension,
+    )];
+
+    let directory = tempfile::tempdir().expect("create selected-download directory");
+    let dest = directory.path().join("selected");
+    std::fs::create_dir_all(&dest).expect("create selected-download target");
+    let job = crate::gallery_argv::GalleryJob {
+        item_id: 4,
+        page_url: url,
+        referer: None,
+        title: "test-gallery-selection".to_string(),
+        file_count: Some(1),
+        dest_dir: dest.clone(),
+        filter: GalleryFilter::ImagesOnly,
+        cookies_browser: "none".to_string(),
+        login: None,
+        speed_limit: None,
+        range: None,
+        selected_file_hashes: Some(selected_file_hashes),
+        file_rows: Vec::new(),
+    };
+    let result =
+        match crate::gallery_runner::run_gallery_download(&job, &tool, None, None, |_| {}).await {
+            Ok(result) => result,
+            Err(error) if is_gallery_dl_internal_bug(&error) => {
+                if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
+                    panic!("gallery-dl internal bug (GRAB_REQUIRE_GALLERY_DL=1): {error:?}");
+                }
+                eprintln!("SKIP: gallery-dl has an internal bug in this environment: {error:?}");
+                return;
+            }
+            Err(error) => panic!("selected gallery download failed: {error:?}"),
+        };
+
+    assert_eq!(result.files_completed, 1);
+    let files = std::fs::read_dir(&dest)
+        .expect("read selected-download directory")
+        .map(|entry| entry.expect("read selected file entry").file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 1, "identity filter downloads only the picked file");
+    assert!(
+        dest.join("img1.jpg").is_file()
+            || dest.join("img2.jpg").is_file()
+            || dest.join("img3.jpg").is_file(),
+        "selected item is one of the fixture images"
+    );
+}
+
+#[tokio::test]
 async fn gallery_integration_range_indexes_filtered_files() {
     let Some(tool) = find_gallery_dl() else {
         eprintln!("SKIP: gallery-dl not on PATH");

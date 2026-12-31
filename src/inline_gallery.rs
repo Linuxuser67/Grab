@@ -514,8 +514,14 @@ pub(crate) fn push_gallery_picker_page(
         .spacing(8)
         .halign(gtk4::Align::Start)
         .build();
-    let spinner = gtk4::Spinner::new();
-    spinner.set_spinning(true);
+    // Same HIG spinner API as the inline-add entry: an `AdwSpinnerPaintable`
+    // driven by a surrounding widget's frame clock, shown through a picture.
+    let spinner = gtk4::Picture::builder()
+        .paintable(&adw::SpinnerPaintable::new(Some(&list_box)))
+        .content_fit(gtk4::ContentFit::Contain)
+        .width_request(16)
+        .height_request(16)
+        .build();
     progress.append(&spinner);
     let progress_label = gtk4::Label::builder()
         .label(gettext("Enumerating …"))

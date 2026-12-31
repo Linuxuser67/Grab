@@ -2214,6 +2214,172 @@ done
         .is_ok();
         assert!(gone, "probe child (pid {pid}) survived the dropped future");
     }
+
+    /// Queue-only pages (TikTok profiles dispatch avatar/posts child jobs,
+    /// which plain `-j` emits as type-6 messages only) must be re-probed with
+    /// `-J`, bounded TikTok pagination, and the avatar child excluded so the
+    /// remaining posts align with the download `--range`.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn probe_resolves_queue_only_gallery_results() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("argv.log");
+        let body = r#"#!/bin/sh
+log="@LOG@"
+printf 'CALL\n' >> "$log"
+printf '%s\n' "$@" >> "$log"
+has_J=0
+for a in "$@"; do
+  if [ "$a" = "-J" ]; then has_J=1; fi
+done
+if [ "$has_J" = "1" ]; then
+  printf '%s' '[[2, {"category":"tiktok","subcategory":"avatar","title":"@someone"}], [3, "https://cdn.example/avatar.jpg", {"filename":"avatar", "extension":"jpg", "category":"tiktok", "subcategory":"avatar"}], [3, "https://cdn.example/post1.mp4", {"filename":"post1", "extension":"mp4", "category":"tiktok", "subcategory":"posts"}], [3, "https://cdn.example/post2.mp4", {"filename":"post2", "extension":"mp4", "category":"tiktok", "subcategory":"posts"}]]'
+else
+  printf '%s' '[[6, "https://www.tiktok.com/@someone/avatar", {"category":"tiktok","subcategory":"avatar"}], [6, "https://www.tiktok.com/@someone/posts", {"category":"tiktok","subcategory":"posts"}]]'
+fi
+"#;
+        std::fs::write(&script, body.replace("@LOG@", &log.display().to_string())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let items = probe_gallery_with_proxy(
+            &script,
+            "https://www.tiktok.com/@someone",
+            GalleryProbeOptions::default(),
+        )
+        .await
+        .expect("queue-only probe must not fail")
+        .expect("queue-only probe must resolve to files");
+        let names: Vec<&str> = items.iter().map(|item| item.filename.as_str()).collect();
+        assert_eq!(names, ["post1", "post2"], "avatar must be filtered out");
+
+        let log = std::fs::read_to_string(&log).expect("fake tool never ran");
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines.iter().any(|line| *line == "-J"), "log:\n{log}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| *line == "extractor.tiktok.tiktok-range=1-5"),
+            "log:\n{log}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| *line == "extractor.tiktok.include=posts"),
+            "log:\n{log}"
+        );
+    }
+
+    #[test]
+    fn document_enumeration_resolves_queues_and_bounds_tiktok_profiles() {
+        let args = enumerate_base_argv(false);
+        assert!(args.iter().any(|arg| arg == "-J"), "argv: {args:?}");
+
+        let cmd = enumerate_command(
+            std::path::Path::new("/nonexistent/gallery-dl"),
+            "https://www.tiktok.com/@someone",
+            GalleryEnumerationOptions {
+                cookies_file: None,
+                cookies_browser: None,
+                user_agent: None,
+                referer_context: None,
+                filter: crate::gallery_argv::GalleryFilter::All,
+                proxy: None,
+                login_config: None,
+            },
+            false,
+        )
+        .expect("command builds");
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.iter().any(|arg| arg == "-J"),
+            "document enumeration must resolve queued children: {args:?}"
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg == "extractor.tiktok.tiktok-range=1-50"),
+            "TikTok profile pagination must be bounded: {args:?}"
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg == "extractor.tiktok.include=posts"),
+            "profile enumeration must exclude the avatar child: {args:?}"
+        );
+    }
+
+    /// Queue-dispatched profiles yield no file messages in the streamed `-j`
+    /// pass; the document-mode fallback must resolve queues with `-J`.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_resolves_queue_only_profile() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("argv.log");
+        let body = r#"#!/bin/sh
+log="@LOG@"
+printf 'CALL\n' >> "$log"
+printf '%s\n' "$@" >> "$log"
+has_J=0
+jsonl=0
+for a in "$@"; do
+  if [ "$a" = "-J" ]; then has_J=1; fi
+  if [ "$a" = "output.jsonl=true" ]; then jsonl=1; fi
+done
+if [ "$jsonl" = "1" ]; then
+  printf '%s\n' '[6, "https://www.tiktok.com/@someone/posts", {"category":"tiktok","subcategory":"posts"}]'
+  exit 0
+fi
+if [ "$has_J" = "1" ]; then
+  printf '%s' '[[3, "https://cdn.example/post1.mp4", {"filename":"post1", "extension":"mp4", "category":"tiktok", "subcategory":"posts"}], [3, "https://cdn.example/post2.mp4", {"filename":"post2", "extension":"mp4", "category":"tiktok", "subcategory":"posts"}]]'
+else
+  printf '%s' '[[6, "https://www.tiktok.com/@someone/posts", {"category":"tiktok","subcategory":"posts"}]]'
+fi
+"#;
+        std::fs::write(&script, body.replace("@LOG@", &log.display().to_string())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let count = enumerate_gallery_files_streamed(
+            &script,
+            "https://www.tiktok.com/@someone",
+            None,
+            None,
+            crate::gallery_argv::GalleryFilter::All,
+            tx,
+        )
+        .await
+        .expect("queue-only enumeration must succeed");
+        assert_eq!(count, 2);
+        let mut names = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            names.push(item.filename);
+        }
+        assert_eq!(names, ["post1", "post2"]);
+
+        let log = std::fs::read_to_string(&log).expect("fake tool never ran");
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines.iter().any(|line| *line == "-J"), "log:\n{log}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| *line == "extractor.tiktok.tiktok-range=1-50"),
+            "log:\n{log}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| *line == "extractor.tiktok.include=posts"),
+            "log:\n{log}"
+        );
+    }
 }
 
 #[cfg(test)]

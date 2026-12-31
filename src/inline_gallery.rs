@@ -902,4 +902,64 @@ mod tests {
         let unsupported = Err(crate::gallery_tools::GalleryError::probe("unsupported url"));
         assert!(preferred_probe_error(false, &unsupported).is_none());
     }
+
+    /// A multi-item gallery already wins the route regardless of yt-dlp, so
+    /// `dual_probe` must return as soon as gallery reaches two items instead
+    /// of waiting out a slow yt-dlp timeout.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn dual_probe_short_circuits_slow_ytdlp_for_multi_item_gallery() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let ytdlp = dir.path().join("yt-dlp");
+        std::fs::write(
+            &ytdlp,
+            concat!(
+                "#!/bin/sh\n",
+                "if [ \"$1\" = \"--version\" ]; then printf '2026.08.19\\n'; exit 0; fi\n",
+                "if [ \"$1\" = \"--list-impersonate-targets\" ]; then exit 0; fi\n",
+                "sleep 30\n",
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let gallery_tool = dir.path().join("gallery-dl");
+        std::fs::write(
+            &gallery_tool,
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s' '[[3, \"https://cdn.example/1.jpg\", {\"filename\":\"1\", \"extension\":\"jpg\", \"category\":\"test\"}], ",
+                "[3, \"https://cdn.example/2.jpg\", {\"filename\":\"2\", \"extension\":\"jpg\", \"category\":\"test\"}]]'\n",
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gallery_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let url = format!(
+            "https://dual-probe-shortcircuit-{}.example.test/gallery",
+            std::process::id()
+        );
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            dual_probe(DualProbeCtx {
+                url: &url,
+                referer: None,
+                browser: "none".to_string(),
+                login: None,
+                newest_first: false,
+                proxy: None,
+                youtube_bin: ytdlp,
+                tool: gallery_tool,
+            }),
+        )
+        .await
+        .expect("dual_probe must not wait for a slow yt-dlp once gallery has multiple items");
+        let DualProbeOutcome::Complete { gallery, .. } = outcome;
+        let items = gallery
+            .expect("gallery result")
+            .expect("gallery should return items");
+        assert_eq!(items.len(), 2);
+    }
 }

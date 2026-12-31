@@ -486,8 +486,8 @@ pub(crate) async fn run_download(mut ctx: FetchCtx, connections: usize, mode: St
                         let if_range_val = validator
                             .etag
                             .as_deref()
-                            .filter(|e| !e.starts_with("W/"))
-                            .map(|s| s.to_string())
+                            .and_then(strong_etag)
+                            .map(str::to_string)
                             .or_else(|| validator.last_modified.clone());
                         if let Some(v) = if_range_val {
                             ctx.if_range.set(v);
@@ -2580,7 +2580,7 @@ fn validator_match(
     let candidate = if session.ends_with("GMT") {
         last_modified
     } else {
-        etag.filter(|e| !e.starts_with("W/"))
+        etag.and_then(strong_etag)
     };
     match candidate {
         None => ValidatorMatch::Absent,
@@ -2669,6 +2669,11 @@ pub(crate) fn unknown_total_reserve(downloaded: u64) -> u64 {
     downloaded.clamp(MIN_UNKNOWN_TOTAL_RESERVE_BYTES, UNKNOWN_TOTAL_RESERVE_BYTES)
 }
 
+/// Return a strong entity tag; weak tags are not valid If-Range validators.
+pub(crate) fn strong_etag(etag: &str) -> Option<&str> {
+    (!etag.is_empty() && !etag.starts_with("W/")).then_some(etag)
+}
+
 /// Extract the validator from a response: strong ETag preferred, Last-Modified
 /// fallback. Weak ETags are skipped (never valid for If-Range).
 /// Returns the If-Range value to send.
@@ -2684,8 +2689,8 @@ fn response_validators(resp: &DirectResponse) -> (Option<String>, Option<String>
     // If-Range value: strong ETag preferred, Last-Modified fallback.
     let if_range = etag
         .as_deref()
-        .filter(|e| !e.starts_with("W/"))
-        .map(|s| s.to_string())
+        .and_then(strong_etag)
+        .map(str::to_string)
         .or_else(|| last_modified.clone());
     (if_range, etag, last_modified)
 }
@@ -4236,5 +4241,17 @@ mod free_space_status_tests {
         assert!(exceeds(None, 64 * mib, Some(63 * mib)));
         // Already past the declared total saturates the remaining count.
         assert!(!exceeds(Some(100), 200, Some(8 * mib)));
+    }
+}
+
+#[cfg(test)]
+mod strong_etag_tests {
+    use super::strong_etag;
+
+    #[test]
+    fn only_strong_entity_tags_are_usable_for_if_range() {
+        assert_eq!(strong_etag("\"v1\""), Some("\"v1\""));
+        assert_eq!(strong_etag("W/\"v1\""), None);
+        assert_eq!(strong_etag(""), None);
     }
 }

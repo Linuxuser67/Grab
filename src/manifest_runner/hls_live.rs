@@ -310,6 +310,8 @@ pub(super) async fn load_live_hls_track(
         snapshot_at: playlist_received_at,
         last_successful_playlist_at: playlist_received_at,
         last_full_resource_verification: Instant::now(),
+        last_journal_persisted_at: None,
+        journal_dirty: false,
         ended: false,
         next_poll_at: None,
         target_duration: plan.source_target_duration,
@@ -359,6 +361,38 @@ fn live_hls_part_poll_delay(part_target: Duration) -> Duration {
 fn live_hls_poll_interval(target_duration: u64, changed: bool) -> Duration {
     let target = live_hls_scheduling_target_duration(target_duration);
     if changed { target } else { target.div_f32(2.0) }
+}
+
+const LIVE_HLS_JOURNAL_PERSIST_INTERVAL: Duration = Duration::from_secs(10);
+
+fn live_hls_journal_persist_due(
+    dirty: bool,
+    elapsed_since_last_persist: Option<Duration>,
+    force: bool,
+) -> bool {
+    dirty
+        && (force
+            || elapsed_since_last_persist
+                .is_none_or(|elapsed| elapsed >= LIVE_HLS_JOURNAL_PERSIST_INTERVAL))
+}
+
+async fn persist_live_hls_journal(
+    track: &mut LiveHlsTrack,
+    force: bool,
+) -> Result<(), ManifestRunError> {
+    if !live_hls_journal_persist_due(
+        track.journal_dirty,
+        track.last_journal_persisted_at.map(|last| last.elapsed()),
+        force,
+    ) {
+        return Ok(());
+    }
+    write_live_playlist(&track.directory, &track.accumulator)
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    track.last_journal_persisted_at = Some(Instant::now());
+    track.journal_dirty = false;
+    Ok(())
 }
 
 pub(super) async fn write_live_playlist(
@@ -657,9 +691,8 @@ async fn commit_live_hls_update(
         Err(error) => return Err(ManifestRunError::Unsupported(error.to_string())),
     }
 
-    write_live_playlist(&track.directory, &track.accumulator)
-        .await
-        .map_err(ManifestRunError::Failed)?;
+    track.journal_dirty = true;
+    persist_live_hls_journal(track, false).await?;
     Ok(LiveHlsCommitOutcome::Committed)
 }
 
@@ -1571,6 +1604,9 @@ async fn apply_live_hls_snapshot_step_inner(
     track.next_poll_at = next_poll_at;
     track.target_duration = plan.source_target_duration;
     track.low_latency = plan.low_latency.clone();
+    // ENDLIST is terminal: persist the final playlist even when the last update
+    // arrives inside the periodic journal throttle window.
+    persist_live_hls_journal(track, end_list).await?;
     Ok(LiveHlsApplyOutcome::Snapshot(
         LiveHlsSnapshotOutcome::Committed,
     ))
@@ -2044,7 +2080,12 @@ async fn finish_live_hls_destination_part_writers(
 async fn finish_live_hls_track_destination_writers(
     track: &mut LiveHlsTrack,
 ) -> Result<(), ManifestRunError> {
-    finish_live_hls_destination_part_writers(std::mem::take(&mut track.destination_writers)).await
+    let journal_result = persist_live_hls_journal(track, true).await;
+    let writer_result =
+        finish_live_hls_destination_part_writers(std::mem::take(&mut track.destination_writers))
+            .await;
+    journal_result?;
+    writer_result
 }
 
 async fn append_standard_live_hls_destination_parts_with_writers(
@@ -3473,6 +3514,8 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: None,
             target_duration: plan.source_target_duration,
@@ -5280,6 +5323,8 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: Some(Instant::now() + Duration::from_secs(30)),
             target_duration: plan.source_target_duration,
@@ -5670,6 +5715,8 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: None,
             target_duration: first_plan.source_target_duration,
@@ -5846,6 +5893,8 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: None,
             target_duration: plan.source_target_duration,
@@ -5942,6 +5991,8 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: None,
             target_duration: first_plan.source_target_duration,
@@ -6230,6 +6281,8 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: None,
             target_duration: plan.source_target_duration,
@@ -6375,6 +6428,8 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: None,
             target_duration: initial.source_target_duration,
@@ -6468,6 +6523,8 @@ mod destination_part_tests {
                 snapshot_at: Instant::now(),
                 last_successful_playlist_at: Instant::now(),
                 last_full_resource_verification: Instant::now(),
+                last_journal_persisted_at: None,
+                journal_dirty: false,
                 ended: false,
                 next_poll_at: None,
                 target_duration: initial.source_target_duration,
@@ -6559,6 +6616,8 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: None,
             target_duration: first_plan.source_target_duration,
@@ -6662,6 +6721,8 @@ mod destination_part_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: None,
             target_duration: plan.source_target_duration,
@@ -7333,6 +7394,8 @@ mod live_subtitle_tests {
             snapshot_at: Instant::now(),
             last_successful_playlist_at: Instant::now(),
             last_full_resource_verification: Instant::now(),
+            last_journal_persisted_at: None,
+            journal_dirty: false,
             ended: false,
             next_poll_at: None,
             target_duration: plan.source_target_duration,
@@ -7594,6 +7657,119 @@ mod live_hls_shared_commit_tests {
                 .await
                 .is_ok(),
             "each shared commit must persist the updated local playlist"
+        );
+    }
+}
+
+#[cfg(test)]
+mod live_hls_journal_persist_tests {
+    use super::{
+        LIVE_HLS_JOURNAL_PERSIST_INTERVAL, commit_live_hls_update,
+        finish_live_hls_track_destination_writers, live_hls_journal_persist_due,
+        load_live_hls_track,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn journal_writes_are_throttled_and_finalization_forces_a_flush() {
+        assert!(live_hls_journal_persist_due(true, None, false));
+        assert!(!live_hls_journal_persist_due(
+            true,
+            Some(Duration::from_secs(9)),
+            false
+        ));
+        assert!(live_hls_journal_persist_due(
+            true,
+            Some(LIVE_HLS_JOURNAL_PERSIST_INTERVAL),
+            false
+        ));
+        assert!(live_hls_journal_persist_due(
+            true,
+            Some(Duration::ZERO),
+            true
+        ));
+        assert!(!live_hls_journal_persist_due(
+            false,
+            Some(Duration::from_secs(60)),
+            true
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_hls_journal_is_throttled_and_flushed_when_the_track_finishes() {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = tempfile::tempdir().expect("create live HLS journal staging");
+        let first_plan = crate::manifest::plan_hls_media_playlist(
+            "https://origin.example.test/live.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n",
+        )
+        .expect("plan first live HLS snapshot");
+        let next_plan = crate::manifest::plan_hls_media_playlist(
+            "https://origin.example.test/live.m3u8",
+            b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:700\n#EXTINF:4,\n700.ts\n#EXTINF:4,\n701.ts\n",
+        )
+        .expect("plan next live HLS snapshot");
+        let mut track = load_live_hls_track(&first_plan, directory.path())
+            .await
+            .expect("load initial live HLS track");
+
+        let first_update = track
+            .accumulator
+            .prepare_update(&first_plan)
+            .expect("prepare first live HLS snapshot");
+        commit_live_hls_update(&mut track, first_update, 188, 0, &first_plan.playlist_url)
+            .await
+            .expect("commit first live HLS snapshot");
+        let journal = directory.path().join("local.m3u8");
+        let first_inode = std::fs::metadata(&journal)
+            .expect("stat first journal")
+            .ino();
+        let first_snapshot = tokio::fs::read_to_string(&journal)
+            .await
+            .expect("read first persisted snapshot");
+        assert_eq!(first_snapshot.matches("#EXTINF").count(), 1);
+
+        // Pin the throttle window so CI scheduling cannot turn this into a
+        // time-dependent assertion.
+        track.last_journal_persisted_at = Some(std::time::Instant::now());
+        let next_update = track
+            .accumulator
+            .prepare_update(&next_plan)
+            .expect("prepare next live HLS snapshot");
+        commit_live_hls_update(&mut track, next_update, 188, 0, &next_plan.playlist_url)
+            .await
+            .expect("commit next live HLS snapshot");
+        let second_inode = std::fs::metadata(&journal)
+            .expect("stat second journal")
+            .ino();
+        let throttled_snapshot = tokio::fs::read_to_string(&journal)
+            .await
+            .expect("read throttled journal snapshot");
+        assert_eq!(
+            throttled_snapshot.matches("#EXTINF").count(),
+            1,
+            "the unpersisted update must remain in memory until the next journal flush"
+        );
+        assert_eq!(
+            first_inode, second_inode,
+            "a second update inside the persistence interval must not rewrite the journal"
+        );
+
+        finish_live_hls_track_destination_writers(&mut track)
+            .await
+            .expect("force journal flush during track finalization");
+        let final_inode = std::fs::metadata(&journal)
+            .expect("stat finalized journal")
+            .ino();
+        let final_snapshot = tokio::fs::read_to_string(&journal)
+            .await
+            .expect("read finalized journal snapshot");
+        assert_eq!(final_snapshot.matches("#EXTINF").count(), 2);
+        assert_ne!(
+            second_inode, final_inode,
+            "track finalization must flush the pending journal snapshot"
         );
     }
 }

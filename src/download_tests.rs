@@ -8366,6 +8366,215 @@ fn phase_end_clears_phase_owned_so_zero_progress_renders() {
 }
 
 #[test]
+fn manifest_track_totals_are_registered_while_phase_owns_detail() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-track-counts-phase");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_222_500 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Phase("Downloading HLS renditions…".to_string()))
+        .expect("set manifest phase");
+    tx.send(EngineMsg::ManifestResourceProgress {
+        downloaded: 0,
+        track: crate::manifest_destination::TrackKind::Video,
+        completed: 10,
+        planned: 10,
+    })
+    .expect("send completed video rendition");
+    tx.send(EngineMsg::ManifestResourceProgress {
+        downloaded: 0,
+        track: crate::manifest_destination::TrackKind::Audio,
+        completed: 0,
+        planned: 20,
+    })
+    .expect("register pending audio rendition");
+    tx.send(EngineMsg::Phase("Manifest count updates drained".to_string()))
+        .expect("send phase marker");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.detail() != "Manifest count updates drained"
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let phase_detail_preserved = item.detail() == "Manifest count updates drained";
+
+    tx.send(EngineMsg::ManifestResourceProgress {
+        downloaded: 0,
+        track: crate::manifest_destination::TrackKind::Audio,
+        completed: 5,
+        planned: 20,
+    })
+    .expect("advance the pending audio rendition");
+    tx.send(EngineMsg::Phase("Second count update drained".to_string()))
+        .expect("send second phase marker");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.detail() != "Second count update drained"
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let second_phase_detail_preserved = item.detail() == "Second count update drained";
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id)
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(phase_detail_preserved, "phase-owned detail must not be overwritten");
+    assert!(
+        second_phase_detail_preserved,
+        "later track progress must not overwrite phase-owned detail"
+    );
+    assert_eq!(
+        item.manifest_counts(),
+        Some((15, 30)),
+        "completed video and audio resources must be aggregated across renditions"
+    );
+}
+
+#[test]
+fn manifest_resource_completion_does_not_finish_the_row_before_finalization() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-progress-finalization");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_222_700 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Progress {
+        downloaded: 100,
+        total: Some(100),
+        resources: Some((0, 0)),
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send estimated byte completion");
+    tx.send(EngineMsg::ManifestResourceProgress {
+        downloaded: 100,
+        track: crate::manifest_destination::TrackKind::Video,
+        completed: 10,
+        planned: 10,
+    })
+    .expect("complete video rendition");
+    tx.send(EngineMsg::ManifestResourceProgress {
+        downloaded: 100,
+        track: crate::manifest_destination::TrackKind::Audio,
+        completed: 20,
+        planned: 20,
+    })
+    .expect("complete audio rendition");
+    tx.send(EngineMsg::Phase("Finalizing output…".to_string()))
+        .expect("set finalization phase");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.detail() != "Finalizing output…" && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let progress_before_finish = item.progress();
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id)
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        progress_before_finish < 1.0,
+        "finite manifest progress must remain below 100% until Finished, got {progress_before_finish}"
+    );
+}
+
+#[test]
+fn manifest_eta_uses_resource_rate_when_byte_progress_is_idle() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-resource-eta");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_222_900 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::ManifestResourceProgress {
+        downloaded: 0,
+        track: crate::manifest_destination::TrackKind::Video,
+        completed: 0,
+        planned: 5,
+    })
+    .expect("register video resources");
+    tx.send(EngineMsg::ManifestResourceProgress {
+        downloaded: 0,
+        track: crate::manifest_destination::TrackKind::Audio,
+        completed: 0,
+        planned: 5,
+    })
+    .expect("register audio resources");
+    tx.send(EngineMsg::Progress {
+        downloaded: 0,
+        total: None,
+        resources: None,
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("render initial resource progress");
+
+    std::thread::sleep(Duration::from_millis(500));
+    tx.send(EngineMsg::ManifestResourceProgress {
+        downloaded: 0,
+        track: crate::manifest_destination::TrackKind::Video,
+        completed: 1,
+        planned: 5,
+    })
+    .expect("advance resource progress");
+    tx.send(EngineMsg::Phase("Resource ETA sampled".to_string()))
+        .expect("send ETA marker");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.detail() != "Resource ETA sampled" && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let detail = item.detail();
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id)
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        detail.contains("10%") && !detail.contains("About — left"),
+        "resource-based progress must calculate ETA even with zero byte velocity, got: {detail}"
+    );
+}
+
+#[test]
 fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("manifest-counts");
@@ -8378,12 +8587,11 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
-    tx.send(EngineMsg::Progress {
+    tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
-        total: None,
-        resources: Some((3, 10)),
-        uploaded: 0,
-        upload_bps: 0,
+        track: crate::manifest_destination::TrackKind::Video,
+        completed: 3,
+        planned: 10,
     })
     .expect("send byte-less resource progress");
 
@@ -8417,12 +8625,11 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
 
     // A late smaller report (the other track's plan) must not shrink the
     // map, and a live-style None report must leave the counts untouched.
-    tx.send(EngineMsg::Progress {
+    tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
-        total: None,
-        resources: Some((1, 4)),
-        uploaded: 0,
-        upload_bps: 0,
+        track: crate::manifest_destination::TrackKind::Video,
+        completed: 1,
+        planned: 4,
     })
     .expect("send late smaller resource progress");
     tx.send(EngineMsg::Progress {
@@ -8517,12 +8724,11 @@ fn manifest_counts_own_the_bar_over_the_estimated_total() {
         item.progress()
     );
 
-    tx.send(EngineMsg::Progress {
+    tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 60,
-        total: None,
-        resources: Some((2, 10)),
-        uploaded: 0,
-        upload_bps: 0,
+        track: crate::manifest_destination::TrackKind::Video,
+        completed: 2,
+        planned: 10,
     })
     .expect("send counted progress");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);

@@ -640,6 +640,32 @@ mod tests {
     }
 
     #[test]
+    fn gallery_job_rejects_oversized_selected_hash_lists() {
+        let hashes = vec![
+            "a".repeat(64);
+            MAX_STORED_GALLERY_SELECTED_FILES + 1
+        ];
+        let payload = serde_json::json!({
+            "page_url": "https://example.test/gallery",
+            "referer": null,
+            "title": "Gallery",
+            "file_count": Some(100_001),
+            "dest_dir": "/tmp/gallery",
+            "filter": "All",
+            "cookies_browser": "none",
+            "speed_limit": null,
+            "range": null,
+            "selected_file_hashes": hashes,
+            "file_rows": []
+        });
+
+        assert!(
+            serde_json::from_value::<GalleryJob>(payload).is_err(),
+            "queue deserialization must reject oversized identity lists before restore"
+        );
+    }
+
+    #[test]
     fn older_gallery_job_payloads_default_to_no_file_rows() {
         let job = GalleryJob {
             item_id: 41,

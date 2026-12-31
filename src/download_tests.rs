@@ -8383,10 +8383,10 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Video,
-        completed: 10,
+        completed: 0,
         planned: 10,
     })
-    .expect("send completed video rendition");
+    .expect("register video rendition");
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Audio,
@@ -8394,6 +8394,13 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
         planned: 20,
     })
     .expect("register pending audio rendition");
+    tx.send(EngineMsg::ManifestResourceProgress {
+        downloaded: 0,
+        track: crate::manifest_destination::TrackKind::Video,
+        completed: 10,
+        planned: 10,
+    })
+    .expect("complete video rendition");
     tx.send(EngineMsg::Phase(
         "Manifest count updates drained".to_string(),
     ))
@@ -8423,6 +8430,7 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let second_phase_detail_preserved = item.detail() == "Second count update drained";
+    let progress_while_phase_owned = item.progress();
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
@@ -8442,6 +8450,10 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
         item.manifest_counts(),
         Some((15, 30)),
         "completed video and audio resources must be aggregated across renditions"
+    );
+    assert!(
+        (progress_while_phase_owned - 0.5).abs() < 1e-9,
+        "the bar must follow aggregate rendition progress without replacing phase detail, got {progress_while_phase_owned}"
     );
 }
 

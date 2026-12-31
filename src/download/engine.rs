@@ -225,15 +225,22 @@ fn record_manifest_resource_progress(
     track: crate::manifest_destination::TrackKind,
     completed: u64,
     planned: u64,
+    counts_for_rate: bool,
 ) {
     if planned == 0 {
         return;
     }
 
     let slot = manifest_track_slot(track);
+    let aggregate = update_manifest_track_counts(item, st, track, completed, planned);
+    if !counts_for_rate {
+        let rate = st.resource_rate.map_or(0.0, |(_, _, rate)| rate);
+        st.resource_rate = Some((aggregate.0, Instant::now(), rate));
+        return;
+    }
+
     let first_track_sample = !st.manifest_track_started[slot];
     st.manifest_track_started[slot] = true;
-    let aggregate = update_manifest_track_counts(item, st, track, completed, planned);
 
     let now = Instant::now();
     match st.resource_rate {
@@ -1001,6 +1008,7 @@ impl DownloadManager {
                             progress.track,
                             progress.completed,
                             progress.planned,
+                            progress.counts_for_rate,
                         );
                         if st.phase_owned && progress.downloaded == 0 {
                             if let Some((completed, planned)) =

@@ -45,6 +45,14 @@ pub(crate) enum EngineMsg {
         uploaded: u64,
         upload_bps: u64,
     },
+    /// Cumulative completion for one selected finite-manifest rendition.
+    /// Downloaded bytes accompany it so the pump can refresh one coherent row state.
+    ManifestResourceProgress {
+        downloaded: u64,
+        track: crate::manifest_destination::TrackKind,
+        completed: u64,
+        planned: u64,
+    },
     /// Restart-safe torrent accounting (sent on each poll tick; persistence is throttled by the pump).
     SeedProgress {
         elapsed_seconds: u64,

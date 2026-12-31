@@ -604,6 +604,11 @@ pub(crate) fn push_gallery_picker_page(
                 error_caption.set_visible(true);
                 return;
             }
+            let Some(range) = crate::gallery_argv::range_spec(&selected) else {
+                error_caption.set_text(&gettext("Select at least one file"));
+                error_caption.set_visible(true);
+                return;
+            };
             let Some(selected_file_hashes) = grid.selected_file_hashes() else {
                 error_caption.set_text(&gettext("Could not identify one or more selected files"));
                 error_caption.set_visible(true);
@@ -631,7 +636,9 @@ pub(crate) fn push_gallery_picker_page(
                 cookies_browser: settings.cookies_browser().to_string(),
                 login: login.clone(),
                 speed_limit: crate::gallery_runner::gallery_speed_limit(settings),
-                range: None,
+                // Older Grab builds ignore the identity field; retain a range
+                // fallback so restoring this entry cannot become full-gallery.
+                range: Some(range),
                 selected_file_hashes: Some(selected_file_hashes),
                 file_rows: Vec::new(),
             };

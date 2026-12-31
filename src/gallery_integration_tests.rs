@@ -350,7 +350,7 @@ async fn gallery_integration_selected_download_uses_global_file_filter() {
         cookies_browser: "none".to_string(),
         login: None,
         speed_limit: None,
-        range: None,
+        range: Some("1".to_string()),
         selected_file_hashes: Some(selected_file_hashes),
         file_rows: Vec::new(),
     };
@@ -614,7 +614,7 @@ for child_name, files in children:
         cookies_browser: "none".to_string(),
         login: None,
         speed_limit: None,
-        range: None,
+        range: Some("3-4".to_string()),
         selected_file_hashes: Some(selected_file_hashes),
         file_rows: Vec::new(),
     };

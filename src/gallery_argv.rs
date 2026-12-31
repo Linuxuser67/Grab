@@ -103,7 +103,6 @@ impl GalleryFilter {
 /// gallery-dl uses 1-based indices; consecutive runs compress to `a-b`.
 /// Empty input returns `None` (caller should reject empty selections).
 /// Example: [0, 1, 2, 4, 6, 7] -> "1-3,5,7-8".
-#[cfg(test)]
 pub fn range_spec(selected: &[usize]) -> Option<String> {
     if selected.is_empty() {
         return None;
@@ -128,7 +127,6 @@ pub fn range_spec(selected: &[usize]) -> Option<String> {
 }
 
 /// Format one 0-based inclusive run as a 1-based gallery-dl range.
-#[cfg(test)]
 fn format_range(start: usize, end: usize) -> String {
     // gallery-dl indices are 1-based.
     let s = start + 1;
@@ -435,6 +433,62 @@ pub(crate) const MAX_STORED_GALLERY_SELECTED_FILES: usize = 100_000;
 pub(crate) const MAX_STORED_SELECTED_FILES: usize = 10_000;
 pub(crate) const MAX_STORED_CAPTION_SIDECARS: usize = 1_000;
 
+mod selected_file_hashes_serde {
+    use serde::de::{self, SeqAccess, Visitor};
+    use serde::{Deserialize, Deserializer};
+
+    struct BoundedHashes(Vec<String>);
+
+    impl<'de> Deserialize<'de> for BoundedHashes {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            struct BoundedHashesVisitor;
+
+            impl<'de> Visitor<'de> for BoundedHashesVisitor {
+                type Value = BoundedHashes;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    write!(
+                        formatter,
+                        "a sequence of at most {} selected-file hashes",
+                        super::MAX_STORED_GALLERY_SELECTED_FILES
+                    )
+                }
+
+                fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+                where
+                    A: SeqAccess<'de>,
+                {
+                    let capacity = sequence
+                        .size_hint()
+                        .unwrap_or(0)
+                        .min(super::MAX_STORED_GALLERY_SELECTED_FILES);
+                    let mut hashes = Vec::with_capacity(capacity);
+                    while let Some(hash) = sequence.next_element::<String>()? {
+                        if hashes.len() == super::MAX_STORED_GALLERY_SELECTED_FILES {
+                            return Err(de::Error::invalid_length(hashes.len() + 1, &self));
+                        }
+                        hashes.push(hash);
+                    }
+                    Ok(BoundedHashes(hashes))
+                }
+            }
+
+            deserializer.deserialize_seq(BoundedHashesVisitor)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<BoundedHashes>::deserialize(deserializer)
+            .map(|hashes| hashes.map(|hashes| hashes.0))
+    }
+}
+
 /// Inputs for one gallery-dl process and its expandable collection UI.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GalleryJob {
@@ -462,11 +516,15 @@ pub struct GalleryJob {
     pub login: Option<crate::download_auth::LoginCredentials>,
     /// Per-download speed cap in bytes/sec (`-r`/`--limit-rate`); `None` = unlimited.
     pub speed_limit: Option<u64>,
-    /// Legacy positional selection used by queue entries saved before identity filtering.
+    /// Legacy positional selection, retained as a downgrade fallback for older Grab builds.
     #[serde(default)]
     pub range: Option<String>,
     /// SHA-256 media identities selected by the picker; signed URLs are not persisted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "selected_file_hashes_serde::deserialize"
+    )]
     pub selected_file_hashes: Option<Vec<String>>,
     /// File rows are projected into the collection UI and persist with the
     /// single gallery owner, not as independently scheduled queue entries.

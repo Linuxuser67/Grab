@@ -639,7 +639,7 @@ mod referrer_persistence_tests {
                 cookies_browser: "none".to_string(),
                 login: None,
                 speed_limit: None,
-                range: None,
+                range: Some("3-4".to_string()),
                 selected_file_hashes: Some(vec![selected_hash.clone()]),
                 file_rows: Vec::new(),
             },

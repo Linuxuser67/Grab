@@ -948,7 +948,7 @@ mod tests {
         assert_ne!(
             first,
             file_selection_sha256(
-                "https://cdn.example.test/media/a.mp4?token=refreshed",
+                "https://cdn.example.test/media/a.mp4?id=42&token=refreshed",
                 "different",
                 "mp4"
             )

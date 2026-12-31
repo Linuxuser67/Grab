@@ -549,7 +549,7 @@ def selection_hash(url, filename):
     )
     identity = (
         (parsed.hostname or "") + "\0" + parsed.path + "\0" + "&".join(query)
-        + "\0" + stem + "\0" + extension.lstrip(".")
+        + "\0" + stem + "\0" + extension.lstrip(".").lower()
     )
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 

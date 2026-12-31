@@ -390,7 +390,7 @@ pub(crate) fn selection_filter_config(
         "file-filter": [
             filter.to_filter_expr(),
             format!(
-                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension).encode()).hexdigest() in {{{hashes}}}"
+                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
             )
         ]
     })
@@ -879,12 +879,12 @@ mod tests {
     #[test]
     fn file_selection_identity_ignores_signed_query_parameters() {
         let first = file_selection_sha256(
-            "https://cdn.example.test/media/a.mp4?token=first",
+            "https://cdn.example.test/media/a.mp4?id=42&token=first",
             "a",
             "mp4",
         );
         let refreshed = file_selection_sha256(
-            "https://cdn.example.test/media/a.mp4?token=refreshed",
+            "https://cdn.example.test/media/a.mp4?token=refreshed&id=42",
             "a",
             "mp4",
         );

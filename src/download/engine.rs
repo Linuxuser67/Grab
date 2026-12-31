@@ -988,7 +988,9 @@ impl DownloadManager {
                         if let Some((completed, planned)) =
                             item.manifest_counts().filter(|(_, planned)| *planned > 0)
                         {
-                            item.set_progress(manifest_resource_progress_fraction(completed, planned));
+                            item.set_progress(manifest_resource_progress_fraction(
+                                completed, planned,
+                            ));
                         }
                         PumpStep::Next
                     }
@@ -998,12 +1000,16 @@ impl DownloadManager {
                         completed,
                         planned,
                     } => {
-                        record_manifest_resource_progress(&item, &mut st, track, completed, planned);
+                        record_manifest_resource_progress(
+                            &item, &mut st, track, completed, planned,
+                        );
                         if st.phase_owned && downloaded == 0 {
                             if let Some((completed, planned)) =
                                 item.manifest_counts().filter(|(_, planned)| *planned > 0)
                             {
-                                item.set_progress(manifest_resource_progress_fraction(completed, planned));
+                                item.set_progress(manifest_resource_progress_fraction(
+                                    completed, planned,
+                                ));
                             }
                             PumpStep::Next
                         } else {

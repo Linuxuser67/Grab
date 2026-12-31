@@ -436,8 +436,12 @@ impl GalleryPickerStream {
         let total = self.streamed.get() + items.len();
         self.streamed.set(total);
         self.progress_label.set_label(
-            &ngettext("Enumerating … {n} item", "Enumerating … {n} items", total as u32)
-                .replace("{n}", &total.to_string()),
+            &ngettext(
+                "Enumerating … {n} item",
+                "Enumerating … {n} items",
+                total as u32,
+            )
+            .replace("{n}", &total.to_string()),
         );
     }
 
@@ -514,7 +518,7 @@ pub(crate) fn push_gallery_picker_page(
     spinner.set_spinning(true);
     progress.append(&spinner);
     let progress_label = gtk4::Label::builder()
-        .label(&gettext("Enumerating …"))
+        .label(gettext("Enumerating …"))
         .css_classes(["dimmed"])
         .halign(gtk4::Align::Start)
         .build();

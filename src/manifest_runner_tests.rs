@@ -70,8 +70,8 @@ fn fake_ffmpeg_recording_arguments(directory: &Path) -> PathBuf {
 }
 
 /// Fake FFmpeg whose `-h demuxer=hls` help advertises the newer
-/// `allowed_segment_extensions` option (FFmpeg 8.1+), while still recording the
-/// mux arguments like [`fake_ffmpeg_recording_arguments`].
+/// `allowed_segment_extensions` option (FFmpeg 8.1+) and `extension_picky`,
+/// while still recording mux arguments like [`fake_ffmpeg_recording_arguments`].
 #[cfg(unix)]
 fn fake_ffmpeg_recording_arguments_advertising_segment_extensions(directory: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
@@ -85,6 +85,7 @@ fn fake_ffmpeg_recording_arguments_advertising_segment_extensions(directory: &Pa
             "  *demuxer=hls*)\n",
             "    printf '%s\\n' '  -allowed_segment_extensions list'\n",
             "    printf '%s\\n' '      segment extensions to allow'\n",
+            "    printf '%s\\n' '  -extension_picky bool'\n",
             "    exit 0;;\n",
             "esac\n",
             "printf '%s\\n' \"$@\" > \"$0.args\"\n",
@@ -501,7 +502,9 @@ async fn mux_with_stop_intent(intent: Option<crate::video::StopIntent>) -> Manif
 #[tokio::test]
 async fn ffmpeg_hls_staging_omits_the_segment_extension_option_when_the_build_lacks_it() {
     let directory = tempfile::tempdir().expect("create FFmpeg argument test directory");
-    let ffmpeg = fake_ffmpeg_recording_arguments(directory.path());
+    let ffmpeg = fake_ffmpeg_recording_arguments(directory.path())
+        .canonicalize()
+        .expect("resolve full FFmpeg executable path");
     let output = directory.path().join("output.mp4");
     let args = run_ffmpeg_recording_args(&ffmpeg, &output, None, SubtitleOutput::default()).await;
 
@@ -519,13 +522,19 @@ async fn ffmpeg_hls_staging_omits_the_segment_extension_option_when_the_build_la
         !args.iter().any(|arg| arg == "-allowed_segment_extensions"),
         "an FFmpeg without the option must not be handed it, it fails as 'Option not found': {args:?}"
     );
+    assert!(
+        !args.iter().any(|arg| arg == "-extension_picky"),
+        "FFmpeg 7.0 does not expose extension_picky and must not be passed it: {args:?}"
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn ffmpeg_hls_staging_restricts_child_segments_when_the_option_is_supported() {
     let directory = tempfile::tempdir().expect("create FFmpeg argument test directory");
-    let ffmpeg = fake_ffmpeg_recording_arguments_advertising_segment_extensions(directory.path());
+    let ffmpeg = fake_ffmpeg_recording_arguments_advertising_segment_extensions(directory.path())
+        .canonicalize()
+        .expect("resolve full FFmpeg executable path");
     let output = directory.path().join("output.mp4");
     let args = run_ffmpeg_recording_args(&ffmpeg, &output, None, SubtitleOutput::default()).await;
 
@@ -538,6 +547,11 @@ async fn ffmpeg_hls_staging_restricts_child_segments_when_the_option_is_supporte
         args.windows(2)
             .any(|pair| pair == ["-allowed_segment_extensions", "bin"]),
         "HLS child resources must remain restricted to generated .bin files: {args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-extension_picky", "0"]),
+        "FFmpeg builds advertising extension_picky must receive the compatibility setting: {args:?}"
     );
     assert!(
         args.windows(2)

@@ -3106,7 +3106,7 @@ async fn run_live_hls_tracks_with_loaded_tracks(
 
     let all_tracks_ended = video_plan.end_list && audio_plan.is_none_or(|plan| plan.end_list);
     if !all_tracks_ended {
-        guard_manifest_child_url(source_url, &*video_plan.playlist_url, guarded_child_hosts)
+        guard_manifest_child_url(source_url, &video_plan.playlist_url, guarded_child_hosts)
             .map_err(|error| ManifestRunError::Unsupported(error.to_string()))?;
         if let Some(plan) = audio_plan {
             guard_manifest_child_url(source_url, &plan.playlist_url, guarded_child_hosts)

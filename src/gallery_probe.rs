@@ -822,12 +822,13 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
 ) -> Result<usize, GalleryError> {
     let (mut count, queue_url) =
         enumerate_gallery_files_streamed_pass(tool, url, options, &items_tx).await?;
-    if count == 0 && !items_tx.is_closed() {
-        if let Some(queue_url) = queue_url.filter(|queued| queued != url) {
-            let (queued_count, _) =
-                enumerate_gallery_files_streamed_pass(tool, &queue_url, options, &items_tx).await?;
-            count += queued_count;
-        }
+    if count == 0
+        && !items_tx.is_closed()
+        && let Some(queue_url) = queue_url.filter(|queued| queued != url)
+    {
+        let (queued_count, _) =
+            enumerate_gallery_files_streamed_pass(tool, &queue_url, options, &items_tx).await?;
+        count += queued_count;
     }
     if count == 0 && !items_tx.is_closed() {
         let batched = enumerate_gallery_files_with_proxy(tool, url, options);

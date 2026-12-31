@@ -1394,21 +1394,24 @@ esac
 
         let log = std::fs::read_to_string(script.with_extension("proxy-log"))
             .expect("read root/child proxy log");
-        let invocations: Vec<Vec<&str>> = log
-            .lines()
-            .map(|line| line.split('|').collect())
-            .collect();
+        let invocations: Vec<Vec<&str>> =
+            log.lines().map(|line| line.split('|').collect()).collect();
         assert_eq!(invocations.len(), 2, "root and child must both run: {log}");
         assert_eq!(invocations[0][0], "https://gallery-origin.example/");
         assert_eq!(invocations[1][0], "http://127.0.0.1:8443/private");
         for invocation in &invocations {
             assert_eq!(invocation.len(), 3, "proxy log fields: {invocation:?}");
-            assert!(!invocation[1].is_empty(), "HTTP proxy missing: {invocation:?}");
-            assert!(!invocation[2].is_empty(), "HTTPS proxy missing: {invocation:?}");
+            assert!(
+                !invocation[1].is_empty(),
+                "HTTP proxy missing: {invocation:?}"
+            );
+            assert!(
+                !invocation[2].is_empty(),
+                "HTTPS proxy missing: {invocation:?}"
+            );
         }
         assert_eq!(
-            invocations[0][1],
-            invocations[1][1],
+            invocations[0][1], invocations[1][1],
             "queued child must inherit the root handoff HTTP proxy"
         );
         assert_eq!(invocations[0][2], invocations[1][2]);

@@ -1366,7 +1366,7 @@ for arg do
 done
 printf '%s|%s|%s\n' "$target" "${HTTP_PROXY:-}" "${HTTPS_PROXY:-}" >> "$0.proxy-log"
 case "$target" in
-  *gallery-origin.example*) printf '%s\n' '[6, "http://127.0.0.1:8443/private", {}]' ;;
+  *gallery-origin.example*) printf '%s\n' '[6, "https://127.0.0.1:8443/private", {}]' ;;
   *) printf '%s\n' '[3, "https://cdn.example/item.jpg", {"filename": "item.jpg", "extension": "jpg"}]' ;;
 esac
 "#
@@ -1410,7 +1410,7 @@ esac
             log.lines().map(|line| line.split('|').collect()).collect();
         assert_eq!(invocations.len(), 2, "root and child must both run: {log}");
         assert_eq!(invocations[0][0], "https://gallery-origin.example/");
-        assert_eq!(invocations[1][0], "http://127.0.0.1:8443/private");
+        assert_eq!(invocations[1][0], "https://127.0.0.1:8443/private");
         for invocation in &invocations {
             assert_eq!(invocation.len(), 3, "proxy log fields: {invocation:?}");
             assert!(

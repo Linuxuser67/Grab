@@ -1981,11 +1981,7 @@ async fn transfer_static_manifest_tracks(
                 dash_resources(video.as_ref()).len(),
             );
             if let Some(audio) = audio.as_ref() {
-                register_manifest_track_progress(
-                    tx,
-                    TrackKind::Audio,
-                    dash_resources(audio).len(),
-                );
+                register_manifest_track_progress(tx, TrackKind::Audio, dash_resources(audio).len());
             }
             if let Some(subtitle_plan) = subtitle.as_ref() {
                 register_manifest_track_progress(
@@ -3361,17 +3357,9 @@ async fn run_incremental_hls_vod(
     let video = Arc::from(video);
     let audio = audio.map(Arc::from);
     let mut subtitle = subtitle.map(Arc::from);
-    register_manifest_track_progress(
-        &tx,
-        TrackKind::Video,
-        hls_resources(video.as_ref()).len(),
-    );
+    register_manifest_track_progress(&tx, TrackKind::Video, hls_resources(video.as_ref()).len());
     if let Some(audio_plan) = audio.as_deref() {
-        register_manifest_track_progress(
-            &tx,
-            TrackKind::Audio,
-            hls_resources(audio_plan).len(),
-        );
+        register_manifest_track_progress(&tx, TrackKind::Audio, hls_resources(audio_plan).len());
     }
     if let Some(subtitle_plan) = subtitle.as_deref() {
         register_manifest_track_progress(
@@ -6644,7 +6632,9 @@ async fn fetch_and_write_hls_track(
     }
     let planned = u64::try_from(resources.len()).unwrap_or(u64::MAX);
     let initial_completed = writer.as_ref().map_or(planned, |writer| {
-        u64::try_from(writer.next_resource_index()).unwrap_or(u64::MAX).min(planned)
+        u64::try_from(writer.next_resource_index())
+            .unwrap_or(u64::MAX)
+            .min(planned)
     });
     if planned > 0 {
         tx.send(manifest_resource_progress_message(
@@ -6982,7 +6972,9 @@ async fn fetch_and_write_ordered_track(
     let resource_count = resources.len();
     let planned = u64::try_from(resource_count).unwrap_or(u64::MAX);
     let initial_completed = writer.as_ref().map_or(planned, |writer| {
-        u64::try_from(writer.next_resource_index()).unwrap_or(u64::MAX).min(planned)
+        u64::try_from(writer.next_resource_index())
+            .unwrap_or(u64::MAX)
+            .min(planned)
     });
     if planned > 0 {
         tx.send(manifest_resource_progress_message(

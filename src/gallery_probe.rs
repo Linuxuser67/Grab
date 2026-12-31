@@ -2280,7 +2280,7 @@ fi
 
         let cmd = enumerate_command(
             std::path::Path::new("/nonexistent/gallery-dl"),
-            "https://www.tiktok.com/@someone",
+            "https://example.test/profile",
             GalleryEnumerationOptions {
                 cookies_file: None,
                 cookies_browser: None,

@@ -199,18 +199,18 @@ fn record_manifest_resource_progress(
 
     let now = Instant::now();
     match st.resource_rate {
-        Some((previous, sampled_at, _)) if aggregate.0 > previous && !is_new_track => {
+        Some((_, _, rate)) if is_new_track => {
+            // A newly observed rendition can arrive with a resumed prefix.
+            // Reset the sample time so another track's elapsed time is excluded.
+            st.resource_rate = Some((aggregate.0, now, rate));
+        }
+        Some((previous, sampled_at, _)) if aggregate.0 > previous => {
             let elapsed = now.duration_since(sampled_at).as_secs_f64().max(0.001);
             st.resource_rate = Some((
                 aggregate.0,
                 now,
                 aggregate.0.saturating_sub(previous) as f64 / elapsed,
             ));
-        }
-        Some((previous, _, rate)) if aggregate.0 > previous => {
-            // A newly observed rendition may arrive with a resumed prefix;
-            // do not mistake those pre-existing resources for transfer speed.
-            st.resource_rate = Some((aggregate.0, now, rate));
         }
         None => st.resource_rate = Some((aggregate.0, now, 0.0)),
         _ => {}

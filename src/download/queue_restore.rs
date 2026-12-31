@@ -1227,6 +1227,7 @@ mod referrer_restore_tests {
             login: None,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             file_rows: Vec::new(),
         };
         let item: StoredItem = serde_json::from_value(serde_json::json!({

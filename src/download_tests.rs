@@ -8390,12 +8390,14 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
         planned: 20,
     })
     .expect("register pending audio rendition");
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Video,
         completed: 10,
         planned: 10,
-    })
+        },
+    )))
     .expect("complete video rendition");
     tx.send(EngineMsg::Phase(
         "Manifest count updates drained".to_string(),
@@ -8412,12 +8414,14 @@ fn manifest_track_totals_are_registered_while_phase_owns_detail() {
     let phase_detail_preserved = item.detail() == "Manifest count updates drained";
     let video_only_progress = item.progress();
 
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Audio,
         completed: 5,
         planned: 20,
-    })
+        },
+    )))
     .expect("advance the pending audio rendition");
     tx.send(EngineMsg::Phase("Second count update drained".to_string()))
         .expect("send second phase marker");
@@ -8489,19 +8493,23 @@ fn manifest_resource_completion_does_not_finish_the_row_before_finalization() {
         planned: 20,
     })
     .expect("register audio rendition");
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 100,
         track: crate::manifest_destination::TrackKind::Video,
         completed: 10,
         planned: 10,
-    })
+        },
+    )))
     .expect("complete video rendition");
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 100,
         track: crate::manifest_destination::TrackKind::Audio,
         completed: 20,
         planned: 20,
-    })
+        },
+    )))
     .expect("complete audio rendition");
     tx.send(EngineMsg::Phase("Finalizing output…".to_string()))
         .expect("set finalization phase");
@@ -8549,19 +8557,23 @@ fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
         planned: 5,
     })
     .expect("register audio resources");
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Video,
         completed: 3,
         planned: 5,
-    })
+        },
+    )))
     .expect("initialize video progress sample with resumed prefix");
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Audio,
         completed: 2,
         planned: 5,
-    })
+        },
+    )))
     .expect("initialize audio progress sample with resumed prefix");
     tx.send(EngineMsg::Progress {
         downloaded: 0,
@@ -8585,12 +8597,14 @@ fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
     );
 
     std::thread::sleep(Duration::from_millis(500));
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Video,
         completed: 4,
         planned: 5,
-    })
+        },
+    )))
     .expect("advance resource progress after resumed prefixes");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !item.detail().contains("60%") && std::time::Instant::now() < deadline {
@@ -8624,12 +8638,14 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Video,
         completed: 3,
         planned: 10,
-    })
+        },
+    )))
     .expect("send byte-less resource progress");
 
     let context = glib::MainContext::default();
@@ -8662,12 +8678,14 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
 
     // A late smaller report (the other track's plan) must not shrink the
     // map, and a live-style None report must leave the counts untouched.
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 0,
         track: crate::manifest_destination::TrackKind::Video,
         completed: 1,
         planned: 4,
-    })
+        },
+    )))
     .expect("send late smaller resource progress");
     tx.send(EngineMsg::Progress {
         downloaded: 0,
@@ -8761,12 +8779,14 @@ fn manifest_counts_own_the_bar_over_the_estimated_total() {
         item.progress()
     );
 
-    tx.send(EngineMsg::ManifestResourceProgress {
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
         downloaded: 60,
         track: crate::manifest_destination::TrackKind::Video,
         completed: 2,
         planned: 10,
-    })
+        },
+    )))
     .expect("send counted progress");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while item.manifest_counts() != Some((2, 10)) && std::time::Instant::now() < deadline {

@@ -1351,15 +1351,21 @@ mod tests {
             crate::download_net::acquire_public_resolution(root_host)
                 .expect("register original browser handoff host")
         };
+        assert!(crate::download_net::is_untrusted_handoff_host(root_host));
 
         let directory = tempfile::tempdir().expect("create gallery guard fixture");
         let script = directory.path().join("fake-gallery-dl");
         std::fs::write(
             &script,
             r#"#!/bin/sh
-for last do :; done
-printf '%s|%s|%s\n' "$last" "${HTTP_PROXY:-}" "${HTTPS_PROXY:-}" >> "$0.proxy-log"
-case "$last" in
+target=""
+previous=""
+for arg do
+    if [ "$previous" = "--" ]; then target="$arg"; fi
+    previous="$arg"
+done
+printf '%s|%s|%s\n' "$target" "${HTTP_PROXY:-}" "${HTTPS_PROXY:-}" >> "$0.proxy-log"
+case "$target" in
   *gallery-origin.example*) printf '%s\n' '[6, "http://127.0.0.1:8443/private", {}]' ;;
   *) printf '%s\n' '[3, "https://cdn.example/item.jpg", {"filename": "item.jpg", "extension": "jpg"}]' ;;
 esac
@@ -1389,7 +1395,12 @@ esac
         .await
         .expect("enumerate root and child gallery URLs");
 
-        assert_eq!(count, 1);
+        let diagnostic_log = std::fs::read_to_string(script.with_extension("proxy-log"))
+            .unwrap_or_else(|error| format!("could not read proxy log: {error}"));
+        assert_eq!(
+            count, 1,
+            "expected the queued child file to be delivered; invocation log: {diagnostic_log}"
+        );
         let item = items_rx.recv().await.expect("receive child file");
         assert_eq!(item.filename, "item.jpg");
 

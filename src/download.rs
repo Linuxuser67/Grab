@@ -1132,6 +1132,7 @@ impl DownloadManager {
         }
     }
 
+    #[cfg(not(test))]
     fn queue_persist_warning(&self) {
         let callback = self.on_persist_warning.borrow().clone();
         if let Some(callback) = callback {

@@ -1468,12 +1468,21 @@ mod tests {
         assert_eq!(response, expected);
 
         // The pooled client reuses the connection for a different host.
-        client
+        match client
             .write_all(
                 b"GET http://second.example/next HTTP/1.1\r\nHost: second.example\r\nCookie: session=secret\r\n\r\n",
             )
             .await
-            .unwrap();
+        {
+            Ok(()) => {}
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                ),
+                "a closed single-exchange proxy connection may reject reuse with a socket-close error: {error}"
+            ),
+        }
         tokio::time::sleep(Duration::from_millis(400)).await;
 
         let forwarded = upstream.await.unwrap();

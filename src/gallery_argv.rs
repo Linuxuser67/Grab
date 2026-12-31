@@ -849,39 +849,4 @@ mod tests {
         assert!(instagram_throttle_args("https://example.com/gallery", true).is_empty());
         assert!(instagram_throttle_args("https://example.com/gallery", false).is_empty());
     }
-
-    #[test]
-    fn download_argv_excludes_tiktok_profile_avatar_for_range_alignment() {
-        let argv = download_argv(
-            &tool(),
-            "https://www.tiktok.com/@someone",
-            Path::new("/tmp/dest"),
-            None,
-            None,
-            test_options(GalleryFilter::All),
-        );
-        assert!(
-            argv.windows(2)
-                .any(|pair| pair[0] == "-o" && pair[1] == "extractor.tiktok.include=posts"),
-            "profile downloads must skip the avatar child so picker --range indices align: {argv:?}"
-        );
-
-        for url in [
-            "https://www.tiktok.com/@someone/video/123",
-            "https://example.com/gallery",
-        ] {
-            let argv = download_argv(
-                &tool(),
-                url,
-                Path::new("/tmp/dest"),
-                None,
-                None,
-                test_options(GalleryFilter::All),
-            );
-            assert!(
-                !argv.iter().any(|arg| arg == "extractor.tiktok.include=posts"),
-                "non-profile URL must not carry the profile include override: {url} {argv:?}"
-            );
-        }
-    }
 }

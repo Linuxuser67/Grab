@@ -2280,16 +2280,15 @@ fi
         );
     }
 
-    /// The gallery probe must outlive a slow profile walk: a TikTok-style
-    /// queue dispatch paginates every item list page before the first file
-    /// lands, which took ~29 s against the bundled tool. The yt-dlp probe
-    /// already budgets FETCH_TIMEOUT_SECS (60 s), and the comment on
-    /// PROBE_TIMEOUT promises the same.
+    /// The probe walks exactly what the picker enumeration walks: a
+    /// queue-dispatching profile paginating every item list page before the
+    /// first file lands measured 48-57 s against the bundled tool, so a probe
+    /// budget below the enumeration budget kills a walk that would succeed.
     #[test]
     fn probe_timeout_matches_the_ytdlp_probe_budget() {
         assert!(
-            PROBE_TIMEOUT >= Duration::from_secs(60),
-            "gallery probe budget {PROBE_TIMEOUT:?} would kill a full profile walk"
+            PROBE_TIMEOUT >= ENUMERATE_TIMEOUT,
+            "gallery probe budget {PROBE_TIMEOUT:?} is below the enumeration budget {ENUMERATE_TIMEOUT:?}"
         );
     }
 

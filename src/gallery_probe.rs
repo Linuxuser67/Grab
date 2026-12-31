@@ -12,10 +12,11 @@ use std::time::Duration;
 use crate::gallery_tools::GalleryError;
 use crate::video_spawn::ProcessGroupGuard;
 
-/// Timeout for the gallery-dl probe (same as the yt-dlp probe, whose
-/// `FETCH_TIMEOUT_SECS` is 60 s). A queue-dispatching profile walks every
-/// item-list page before the first file is emitted, which measured ~29 s.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Budget for the gallery-dl probe. The probe walks exactly what the picker
+/// enumeration walks (a queue-dispatching profile paginates every item list
+/// page before the first file), so it gets the same budget as
+/// [`ENUMERATE_TIMEOUT`] rather than a tighter one.
+const PROBE_TIMEOUT: Duration = ENUMERATE_TIMEOUT;
 
 /// Inputs for one gallery-dl preview probe.
 #[derive(Default)]

@@ -1238,8 +1238,11 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
             vec![complete_resource.clone()],
             &staging,
             1,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut complete_abort,
         )
         .await
@@ -1288,8 +1291,11 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
             vec![attempt_resource],
             &attempt_directory,
             1,
-            &attempt_tx,
-            &attempt_downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &attempt_tx,
+                downloaded: &attempt_downloaded,
+            },
             &mut abort,
         )
         .await
@@ -1359,8 +1365,11 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
             vec![complete_resource, slow_resource],
             &staging,
             1,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut resume_abort,
         )
         .await
@@ -4942,8 +4951,11 @@ async fn hls_fmp4_fixture_downloads_and_finalizes_with_audio_and_video() {
             hls_resources(&plan),
             &video_dir,
             3,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut abort,
         )
         .await
@@ -5627,8 +5639,11 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
             dash_resources(&video_plan),
             &video_dir,
             3,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut abort,
         )
         .await
@@ -5646,8 +5661,11 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
             dash_resources(&audio_plan),
             &audio_dir,
             3,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Audio,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut abort,
         )
         .await
@@ -7459,8 +7477,11 @@ program-after.ts
             hls_resources(&plan),
             &video_dir,
             2,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut abort,
         )
         .await

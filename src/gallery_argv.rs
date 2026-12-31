@@ -996,6 +996,15 @@ mod tests {
             ),
             "query order and missing probe extensions do not change identity"
         );
+        assert_eq!(
+            first,
+            file_selection_sha256(
+                "https://media-cdn.example.test/media/a.mp4?id=42&token=refreshed",
+                "a",
+                "mp4"
+            ),
+            "CDN host changes must not invalidate a selected file identity"
+        );
         assert_ne!(
             first,
             file_selection_sha256(
@@ -1035,6 +1044,10 @@ mod tests {
             .as_str()
             .expect("identity predicate");
         assert!(expression.contains(&hash));
+        assert!(
+            !expression.contains("urlsplit(_url).hostname"),
+            "selection identity must not depend on which CDN serves the file"
+        );
         assert!(
             expression.contains(" in {"),
             "selected hashes use constant-time set membership"

@@ -1013,7 +1013,13 @@ impl DownloadManager {
                             PumpStep::Next
                         } else {
                             this.pump_progress(
-                                &item, &mut st, progress.downloaded, None, None, 0, 0,
+                                &item,
+                                &mut st,
+                                progress.downloaded,
+                                None,
+                                None,
+                                0,
+                                0,
                             )
                         }
                     }

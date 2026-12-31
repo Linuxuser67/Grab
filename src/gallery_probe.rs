@@ -826,11 +826,18 @@ fn enumerate_gallery_files_streamed_pass<'a>(
             stderr_abort.abort();
         }
         if !status.success() {
-            reader.record_error(GalleryError::probe(format!(
+            let error = GalleryError::probe(format!(
                 "{}{}",
                 exit_message("gallery-dl enumerate", &status),
                 stderr_summary(&stderr_tail)
-            )));
+            ));
+            // The root command's exit status belongs to the gallery request
+            // itself. Child failures are partial extractor errors: retain
+            // their items and continue with later sibling dispatches.
+            if depth == 0 {
+                return Err(error);
+            }
+            reader.record_error(error);
         }
         reader.finish()?;
         Ok(count)

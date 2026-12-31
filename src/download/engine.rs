@@ -209,6 +209,11 @@ fn record_manifest_resource_plan(
     track: crate::manifest_destination::TrackKind,
     planned: u64,
 ) {
+    if planned == 0 {
+        return;
+    }
+    let slot = manifest_track_slot(track);
+    st.manifest_track_started[slot] = false;
     update_manifest_track_counts(item, st, track, 0, planned);
 }
 

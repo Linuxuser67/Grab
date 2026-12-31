@@ -1323,6 +1323,79 @@ mod tests {
         );
     }
 
+    /// The public-only decision belongs to the original browser handoff, not
+    /// to each extractor URL. A child may use a different host (including a
+    /// private literal), but every gallery-dl process in the queue graph must
+    /// still be routed through the guarded proxy.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_child_gallery_keeps_the_root_handoff_guard_on_another_host() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let _policy_lock = crate::download_net::lock_untrusted_handoff_policy_for_test();
+        let root_host = "gallery-origin.example";
+        let _root_lease = crate::download_net::acquire_public_resolution(root_host)
+            .expect("register original browser handoff host");
+
+        let directory = tempfile::tempdir().expect("create gallery guard fixture");
+        let script = directory.path().join("fake-gallery-dl");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+for last do :; done
+printf '%s|%s|%s\n' "$last" "${HTTP_PROXY:-}" "${HTTPS_PROXY:-}" >> "$0.proxy-log"
+case "$last" in
+  *gallery-origin.example*) printf '%s\n' '[6, "http://127.0.0.1:8443/private", {}]' ;;
+  *) printf '%s\n' '[3, "https://cdn.example/item.jpg", {"filename": "item.jpg", "extension": "jpg"}]' ;;
+esac
+"#
+        )
+        .expect("write fake gallery-dl");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake gallery-dl executable");
+
+        let (items_tx, mut items_rx) =
+            tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let count = enumerate_gallery_files_streamed_with_proxy(
+            &script,
+            "https://gallery-origin.example/",
+            GalleryEnumerationOptions {
+                cookies_file: None,
+                cookies_browser: None,
+                user_agent: None,
+                referer_context: None,
+                filter: crate::gallery_argv::GalleryFilter::All,
+                proxy: None,
+                login_config: None,
+            },
+            items_tx,
+        )
+        .await
+        .expect("enumerate root and child gallery URLs");
+
+        assert_eq!(count, 1);
+        let item = items_rx.recv().await.expect("receive child file");
+        assert_eq!(item.filename, "item.jpg");
+
+        let log = std::fs::read_to_string(script.with_extension("proxy-log"))
+            .expect("read root/child proxy log");
+        let invocations: Vec<Vec<&str>> = log.lines().map(|line| line.split('|').collect()).collect();
+        assert_eq!(invocations.len(), 2, "root and child must both run: {log}");
+        assert_eq!(invocations[0][0], "https://gallery-origin.example/");
+        assert_eq!(invocations[1][0], "http://127.0.0.1:8443/private");
+        for invocation in &invocations {
+            assert_eq!(invocation.len(), 3, "proxy log fields: {invocation:?}");
+            assert!(!invocation[1].is_empty(), "HTTP proxy missing: {invocation:?}");
+            assert!(!invocation[2].is_empty(), "HTTPS proxy missing: {invocation:?}");
+        }
+        assert_eq!(
+            invocations[0][1],
+            invocations[1][1],
+            "queued child must inherit the root handoff HTTP proxy"
+        );
+        assert_eq!(invocations[0][2], invocations[1][2]);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn run_timeout_is_a_probe_error() {

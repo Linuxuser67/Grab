@@ -12,11 +12,10 @@ use std::time::Duration;
 use crate::gallery_tools::GalleryError;
 use crate::video_spawn::ProcessGroupGuard;
 
-/// Budget for the gallery-dl probe. The probe walks exactly what the picker
-/// enumeration walks (a queue-dispatching profile paginates every item list
-/// page before the first file), so it gets the same budget as
-/// [`ENUMERATE_TIMEOUT`] rather than a tighter one.
-const PROBE_TIMEOUT: Duration = ENUMERATE_TIMEOUT;
+/// Budget for the gallery-dl probe. The probe is document mode (`-J`) and
+/// silent until it prints, so it is the one walk that still needs a total
+/// bound rather than the streamed path's idle bound.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Inputs for one gallery-dl preview probe.
 #[derive(Default)]
@@ -637,34 +636,6 @@ fn enumerate_command(
     Ok(cmd)
 }
 
-/// Wall-clock bound for the document-mode enumeration. It buffers the whole
-/// output itself, so the streamed path's idle bound doesn't apply.
-/// Batch (document) enumeration budget. The walk scales with the source, so
-/// this only bounds a wedged tool: closing the picker drops the future and
-/// kills the child (kill_on_drop).
-const ENUMERATE_TIMEOUT: Duration = Duration::from_secs(900);
-
-/// Non-streamed enumeration in document mode: the whole output arrives as one
-/// pretty-printed JSON array, the fatal error's `[-1]` message included. The
-/// streamed path falls back to this when it collected nothing, because jsonl
-/// mode swallows that message (see `enumerate_gallery_files_streamed`).
-pub(crate) async fn enumerate_gallery_files_with_proxy(
-    tool: &Path,
-    url: &str,
-    options: GalleryEnumerationOptions<'_>,
-) -> Result<Vec<GalleryItem>, GalleryError> {
-    let cmd = enumerate_command(tool, url, options, false)?;
-    let output = run_to_completion(cmd, ENUMERATE_TIMEOUT, "gallery-dl enumerate").await?;
-    if !output.status.success() {
-        return Err(GalleryError::probe(failure_message(
-            "gallery-dl enumerate",
-            &output.status,
-            &output.stderr,
-        )));
-    }
-    parse_document(&output.stdout)
-}
-
 /// Idle bound between lines for the streamed enumeration. Large galleries
 /// throttle between items, so the idle bound is generous; an enumeration has
 /// no separate wall-clock cap because its cost is the source's size.
@@ -828,15 +799,6 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
         let (queued_count, _) =
             enumerate_gallery_files_streamed_pass(tool, &queue_url, options, &items_tx).await?;
         count += queued_count;
-    }
-    if count == 0 && !items_tx.is_closed() {
-        let batched = enumerate_gallery_files_with_proxy(tool, url, options);
-        for item in batched.await? {
-            if items_tx.send(item).await.is_err() {
-                break;
-            }
-            count += 1;
-        }
     }
     Ok(count)
 }
@@ -1613,84 +1575,6 @@ done
         assert_eq!(item.filename, "1.jpg");
     }
 
-    /// A silent stream — jsonl drops the fatal error's `[-1]` message — must
-    /// re-run in document mode and forward the items it finds.
-    #[tokio::test]
-    #[cfg(target_os = "linux")]
-    async fn streamed_enumerate_falls_back_to_document_mode() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("create test directory");
-        let script = dir.path().join("fake-gallery-dl.sh");
-        std::fs::write(
-            &script,
-            concat!(
-                "#!/bin/sh\n",
-                // Streamed run: nothing, like a swallowed error, exit 0.
-                "case \"$*\" in\n",
-                "  *output.jsonl=true*) exit 0;;\n",
-                "esac\n",
-                // Document run: one file message.
-                "printf '%s' '[[3, \"https://example.com/1.jpg\", {\"filename\": \"1.jpg\"}]]'\n",
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
-        let count = enumerate_gallery_files_streamed(
-            &script,
-            "https://example.com/",
-            None,
-            None,
-            crate::gallery_argv::GalleryFilter::All,
-            tx,
-        )
-        .await
-        .unwrap();
-        assert_eq!(count, 1);
-        let item = rx
-            .try_recv()
-            .expect("fallback items must reach the receiver");
-        assert_eq!(item.filename, "1.jpg");
-    }
-
-    /// The fallback's error must propagate: it is exactly the error the
-    /// streamed run lost, so returning `Ok(0)` would hide the failure.
-    #[tokio::test]
-    #[cfg(target_os = "linux")]
-    async fn streamed_enumerate_reports_fallback_error() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("create test directory");
-        let script = dir.path().join("fake-gallery-dl.sh");
-        std::fs::write(
-            &script,
-            concat!(
-                "#!/bin/sh\n",
-                "case \"$*\" in\n",
-                "  *output.jsonl=true*) exit 0;;\n",
-                "esac\n",
-                "printf '%s' '[[-1, {\"error\": \"HttpError\", \"message\": \"404\"}]]'\n",
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
-        let result = enumerate_gallery_files_streamed(
-            &script,
-            "https://example.com/",
-            None,
-            None,
-            crate::gallery_argv::GalleryFilter::All,
-            tx,
-        )
-        .await;
-        assert!(result.is_err(), "a swallowed error must surface, not Ok(0)");
-        assert!(rx.try_recv().is_err(), "no items were ever listed");
-    }
-
     #[test]
     fn should_surface_auth_errors() {
         assert!(should_surface(&GalleryError::probe(
@@ -2136,42 +2020,6 @@ done
         assert!(msg.ends_with('é'), "{msg}");
     }
 
-    /// Document-mode enumeration surfaces the same stderr login message.
-    #[tokio::test]
-    #[cfg(target_os = "linux")]
-    async fn enumerate_error_surfaces_stderr_login_message() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("create test directory");
-        let script = dir.path().join("fake-gallery-dl.sh");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\necho 'gallery-dl: AuthenticationError: login required' >&2\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let err = enumerate_gallery_files_with_proxy(
-            &script,
-            "https://example.com/",
-            GalleryEnumerationOptions {
-                cookies_file: None,
-                cookies_browser: None,
-                user_agent: None,
-                referer_context: None,
-                filter: crate::gallery_argv::GalleryFilter::All,
-                proxy: None,
-                login_config: None,
-            },
-        )
-        .await
-        .expect_err("failed enumeration must error");
-        assert!(
-            err.to_string().contains("login required"),
-            "enumerate error must surface the stderr login message: {err}"
-        );
-    }
-
     /// Picker enumeration must carry the same card credentials as the probe.
     #[test]
     fn enumerate_command_carries_login_config() {
@@ -2320,8 +2168,8 @@ fi
     #[test]
     fn probe_timeout_matches_the_ytdlp_probe_budget() {
         assert!(
-            PROBE_TIMEOUT >= ENUMERATE_TIMEOUT,
-            "gallery probe budget {PROBE_TIMEOUT:?} is below the enumeration budget {ENUMERATE_TIMEOUT:?}"
+            PROBE_TIMEOUT >= Duration::from_secs(60),
+            "gallery probe budget {PROBE_TIMEOUT:?} would kill a full profile walk"
         );
     }
 
@@ -2423,82 +2271,6 @@ esac
         assert!(
             calls.contains("profile-child"),
             "the follow-up must target the queued URL: {calls}"
-        );
-    }
-
-    /// A queue-dispatched page (a profile) yields only queue messages in the
-    /// streamed `-j` run, so the streamed pass finds no files and the existing
-    /// empty-stream fallback resolves it once in document mode (`-J`), where
-    /// the queued children are walked into real file lines.
-    #[tokio::test]
-    #[cfg(target_os = "linux")]
-    async fn streamed_enumerate_resolves_queue_dispatched_results() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("create test directory");
-        let script = dir.path().join("fake-gallery-dl.sh");
-        let log = dir.path().join("argv.log");
-        let body = r#"#!/bin/sh
-log="@LOG@"
-printf 'CALL\n' >> "$log"
-printf '%s\n' "$@" >> "$log"
-has_J=0
-has_j=0
-jsonl=0
-for a in "$@"; do
-  if [ "$a" = "-J" ]; then has_J=1; fi
-  if [ "$a" = "-j" ]; then has_j=1; fi
-  if [ "$a" = "output.jsonl=true" ]; then jsonl=1; fi
-done
-if [ "$jsonl" = "1" ] && [ "$has_j" = "1" ]; then
-  # Streamed pass: a queue dispatch carries no files of its own.
-  printf '%s\n' '[6, "https://example.test/profile/posts", {"category":"example","subcategory":"posts"}]'
-elif [ "$has_J" = "1" ]; then
-  # Document fallback resolves the queued children into files.
-  printf '%s' '[[3, "https://cdn.example/one.jpg", {"filename":"one", "extension":"jpg", "category":"example"}], [3, "https://cdn.example/two.mp4", {"filename":"two", "extension":"mp4", "category":"example"}]]'
-else
-  printf '%s' '[]'
-fi
-"#;
-        std::fs::write(&script, body.replace("@LOG@", &log.display().to_string())).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
-        let count = enumerate_gallery_files_streamed(
-            &script,
-            "https://example.test/profile",
-            None,
-            None,
-            crate::gallery_argv::GalleryFilter::All,
-            tx,
-        )
-        .await
-        .expect("queue-dispatched enumeration must succeed");
-        assert_eq!(count, 2);
-        let mut names = Vec::new();
-        while let Ok(item) = rx.try_recv() {
-            names.push(item.filename);
-        }
-        assert_eq!(names, ["one", "two"]);
-
-        let log = std::fs::read_to_string(&log).expect("fake tool never ran");
-        let lines: Vec<&str> = log.lines().collect();
-        assert!(
-            lines.contains(&"-j"),
-            "the streamed pass must not pair -J with jsonl: {log}"
-        );
-        assert!(
-            lines.contains(&"-J"),
-            "the empty-stream fallback must resolve the queue in document mode: {log}"
-        );
-        assert_eq!(
-            lines.iter().filter(|line| **line == "CALL").count(),
-            3,
-            "the page, its streamed queue child, then the document fallback: {log}"
-        );
-        assert!(
-            !lines.iter().any(|line| line.contains("tiktok")),
-            "enumeration must stay extractor-agnostic: {log}"
         );
     }
 }

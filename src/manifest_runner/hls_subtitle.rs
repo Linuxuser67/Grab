@@ -823,6 +823,7 @@ pub(super) async fn fetch(
             origin_context: origin_context.as_ref(),
         },
         hls_resources(plan.as_ref()),
+        crate::manifest_destination::TrackKind::Subtitles,
         &directory,
         HLS_STATIC_RESOURCE_CONNECTIONS,
         &tx,

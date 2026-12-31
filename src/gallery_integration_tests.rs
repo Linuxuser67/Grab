@@ -404,6 +404,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 args = sys.argv[1:]
 dest = Path(args[args.index("-D") + 1])
@@ -432,6 +433,12 @@ children = [
     ]),
 ]
 
+def selection_hash(url, filename):
+    parsed = urlsplit(url)
+    stem, extension = os.path.splitext(filename)
+    identity = (parsed.hostname or "") + "\0" + parsed.path + "\0" + stem + "\0" + extension.lstrip(".")
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
 def range_contains(index, spec):
     if not spec:
         return True
@@ -448,7 +455,7 @@ nonce = os.environ["GRAB_GALLERY_EVENT_NONCE"]
 for child_name, files in children:
     for local_index, (filename, url) in enumerate(files, 1):
         if selection_hashes is not None:
-            selected = hashlib.sha256(url.encode("utf-8")).hexdigest() in selection_hashes
+            selected = selection_hash(url, filename) in selection_hashes
         else:
             # gallery-dl applies --range within each child extractor job.
             selected = range_contains(local_index, range_value)
@@ -466,8 +473,16 @@ for child_name, files in children:
     // The global picker selection spans two child jobs. Their local ranges
     // differ, so selected-file identities must be filtered across both jobs.
     let selected_file_hashes = vec![
-        crate::gallery_argv::file_url_sha256("https://cdn.example.test/a3.jpg"),
-        crate::gallery_argv::file_url_sha256("https://cdn.example.test/b1.jpg"),
+        crate::gallery_argv::file_selection_sha256(
+            "https://cdn.example.test/a3.jpg?token=preview",
+            "a3",
+            "jpg",
+        ),
+        crate::gallery_argv::file_selection_sha256(
+            "https://cdn.example.test/b1.jpg?token=preview",
+            "b1",
+            "jpg",
+        ),
     ];
     let dest = directory.path().join("downloads");
     let job = crate::gallery_argv::GalleryJob {

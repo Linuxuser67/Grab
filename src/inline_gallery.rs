@@ -438,7 +438,13 @@ impl GalleryPickerStream {
                 item.extra
                     .get("_gallery_dl_url")
                     .and_then(|value| value.as_str())
-                    .map(crate::gallery_argv::file_url_sha256)
+                    .map(|url| {
+                        crate::gallery_argv::file_selection_sha256(
+                            url,
+                            &item.filename,
+                            &item.extension,
+                        )
+                    })
             })
             .collect::<Vec<_>>();
         self.grid.append_with_file_hashes(&titles, &file_hashes);

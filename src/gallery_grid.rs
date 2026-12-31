@@ -402,7 +402,7 @@ impl GalleryGrid {
         let file_hashes = self.inner.file_hashes.borrow();
         selected
             .iter()
-            .map(|index| file_hashes.get(*index)?.clone())
+            .map(|index| file_hashes.get(*index)?.as_ref().cloned())
             .collect()
     }
 

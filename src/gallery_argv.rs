@@ -756,15 +756,29 @@ mod tests {
     }
 
     #[test]
-    fn file_url_sha256_matches_the_standard_digest() {
-        let hash = file_url_sha256("abc");
-        assert_eq!(
-            hash,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    fn file_selection_identity_ignores_signed_query_parameters() {
+        let first = file_selection_sha256(
+            "https://cdn.example.test/media/a.mp4?token=first",
+            "a",
+            "mp4",
         );
-        assert!(valid_file_url_sha256(&hash));
-        assert!(!valid_file_url_sha256(&hash.to_ascii_uppercase()));
+        let refreshed = file_selection_sha256(
+            "https://cdn.example.test/media/a.mp4?token=refreshed",
+            "a",
+            "mp4",
+        );
+        assert_eq!(first, refreshed);
+        assert!(valid_file_url_sha256(&first));
+        assert!(!valid_file_url_sha256(&first.to_ascii_uppercase()));
         assert!(!valid_file_url_sha256("short"));
+        assert_ne!(
+            first,
+            file_selection_sha256(
+                "https://cdn.example.test/media/a.mp4?token=refreshed",
+                "different",
+                "mp4"
+            )
+        );
     }
 
     #[test]

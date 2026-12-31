@@ -1325,7 +1325,6 @@ mod tests {
 
     #[test]
     fn guarded_proxy_unparseable_url_fails_closed_only_with_configured_proxy() {
-        let mut cmd = tokio::process::Command::new("true");
         let result = guarded_handoff_for_url("not a url", true);
         assert!(
             result.is_err(),
@@ -1346,10 +1345,12 @@ mod tests {
     async fn streamed_child_gallery_keeps_the_root_handoff_guard_on_another_host() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let _policy_lock = crate::download_net::lock_untrusted_handoff_policy_for_test();
         let root_host = "gallery-origin.example";
-        let _root_lease = crate::download_net::acquire_public_resolution(root_host)
-            .expect("register original browser handoff host");
+        let _root_lease = {
+            let _policy_lock = crate::download_net::lock_untrusted_handoff_policy_for_test();
+            crate::download_net::acquire_public_resolution(root_host)
+                .expect("register original browser handoff host")
+        };
 
         let directory = tempfile::tempdir().expect("create gallery guard fixture");
         let script = directory.path().join("fake-gallery-dl");

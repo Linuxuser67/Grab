@@ -197,7 +197,7 @@ fn record_manifest_resource_progress(
 
     let now = Instant::now();
     match st.resource_rate {
-        Some((previous, sampled_at, rate)) if aggregate.0 > previous => {
+        Some((previous, sampled_at, _)) if aggregate.0 > previous => {
             let elapsed = now.duration_since(sampled_at).as_secs_f64().max(0.001);
             st.resource_rate = Some((
                 aggregate.0,

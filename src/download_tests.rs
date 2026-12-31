@@ -8399,6 +8399,18 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
         "count pair must move the bar without bytes, got {}",
         item.progress()
     );
+    let resource_total = gettextrs::ngettext(
+        "{completed} of {planned} resource",
+        "{completed} of {planned} resources",
+        10,
+    )
+    .replace("{completed}", "3")
+    .replace("{planned}", "10");
+    assert!(
+        item.detail().contains(&resource_total),
+        "count-based progress must expose its resource denominator, got: {}",
+        item.detail()
+    );
     let blocks = manager.piece_bitmap(id);
     assert_eq!(blocks.len(), 10);
     assert_eq!(blocks.iter().filter(|done| **done).count(), 3);

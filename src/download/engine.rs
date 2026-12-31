@@ -994,16 +994,15 @@ impl DownloadManager {
                         }
                         PumpStep::Next
                     }
-                    EngineMsg::ManifestResourceProgress {
-                        downloaded,
-                        track,
-                        completed,
-                        planned,
-                    } => {
+                    EngineMsg::ManifestResourceProgress(progress) => {
                         record_manifest_resource_progress(
-                            &item, &mut st, track, completed, planned,
+                            &item,
+                            &mut st,
+                            progress.track,
+                            progress.completed,
+                            progress.planned,
                         );
-                        if st.phase_owned && downloaded == 0 {
+                        if st.phase_owned && progress.downloaded == 0 {
                             if let Some((completed, planned)) =
                                 item.manifest_counts().filter(|(_, planned)| *planned > 0)
                             {
@@ -1013,7 +1012,9 @@ impl DownloadManager {
                             }
                             PumpStep::Next
                         } else {
-                            this.pump_progress(&item, &mut st, downloaded, None, None, 0, 0)
+                            this.pump_progress(
+                                &item, &mut st, progress.downloaded, None, None, 0, 0,
+                            )
                         }
                     }
                     EngineMsg::SeedProgress {

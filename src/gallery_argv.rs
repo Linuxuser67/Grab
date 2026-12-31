@@ -143,6 +143,7 @@ pub(crate) struct GalleryDownloadOptions<'a> {
     pub filter: GalleryFilter,
     pub speed_limit: Option<u64>,
     pub range: Option<&'a str>,
+    pub selected_file_hashes: Option<&'a [String]>,
     pub proxy: Option<&'a crate::net_types::ResolvedProxy>,
     pub event_nonce: &'a str,
     pub login_config: Option<&'a Path>,
@@ -193,6 +194,7 @@ pub fn download_argv(
         filter,
         speed_limit,
         range,
+        selected_file_hashes,
         proxy,
         event_nonce,
         login_config,
@@ -237,13 +239,19 @@ pub fn download_argv(
         argv.push("--user-agent".to_string());
         argv.push(ua.to_string());
     }
-    push_filter(&mut argv, filter);
+    // A picker uses stable file identities across child jobs; its temporary
+    // global filter replaces both the shared type filter and positional range.
+    if selected_file_hashes.is_none() {
+        push_filter(&mut argv, filter);
+    }
     if let Some(limit) = speed_limit {
         argv.push("-r".to_string());
         argv.push(limit.to_string());
     }
-    // Picker selection: only download the chosen indices.
-    if let Some(spec) = range {
+    // Legacy queue entries still use --range; new picker entries filter by identity.
+    if selected_file_hashes.is_none()
+        && let Some(spec) = range
+    {
         argv.push("--range".to_string());
         argv.push(spec.to_string());
     }
@@ -354,6 +362,8 @@ pub struct GalleryFileState {
 /// Upper bound on gallery file rows retained per collection, applied at
 /// queue restore (truncation) and live append (creation stop).
 pub(crate) const MAX_GALLERY_FILE_ROWS: usize = 10_000;
+/// Maximum stable file identities retained by a gallery picker job.
+pub(crate) const MAX_STORED_GALLERY_SELECTED_FILES: usize = 100_000;
 /// Bounds for restored selection/caption lists, mirroring the row cap.
 pub(crate) const MAX_STORED_SELECTED_FILES: usize = 10_000;
 pub(crate) const MAX_STORED_CAPTION_SIDECARS: usize = 1_000;
@@ -385,11 +395,12 @@ pub struct GalleryJob {
     pub login: Option<crate::download_auth::LoginCredentials>,
     /// Per-download speed cap in bytes/sec (`-r`/`--limit-rate`); `None` = unlimited.
     pub speed_limit: Option<u64>,
-    /// gallery-dl `--range` spec for a file-picker selection (e.g. "1,3,5-7");
-    /// `None` = download everything. Set by the picker (Phase 3); the backend
-    /// just threads it through to the argv.
+    /// Legacy positional selection used by queue entries saved before identity filtering.
     #[serde(default)]
     pub range: Option<String>,
+    /// SHA-256 media identities selected by the picker; signed URLs are not persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_file_hashes: Option<Vec<String>>,
     /// File rows are projected into the collection UI and persist with the
     /// single gallery owner, not as independently scheduled queue entries.
     #[serde(default)]
@@ -583,6 +594,7 @@ mod tests {
             login: None,
             speed_limit: None,
             range: None,
+            selected_file_hashes: None,
             file_rows: Vec::new(),
         };
         let mut payload = serde_json::to_value(job).expect("serialize gallery job");

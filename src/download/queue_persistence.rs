@@ -1,6 +1,6 @@
 //! Queue file persistence and immutable queue snapshots for the download manager.
 
-use super::queue_restore::MAX_QUEUE_BYTES;
+use super::queue_restore::{MAX_QUEUE_BYTES, MAX_QUEUE_READ_BYTES};
 use super::{
     DownloadManager, DownloadStatus, QUEUE_TMP_COUNTER, QUEUE_VERSION, RestoreState, StoredItem,
     StoredQueue,
@@ -398,7 +398,16 @@ impl DownloadManager {
             return Some(text);
         }
         Self::prune_done_history_to_size_budget(&mut queue);
-        encode(&queue)
+        let text = encode(&queue)?;
+        if text.len() as u64 > MAX_QUEUE_READ_BYTES {
+            tracing::error!(
+                bytes = text.len(),
+                limit = MAX_QUEUE_READ_BYTES,
+                "active download queue exceeds the restore read ceiling; refusing to replace the last readable snapshot"
+            );
+            return None;
+        }
+        Some(text)
     }
 
     /// Drop the oldest completed history until the queue fits restore's soft
@@ -797,7 +806,7 @@ mod seeding_persistence_tests {
 
 #[cfg(test)]
 mod queue_size_budget_tests {
-    use super::{DownloadManager, MAX_QUEUE_BYTES};
+    use super::{DownloadManager, MAX_QUEUE_BYTES, MAX_QUEUE_READ_BYTES};
     use crate::download_pieces::SegmentState;
     use crate::download_store::{DownloadStatus, QUEUE_VERSION, StoredItem, StoredQueue};
 
@@ -822,6 +831,23 @@ mod queue_size_budget_tests {
         let mut item = segmented_item(index, "done");
         item.gallery = Some(serde_json::json!({ "blob": "x".repeat(400_000) }));
         item
+    }
+
+    #[test]
+    fn persist_refuses_active_snapshot_above_restore_read_ceiling() {
+        let mut item = segmented_item(0, "paused");
+        item.gallery = Some(serde_json::json!({
+            "blob": "x".repeat(MAX_QUEUE_READ_BYTES as usize)
+        }));
+        let queue = StoredQueue {
+            version: QUEUE_VERSION,
+            items: vec![item],
+        };
+
+        assert!(
+            DownloadManager::serialize_snapshot(queue).is_none(),
+            "an active-only snapshot above the hard read ceiling must not replace the last readable queue"
+        );
     }
 
     #[test]

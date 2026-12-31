@@ -19,8 +19,8 @@ pub(super) const MAX_QUEUE_BYTES: u64 = 10_000_000;
 /// real queue, and reading it could exhaust memory at launch. Parsed JSON
 /// expands several times over its text (dense scalar arrays, `Value` trees),
 /// so the ceiling bounds the deserialized footprint too, not just the read.
-const MAX_QUEUE_READ_BYTES: u64 = 16_000_000;
-/// Maximum entries restored from one queue file.
+pub(super) const MAX_QUEUE_READ_BYTES: u64 = 16_000_000;
+/// Maximum completed-history entries restored alongside all active rows.
 const MAX_QUEUE_ITEMS: usize = 1000;
 
 struct RestoreSweepPlan {
@@ -597,11 +597,11 @@ impl DownloadManager {
                 "truncating download queue ({} items, keeping active first)",
                 items.len()
             );
-            let (mut active, done): (Vec<StoredItem>, Vec<StoredItem>) = items
+            let (active, done): (Vec<StoredItem>, Vec<StoredItem>) = items
                 .into_iter()
                 .partition(|it| !matches!(it.status, DownloadStatus::Done));
-            active.truncate(MAX_QUEUE_ITEMS);
-            let skip = done.len().saturating_sub(MAX_QUEUE_ITEMS - active.len());
+            let history_capacity = MAX_QUEUE_ITEMS.saturating_sub(active.len());
+            let skip = done.len().saturating_sub(history_capacity);
             items = active
                 .into_iter()
                 .chain(done.into_iter().skip(skip))
@@ -854,6 +854,41 @@ mod queue_read_tests {
         assert_eq!(segments.done.len(), 65_536);
         assert!(queue_file.is_file());
         assert!(!queue_file.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn restore_keeps_every_active_row_when_active_queue_exceeds_history_limit() {
+        let directory = tempfile::tempdir().expect("create queue directory");
+        let queue_file = directory.path().join("queue.json");
+        let dest_dir = directory.path().join("downloads");
+        std::fs::create_dir_all(&dest_dir).expect("create download directory");
+        let active_count = MAX_QUEUE_ITEMS + 5;
+        let items: Vec<serde_json::Value> = (0..active_count)
+            .map(|index| {
+                serde_json::json!({
+                    "url": format!("https://example.test/{index}.iso"),
+                    "dest_dir": dest_dir,
+                    "filename": format!("{index}.iso"),
+                    "status": "paused",
+                })
+            })
+            .collect();
+        let queue = serde_json::json!({ "version": QUEUE_VERSION, "items": items });
+        std::fs::write(
+            &queue_file,
+            serde_json::to_vec(&queue).expect("serialize active queue"),
+        )
+        .expect("write active queue");
+
+        let restored = DownloadManager::load_restore_queue(queue_file)
+            .expect("active queue loads")
+            .expect("active queue is present");
+
+        assert_eq!(
+            restored.len(),
+            active_count,
+            "the history limit must never truncate resumable rows"
+        );
     }
 
     #[test]

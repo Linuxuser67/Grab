@@ -125,6 +125,8 @@ struct PumpState {
     last_total: Option<(u64, bool)>,
     // Independent cumulative resource totals for each selected manifest rendition.
     manifest_track_counts: [Option<(u64, u64)>; 3],
+    // First worker progress sample per track is a resume baseline, not transfer velocity.
+    manifest_track_started: [bool; 3],
     // Last aggregate resource sample and the measured completion rate (resources/s).
     resource_rate: Option<(u64, Instant, f64)>,
     // Row URL and selected-files suffix are fixed at intake for the row's lifetime.
@@ -148,6 +150,7 @@ impl PumpState {
             phase_owned: false,
             last_total: None,
             manifest_track_counts: [None; 3],
+            manifest_track_started: [false; 3],
             resource_rate: None,
             url: String::new(),
             sel_suffix: String::new(),
@@ -169,21 +172,21 @@ fn manifest_track_slot(track: crate::manifest_destination::TrackKind) -> usize {
 }
 
 /// Merge one track's cumulative count and publish the aggregate across all tracks.
-fn record_manifest_resource_progress(
+/// Merge a single rendition's cumulative count and publish the combined presentation total.
+fn update_manifest_track_counts(
     item: &DownloadItem,
     st: &mut PumpState,
     track: crate::manifest_destination::TrackKind,
     completed: u64,
     planned: u64,
-) {
+) -> (u64, u64) {
     if planned == 0 {
-        return;
+        return item.manifest_counts().unwrap_or((0, 0));
     }
 
     let slot = manifest_track_slot(track);
-    let previous_track = st.manifest_track_counts[slot];
-    let is_new_track = previous_track.is_none();
-    let (previous_completed, previous_planned) = previous_track.unwrap_or((0, 0));
+    let (previous_completed, previous_planned) =
+        st.manifest_track_counts[slot].unwrap_or((0, 0));
     let planned = previous_planned.max(planned);
     let completed = previous_completed.max(completed).min(planned);
     st.manifest_track_counts[slot] = Some((completed, planned));
@@ -196,12 +199,41 @@ fn record_manifest_resource_progress(
             (done.saturating_add(*track_done), total.saturating_add(*track_total))
         });
     item.set_manifest_counts(aggregate.0, aggregate.1);
+    aggregate
+}
+
+/// Register a selected rendition's denominator without treating it as transfer progress.
+fn record_manifest_resource_plan(
+    item: &DownloadItem,
+    st: &mut PumpState,
+    track: crate::manifest_destination::TrackKind,
+    planned: u64,
+) {
+    update_manifest_track_counts(item, st, track, 0, planned);
+}
+
+/// Record a track sample and derive an aggregate resource transfer rate.
+fn record_manifest_resource_progress(
+    item: &DownloadItem,
+    st: &mut PumpState,
+    track: crate::manifest_destination::TrackKind,
+    completed: u64,
+    planned: u64,
+) {
+    if planned == 0 {
+        return;
+    }
+
+    let slot = manifest_track_slot(track);
+    let first_track_sample = !st.manifest_track_started[slot];
+    st.manifest_track_started[slot] = true;
+    let aggregate = update_manifest_track_counts(item, st, track, completed, planned);
 
     let now = Instant::now();
     match st.resource_rate {
-        Some((_, _, rate)) if is_new_track => {
-            // A newly observed rendition can arrive with a resumed prefix.
-            // Reset the sample time so another track's elapsed time is excluded.
+        Some((_, _, rate)) if first_track_sample => {
+            // The first sample may include a resumed prefix. Reset the timing
+            // baseline while retaining the established rate from active tracks.
             st.resource_rate = Some((aggregate.0, now, rate));
         }
         Some((previous, sampled_at, _)) if aggregate.0 > previous => {
@@ -945,6 +977,18 @@ impl DownloadManager {
                     } => this.pump_progress(
                         &item, &mut st, downloaded, total, resources, uploaded, upload_bps,
                     ),
+                    EngineMsg::ManifestResourcePlan { track, planned } => {
+                        record_manifest_resource_plan(&item, &mut st, track, planned);
+                        if let Some((completed, planned)) =
+                            item.manifest_counts().filter(|(_, planned)| *planned > 0)
+                        {
+                            item.set_progress(manifest_resource_progress_fraction(
+                                completed,
+                                planned,
+                            ));
+                        }
+                        PumpStep::Next
+                    }
                     EngineMsg::ManifestResourceProgress {
                         downloaded,
                         track,

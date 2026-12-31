@@ -3583,7 +3583,11 @@ mod destination_part_tests {
         let journal = tokio::fs::read(video_dir.join("local.m3u8"))
             .await
             .expect("error path must persist the latest committed journal");
-        let local = parse_local_playlist(&journal);
+        let local = broadcast_hls::MediaPlaylist::parse(
+            std::str::from_utf8(&journal).expect("journal is UTF-8"),
+            &crate::manifest::BROADCAST_HLS_PARSE_LIMITS,
+        )
+        .expect("parse persisted live HLS journal");
         assert_eq!(local.segments.len(), 1);
         assert!(local.segments[0].uri.contains("12"));
     }

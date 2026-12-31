@@ -388,6 +388,123 @@ async fn gallery_integration_range_indexes_filtered_files() {
 }
 
 #[tokio::test]
+#[cfg(target_os = "linux")]
+async fn gallery_integration_global_picker_range_is_not_reapplied_per_child() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("create child-selection fixture");
+    let tool = directory.path().join("fake-gallery-dl.py");
+    let script = r#"#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+dest = Path(args[args.index("-D") + 1])
+dest.mkdir(parents=True, exist_ok=True)
+range_value = args[args.index("--range") + 1] if "--range" in args else None
+selection_hashes = None
+
+if "--config-json" in args:
+    config_path = Path(args[args.index("--config-json") + 1])
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    expression = config["extractor"]["*"]["file-filter"]
+    if isinstance(expression, list):
+        expression = "\n".join(expression)
+    selection_hashes = set(re.findall(r"\b[0-9a-f]{64}\b", expression))
+
+children = [
+    ("child-a", [
+        ("a1.jpg", "https://cdn.example.test/a1.jpg"),
+        ("a2.jpg", "https://cdn.example.test/a2.jpg"),
+        ("a3.jpg", "https://cdn.example.test/a3.jpg"),
+    ]),
+    ("child-b", [
+        ("b1.jpg", "https://cdn.example.test/b1.jpg"),
+        ("b2.jpg", "https://cdn.example.test/b2.jpg"),
+        ("b3.jpg", "https://cdn.example.test/b3.jpg"),
+    ]),
+]
+
+def range_contains(index, spec):
+    if not spec:
+        return True
+    for part in spec.split(","):
+        if "-" in part:
+            first, last = (int(value) for value in part.split("-", 1))
+        else:
+            first = last = int(part)
+        if first <= index <= last:
+            return True
+    return False
+
+nonce = os.environ["GRAB_GALLERY_EVENT_NONCE"]
+for child_name, files in children:
+    for local_index, (filename, url) in enumerate(files, 1):
+        if selection_hashes is not None:
+            selected = hashlib.sha256(url.encode("utf-8")).hexdigest() in selection_hashes
+        else:
+            # gallery-dl applies --range within each child extractor job.
+            selected = range_contains(local_index, range_value)
+        if not selected:
+            continue
+        path = dest / filename
+        path.write_text(f"{child_name}:{local_index}:{url}", encoding="utf-8")
+        print(f"@GRAB:{nonce}:START:{path}", flush=True)
+        print(f"@GRAB:{nonce}:DONE:{path}", flush=True)
+"#;
+    std::fs::write(&tool, script).expect("write fake gallery-dl");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+        .expect("make fake gallery-dl executable");
+
+    // The global picker positions 3-4 are child A's third item and child
+    // B's first item. gallery-dl interprets the same range independently
+    // in each child job, which currently selects A3 and B3 instead.
+    let range = crate::gallery_argv::range_spec(&[2, 3]).expect("global picker range");
+    assert_eq!(range, "3-4");
+    let dest = directory.path().join("downloads");
+    let job = crate::gallery_argv::GalleryJob {
+        item_id: 9,
+        page_url: "https://example.test/gallery".to_string(),
+        referer: None,
+        title: "child selection".to_string(),
+        file_count: Some(2),
+        dest_dir: dest.clone(),
+        filter: GalleryFilter::All,
+        cookies_browser: "none".to_string(),
+        login: None,
+        speed_limit: None,
+        range: Some(range),
+        file_rows: Vec::new(),
+    };
+
+    let result = crate::gallery_runner::run_gallery_download(&job, &tool, None, None, |_| {})
+        .await
+        .expect("fake gallery-dl should complete");
+    assert_eq!(result.files_completed, 2);
+
+    let mut names = std::fs::read_dir(&dest)
+        .expect("read downloaded child files")
+        .map(|entry| {
+            entry
+                .expect("read child file entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(
+        names,
+        ["a3.jpg", "b1.jpg"],
+        "global picker positions must map to each child's local file, not reuse one range"
+    );
+}
+
+#[tokio::test]
 async fn gallery_dl_sends_proxy_credentials_from_environment() {
     let Some(tool) = find_gallery_dl() else {
         eprintln!("SKIP: gallery-dl not on PATH");

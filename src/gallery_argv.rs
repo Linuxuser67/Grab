@@ -292,10 +292,8 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
     use sha2::Digest as _;
 
     let parsed = url::Url::parse(url).ok();
-    let host = parsed
-        .as_ref()
-        .and_then(|parsed| parsed.host_str())
-        .unwrap_or("");
+    // The same gallery file can move between CDN hosts. Keep identity tied
+    // to the stable resource path/query and its file metadata, not the host.
     let path = parsed.as_ref().map_or(url, |parsed| parsed.path());
     let mut query = parsed
         .as_ref()
@@ -319,7 +317,7 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
             filename = stem;
         }
     }
-    let identity = format!("{host}\0{path}\0{query}\0{filename}\0{extension}");
+    let identity = format!("{path}\0{query}\0{filename}\0{extension}");
     let digest = sha2::Sha256::digest(identity.as_bytes());
 
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -396,7 +394,7 @@ pub(crate) fn selection_filter_config(
         "file-filter": [
             filter.to_filter_expr(),
             format!(
-                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
+                "std.hashlib.sha256(urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
             )
         ]
     })

@@ -58,6 +58,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.8" type="development" date="2026-12-31">
+      <description>
+        <ul>
+          <li>Gallery enumeration follows a queue dispatch with a streamed pass, so the file list fills while a large collection is still being walked instead of appearing all at once at the end.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.7" type="development" date="2026-12-31">
       <description>
         <ul>

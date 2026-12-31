@@ -2020,8 +2020,6 @@ done
         assert!(msg.ends_with('é'), "{msg}");
     }
 
-    /// Document-mode enumeration surfaces the same stderr login message.
-
     /// Picker enumeration must carry the same card credentials as the probe.
     #[test]
     fn enumerate_command_carries_login_config() {

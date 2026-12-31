@@ -171,7 +171,6 @@ fn manifest_track_slot(track: crate::manifest_destination::TrackKind) -> usize {
     }
 }
 
-/// Merge one track's cumulative count and publish the aggregate across all tracks.
 /// Merge a single rendition's cumulative count and publish the combined presentation total.
 fn update_manifest_track_counts(
     item: &DownloadItem,
@@ -215,6 +214,7 @@ fn record_manifest_resource_plan(
     }
     let slot = manifest_track_slot(track);
     st.manifest_track_started[slot] = false;
+    st.resource_rate = None;
     update_manifest_track_counts(item, st, track, 0, planned);
 }
 

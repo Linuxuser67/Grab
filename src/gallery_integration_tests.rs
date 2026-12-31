@@ -350,6 +350,12 @@ async fn gallery_integration_selected_download_uses_global_file_filter() {
         selected_file_hashes: Some(selected_file_hashes),
         file_rows: Vec::new(),
     };
+    let expected_stem = selected
+        .filename
+        .rsplit_once('.')
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case(&selected.extension))
+        .map_or(selected.filename.as_str(), |(stem, _)| stem);
+    let expected_filename = format!("{expected_stem}.{}", selected.extension);
     let result =
         match crate::gallery_runner::run_gallery_download(&job, &tool, None, None, |_| {}).await {
             Ok(result) => result,
@@ -364,16 +370,21 @@ async fn gallery_integration_selected_download_uses_global_file_filter() {
         };
 
     assert_eq!(result.files_completed, 1);
-    let files = std::fs::read_dir(&dest)
+    let mut files = std::fs::read_dir(&dest)
         .expect("read selected-download directory")
-        .map(|entry| entry.expect("read selected file entry").file_name())
+        .map(|entry| {
+            entry
+                .expect("read selected file entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect::<Vec<_>>();
-    assert_eq!(files.len(), 1, "identity filter downloads only the picked file");
-    assert!(
-        dest.join("img1.jpg").is_file()
-            || dest.join("img2.jpg").is_file()
-            || dest.join("img3.jpg").is_file(),
-        "selected item is one of the fixture images"
+    files.sort();
+    assert_eq!(
+        files,
+        vec![expected_filename],
+        "identity filter downloads exactly the item returned by enumeration"
     );
 }
 

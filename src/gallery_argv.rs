@@ -103,6 +103,7 @@ impl GalleryFilter {
 /// gallery-dl uses 1-based indices; consecutive runs compress to `a-b`.
 /// Empty input returns `None` (caller should reject empty selections).
 /// Example: [0, 1, 2, 4, 6, 7] -> "1-3,5,7-8".
+#[cfg(test)]
 pub fn range_spec(selected: &[usize]) -> Option<String> {
     if selected.is_empty() {
         return None;
@@ -127,6 +128,7 @@ pub fn range_spec(selected: &[usize]) -> Option<String> {
 }
 
 /// Format one 0-based inclusive run as a 1-based gallery-dl range.
+#[cfg(test)]
 fn format_range(start: usize, end: usize) -> String {
     // gallery-dl indices are 1-based.
     let s = start + 1;

@@ -296,7 +296,7 @@ async fn gallery_integration_selected_download_uses_global_file_filter() {
         eprintln!("SKIP: gallery-dl not on PATH");
         return;
     };
-    let Some((_server, port)) = start_server() else {
+    let Some((_server, _port)) = start_server() else {
         if std::env::var("GRAB_REQUIRE_GALLERY_DL").as_deref() == Ok("1") {
             panic!("GRAB_REQUIRE_GALLERY_DL=1 but cannot bind to port 80 for integration test");
         }

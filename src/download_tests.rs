@@ -8567,6 +8567,18 @@ fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
     })
     .expect("render initial resource progress");
 
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("50%") && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        item.detail().contains("50%"),
+        "both resumed prefixes must be reflected before the next sample, got: {}",
+        item.detail()
+    );
+
     std::thread::sleep(Duration::from_millis(500));
     tx.send(EngineMsg::ManifestResourceProgress {
         downloaded: 0,
@@ -8575,7 +8587,6 @@ fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
         planned: 5,
     })
     .expect("advance resource progress after resumed prefixes");
-    let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !item.detail().contains("60%") && std::time::Instant::now() < deadline {
         context.iteration(false);

@@ -975,26 +975,20 @@ impl DownloadManager {
             let (tx, rx) = tokio::sync::watch::channel(None::<queue_persistence::SequencedQueue>);
             let (warning_tx, warning_rx) = tokio::sync::watch::channel(false);
             let warning_latched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let task = tokio_rt().spawn(Self::persist_task_loop(
-                rx,
-                {
-                    let warning_latched = std::sync::Arc::clone(&warning_latched);
-                    move |(seq, queue): queue_persistence::SequencedQueue| {
-                        let persisted = Self::serialize_snapshot(queue)
-                            .is_some_and(|text| Self::write_queue_file(&text, seq));
-                        if queue_persistence::queue_persist_warning_due(
-                            persisted,
-                            &warning_latched,
-                        ) {
-                            warning_tx.send_replace(true);
-                        } else if persisted {
-                            // A successful save also clears an undelivered
-                            // warning before the GTK receiver displays it.
-                            warning_tx.send_replace(false);
-                        }
+            let task = tokio_rt().spawn(Self::persist_task_loop(rx, {
+                let warning_latched = std::sync::Arc::clone(&warning_latched);
+                move |(seq, queue): queue_persistence::SequencedQueue| {
+                    let persisted = Self::serialize_snapshot(queue)
+                        .is_some_and(|text| Self::write_queue_file(&text, seq));
+                    if queue_persistence::queue_persist_warning_due(persisted, &warning_latched) {
+                        warning_tx.send_replace(true);
+                    } else if persisted {
+                        // A successful save also clears an undelivered
+                        // warning before the GTK receiver displays it.
+                        warning_tx.send_replace(false);
                     }
-                },
-            ));
+                }
+            }));
             (Some(tx), Some(task), warning_rx)
         };
         let (restore_ready, _) = tokio::sync::watch::channel(false);

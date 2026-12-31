@@ -27,10 +27,7 @@ pub(super) type SequencedQueue = (u64, StoredQueue);
 
 /// Report the first consecutive failed queue write, then suppress repeats
 /// until a later snapshot is durably written.
-pub(super) fn queue_persist_warning_due(
-    persisted: bool,
-    warning_latched: &AtomicBool,
-) -> bool {
+pub(super) fn queue_persist_warning_due(persisted: bool, warning_latched: &AtomicBool) -> bool {
     if persisted {
         warning_latched.store(false, Ordering::Release);
         false

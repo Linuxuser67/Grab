@@ -56,6 +56,8 @@ mod msg_type {
     pub const FILE: i64 = 3;
     /// Error message: `[-1, {error, message}]`.
     pub const ERROR: i64 = -1;
+    /// Queue message: `[6, "url", {metadata}]` — a child extractor to run.
+    pub const QUEUE: i64 = 6;
 }
 
 /// Content type derived from the probe JSON's `extension` field.
@@ -704,12 +706,14 @@ pub(crate) async fn enumerate_gallery_files_streamed(
     .await
 }
 
-pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
+/// One streamed pass over one URL. Returns the files forwarded and, when the
+/// URL dispatched a queue instead, that child target (see `ProbeReader`).
+async fn enumerate_gallery_files_streamed_pass(
     tool: &Path,
     url: &str,
     options: GalleryEnumerationOptions<'_>,
-    items_tx: tokio::sync::mpsc::Sender<GalleryItem>,
-) -> Result<usize, GalleryError> {
+    items_tx: &tokio::sync::mpsc::Sender<GalleryItem>,
+) -> Result<(usize, Option<String>), GalleryError> {
     // Same line-streaming shape as the yt-dlp runner (see video_runner.rs).
     let mut cmd = enumerate_command(tool, url, options, true)?;
     // stdout is the line stream; stderr is kept as a short tail for the
@@ -771,7 +775,7 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
         if let Some(item) = reader.feed(&m) {
             // A closed receiver means the UI is gone: stop early.
             if items_tx.send(item).await.is_err() {
-                return Ok(count);
+                return Ok((count, reader.queue_url.clone()));
             }
             count += 1;
         }
@@ -799,13 +803,32 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
             stderr_summary(&stderr_tail)
         )));
     }
+    let queue_url = reader.queue_url.clone();
     reader.finish()?;
-    // gallery-dl's jsonl mode drops the final `[-1]` message on a fatal
-    // extraction error and still exits 0 (DataJob.run only appends it to the
-    // buffer that jsonl mode no longer dumps). An empty stream is therefore
-    // ambiguous — genuinely no files, or a swallowed error — so re-run once
-    // in document mode, the only form where that error reaches us, and
-    // forward whatever it found. Cost: empty galleries walk twice.
+    Ok((count, queue_url))
+}
+
+/// Streamed gallery enumeration with the child-extractor and document
+/// fallbacks. A queue-dispatching URL (a profile) emits no files of its own,
+/// only a `[6, url]` handoff; walking that handoff with the same streamed
+/// pass keeps the picker filling as the child pages instead of producing one
+/// silent blob at the end.
+pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
+    tool: &Path,
+    url: &str,
+    options: GalleryEnumerationOptions<'_>,
+    items_tx: tokio::sync::mpsc::Sender<GalleryItem>,
+) -> Result<usize, GalleryError> {
+    let (mut count, queue_url) =
+        enumerate_gallery_files_streamed_pass(tool, url, options, &items_tx).await?;
+    if count == 0
+        && !items_tx.is_closed()
+        && let Some(queue_url) = queue_url.filter(|queued| queued != url)
+    {
+        let (queued_count, _) =
+            enumerate_gallery_files_streamed_pass(tool, &queue_url, options, &items_tx).await?;
+        count += queued_count;
+    }
     if count == 0 && !items_tx.is_closed() {
         let batched = enumerate_gallery_files_with_proxy(tool, url, options);
         for item in batched.await? {
@@ -978,6 +1001,10 @@ struct ProbeReader {
     /// surfaced by `finish` when nothing was collected.
     pending_err: Option<GalleryError>,
     got_items: bool,
+    /// First queue-dispatch target (`[6, "url", …]`): a profile-like URL hands
+    /// its children to a derived extractor job instead of emitting files.
+    /// Kept so the caller can walk that child with the same streamed pass.
+    queue_url: Option<String>,
 }
 
 /// Stand-in for a file message whose metadata is missing or unreadable.
@@ -1008,6 +1035,13 @@ impl ProbeReader {
     /// Message types (first array element): 2 = directory context, 3 = file,
     /// -1 = error.
     fn feed(&mut self, m: &serde_json::Value) -> Option<GalleryItem> {
+        if self.queue_url.is_none() && m.get(0).and_then(|v| v.as_i64()) == Some(msg_type::QUEUE) {
+            self.queue_url = m
+                .get(1)
+                .and_then(|v| v.as_str())
+                .filter(|url| url.starts_with("https://"))
+                .map(str::to_string);
+        }
         match m.get(0).and_then(|v| v.as_i64()) {
             Some(msg_type::FILE) => {
                 self.file_index += 1;
@@ -2338,6 +2372,60 @@ fi
         );
     }
 
+    /// A queue-dispatched URL is followed with the *same streamed* pass, so
+    /// the child extractor's file lines reach the picker as they are paged
+    /// instead of waiting for a document-mode blob at the end.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_follows_a_queue_dispatch() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("argv.log");
+        let body = r#"#!/bin/sh
+log="@LOG@"
+printf 'CALL\n' >> "$log"
+for arg in "$@"; do printf '%s\n' "$arg" >> "$log"; done
+case "$*" in
+  *profile-child*) printf '%s\n' '[3,"https://cdn.example.test/file.jpg",{}]' ;;
+  *) printf '%s\n' '[6,"https://cdn.example.test/profile-child",{}]' ;;
+esac
+"#
+        .replace("@LOG@", &log.display().to_string());
+        std::fs::write(&script, body).expect("write fake tool");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let same = "https://cdn.example.test/profile";
+        let count = enumerate_gallery_files_streamed(
+            &script,
+            same,
+            None,
+            None,
+            crate::gallery_argv::GalleryFilter::All,
+            tx,
+        )
+        .await
+        .expect("streamed enumeration must follow the queue handoff");
+        assert_eq!(count, 1, "the child's file line must be forwarded");
+        assert!(
+            rx.try_recv().is_ok(),
+            "the followed file must have reached the picker stream"
+        );
+        let calls = std::fs::read_to_string(&log).expect("read argv log");
+        assert_eq!(
+            calls.matches("CALL").count(),
+            2,
+            "one pass for the page, one streamed pass for its queue child: {calls}"
+        );
+        assert!(
+            calls.contains("profile-child"),
+            "the follow-up must target the queued URL: {calls}"
+        );
+    }
+
     /// A queue-dispatched page (a profile) yields only queue messages in the
     /// streamed `-j` run, so the streamed pass finds no files and the existing
     /// empty-stream fallback resolves it once in document mode (`-J`), where
@@ -2405,8 +2493,8 @@ fi
         );
         assert_eq!(
             lines.iter().filter(|line| **line == "CALL").count(),
-            2,
-            "one streamed run, then one document fallback: {log}"
+            3,
+            "the page, its streamed queue child, then the document fallback: {log}"
         );
         assert!(
             !lines.iter().any(|line| line.contains("tiktok")),

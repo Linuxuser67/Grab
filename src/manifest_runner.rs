@@ -1724,11 +1724,13 @@ async fn stage_optional_hls_subtitle(
             origin_context: context.origin_context,
         },
         hls_resources(plan),
-        TrackKind::Subtitles,
         directory,
         HLS_STATIC_RESOURCE_CONNECTIONS,
-        context.tx,
-        context.downloaded,
+        ManifestResourceProgressReporter {
+            track: TrackKind::Subtitles,
+            tx: context.tx,
+            downloaded: context.downloaded,
+        },
         abort,
     )
     .await?
@@ -1847,11 +1849,13 @@ async fn transfer_static_manifest_tracks(
                             origin_context,
                         },
                         hls_resources(video.as_ref()),
-                        TrackKind::Video,
                         video_dir,
                         HLS_STATIC_RESOURCE_CONNECTIONS,
-                        tx,
-                        downloaded,
+                        ManifestResourceProgressReporter {
+                            track: TrackKind::Video,
+                            tx,
+                            downloaded,
+                        },
                         &mut video_abort,
                     );
                     let audio_transfer = fetch_resources_with_retry(
@@ -1862,11 +1866,13 @@ async fn transfer_static_manifest_tracks(
                             origin_context,
                         },
                         hls_resources(audio.as_ref()),
-                        TrackKind::Audio,
                         audio_dir,
                         HLS_STATIC_RESOURCE_CONNECTIONS,
-                        tx,
-                        downloaded,
+                        ManifestResourceProgressReporter {
+                            track: TrackKind::Audio,
+                            tx,
+                            downloaded,
+                        },
                         &mut audio_abort,
                     );
                     if !transfer_parallel_manifest_tracks(
@@ -1888,11 +1894,13 @@ async fn transfer_static_manifest_tracks(
                         origin_context,
                     },
                     hls_resources(video.as_ref()),
-                    TrackKind::Video,
                     video_dir,
                     HLS_STATIC_RESOURCE_CONNECTIONS,
-                    tx,
-                    downloaded,
+                    ManifestResourceProgressReporter {
+                        track: TrackKind::Video,
+                        tx,
+                        downloaded,
+                    },
                     abort,
                 )
                 .await?
@@ -5368,14 +5376,32 @@ async fn write_playlist(directory: &Path, plan: &HlsPlan) -> Result<(), String> 
     .await
 }
 
+#[derive(Clone, Copy)]
+struct ManifestResourceProgressReporter<'a> {
+    track: TrackKind,
+    tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
+    downloaded: &'a Arc<AtomicU64>,
+}
+
+impl ManifestResourceProgressReporter<'_> {
+    fn send(&self, completed: u64, planned: u64) {
+        self.tx
+            .send(manifest_resource_progress_message(
+                self.downloaded.load(Ordering::Relaxed),
+                self.track,
+                completed,
+                planned,
+            ))
+            .ok();
+    }
+}
+
 async fn fetch_resources_with_retry(
     clients: ManifestResourceClients<'_>,
     resources: Vec<Resource>,
-    track: TrackKind,
     directory: &Path,
     connections: usize,
-    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
-    downloaded: &Arc<AtomicU64>,
+    progress: ManifestResourceProgressReporter<'_>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<bool, ManifestRunError> {
     // The row gets an exact fraction while the byte total is unknown.
@@ -5383,11 +5409,9 @@ async fn fetch_resources_with_retry(
     match fetch_resources_with_stop_and_retry(
         clients,
         resources,
-        track,
         directory,
         connections,
-        tx,
-        downloaded,
+        progress,
         abort,
         count_total,
     )
@@ -5398,48 +5422,39 @@ async fn fetch_resources_with_retry(
     }
 }
 
-#[expect(clippy::too_many_arguments)]
 async fn fetch_resources_with_stop_and_retry(
     clients: ManifestResourceClients<'_>,
     resources: Vec<Resource>,
-    track: TrackKind,
     directory: &Path,
     connections: usize,
-    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
-    downloaded: &Arc<AtomicU64>,
+    progress: ManifestResourceProgressReporter<'_>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     count_total: Option<u64>,
 ) -> Result<ResourceFetchOutcome, ManifestRunError> {
     let count_total = count_total.filter(|total| *total > 0);
     if let Some(total) = count_total {
-        tx.send(manifest_resource_progress_message(
-            downloaded.load(Ordering::Relaxed),
-            track,
-            0,
-            total,
-        ))
-        .ok();
+        progress.send(0, total);
     }
     let completed = Arc::new(AtomicU64::new(0));
     let result = {
         let jobs = futures_util::stream::iter(resources.into_iter().map(|resource| {
             let directory = directory.to_path_buf();
-            let tx = tx.clone();
-            let downloaded = Arc::clone(downloaded);
+            let progress = progress;
             let completed = Arc::clone(&completed);
             async move {
-                let result = fetch_resource(clients, resource, &directory, &tx, &downloaded).await;
+                let result = fetch_resource(
+                    clients,
+                    resource,
+                    &directory,
+                    progress.tx,
+                    progress.downloaded,
+                )
+                .await;
                 if result.is_ok()
                     && let Some(total) = count_total
                 {
                     let done = completed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-                    tx.send(manifest_resource_progress_message(
-                        downloaded.load(Ordering::Relaxed),
-                        track,
-                        done.min(total),
-                        total,
-                    ))
-                    .ok();
+                    progress.send(done.min(total), total);
                 }
                 result
             }
@@ -5465,12 +5480,16 @@ async fn fetch_resources_with_stop_and_retry(
     match result {
         ResourceFetchResult::Complete => Ok(ResourceFetchOutcome::Complete),
         ResourceFetchResult::Stopped(intent) => {
-            tx.send(progress_message(downloaded.load(Ordering::Relaxed)))
+            progress
+                .tx
+                .send(progress_message(progress.downloaded.load(Ordering::Relaxed)))
                 .ok();
             Ok(ResourceFetchOutcome::Stopped(intent))
         }
         ResourceFetchResult::Failed(error) => {
-            tx.send(progress_message(downloaded.load(Ordering::Relaxed)))
+            progress
+                .tx
+                .send(progress_message(progress.downloaded.load(Ordering::Relaxed)))
                 .ok();
             Err(error)
         }

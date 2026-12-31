@@ -58,6 +58,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.6" type="development" date="2026-12-31">
+      <description>
+        <ul>
+          <li>Gallery probing: the gallery-dl probe now gets the same 60-second budget as the yt-dlp probe instead of being killed at 15 seconds, so a profile that walks every item page before the first file resolves instead of reporting an empty result.</li>
+          <li>Gallery enumeration: the streamed pass runs gallery-dl with -j instead of pairing -J with output.jsonl=true, a combination that fails for queue-dispatched URLs. An empty stream still falls back to document mode, which resolves the queued children.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.5" type="development" date="2026-12-31">
       <description>
         <ul>

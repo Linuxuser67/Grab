@@ -1,7 +1,7 @@
 //! gallery-dl probe: JSON metadata extraction, content classification, routing.
 //!
 //! On paste, Grab spawns the yt-dlp probe (existing) and the gallery-dl probe
-//! (here) concurrently. This module parses gallery-dl's `-j` output and decides
+//! (here) concurrently. This module parses gallery-dl's JSON output and decides
 //! which mode the New Download card shows, per the routing table in the design.
 //! The file picker's enumeration streams the same messages line by line
 //! (`output.jsonl=true`), so the picker can open on the first item.
@@ -29,7 +29,7 @@ pub(crate) struct GalleryProbeOptions<'a> {
 /// Maximum number of items returned by the fast inline preview.
 pub(crate) const GALLERY_PREVIEW_ITEM_LIMIT: usize = 5;
 
-/// One file from `gallery-dl -j` output. Extractors emit wildly different
+/// One file from `gallery-dl` JSON output. Extractors emit wildly different
 /// metadata keys; `filename`/`extension`/`category` are the reliable core,
 /// everything else lands in `extra` for best-effort title derivation.
 /// Some extractors omit `extension`/`category`, hence the defaults.
@@ -258,8 +258,9 @@ fn apply_guarded_proxy(
     Ok(true)
 }
 
-/// Run the gallery-dl probe: `gallery-dl --config-ignore -j --no-download
-/// --range 1-5 <url>`. Document mode, not jsonl: the probe isn't streamed,
+/// Run the gallery-dl probe: `gallery-dl --config-ignore -J --no-download
+/// --range 1-5 <url>`. `-J` resolves queue-dispatched child extractors.
+/// Document mode, not jsonl: the probe isn't streamed,
 /// and jsonl mode drops a fatal extraction error's `[-1]` message (see
 /// `enumerate_gallery_files_streamed`).
 ///
@@ -306,7 +307,7 @@ pub(crate) async fn probe_gallery_with_proxy(
     // and with kill_on_drop it is SIGKILLed instead of orphaned.
     cmd.kill_on_drop(true);
     cmd.arg("--config-ignore")
-        .arg("-j")
+        .arg("-J")
         .arg("--no-download")
         .arg("--range")
         .arg(format!("1-{GALLERY_PREVIEW_ITEM_LIMIT}"))
@@ -492,7 +493,7 @@ async fn join_bounded(
     }
 }
 
-/// Parse a complete `gallery-dl -j` document (one JSON array of messages).
+/// Parse a complete `gallery-dl -j`/`-J` document (one JSON array of messages).
 fn parse_document(stdout: &[u8]) -> Result<Vec<GalleryItem>, GalleryError> {
     let messages: Vec<serde_json::Value> = serde_json::from_slice(stdout)
         .map_err(|e| GalleryError::probe(format!("couldn't parse gallery-dl output: {e}")))?;
@@ -543,11 +544,12 @@ fn failure_message(what: &str, status: &std::process::ExitStatus, stderr: &[u8])
 
 /// Base argv for the file enumeration (before auth, filter, and URL).
 /// `jsonl` selects line-framed streaming output; document mode (jsonl off)
-/// is the fallback that keeps fatal errors visible.
+/// is the fallback that keeps fatal errors visible. `-J` resolves
+/// queue-dispatched child extractors into file messages.
 fn enumerate_base_argv(jsonl: bool) -> Vec<String> {
     let mut argv = vec![
         "--config-ignore".to_string(),
-        "-j".to_string(),
+        "-J".to_string(),
         "--no-download".to_string(),
         // Unbounded walk: the user decides how much of a gallery to walk
         // (huge collections stream in over time). Indices stay
@@ -2213,6 +2215,165 @@ done
         .await
         .is_ok();
         assert!(gone, "probe child (pid {pid}) survived the dropped future");
+    }
+
+    /// Queue-dispatching extractors only emit type-6 queue messages under
+    /// plain `-j`, so both probe and enumeration must use `-J` from the start.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn probe_resolves_queue_dispatched_results_with_resolve_json() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("argv.log");
+        let body = r#"#!/bin/sh
+log="@LOG@"
+printf 'CALL\n' >> "$log"
+printf '%s\n' "$@" >> "$log"
+has_J=0
+for a in "$@"; do
+  if [ "$a" = "-J" ]; then has_J=1; fi
+done
+if [ "$has_J" = "1" ]; then
+  printf '%s' '[[2, {"category":"example","subcategory":"profile","title":"Profile"}], [3, "https://cdn.example/one.jpg", {"filename":"one", "extension":"jpg", "category":"example","subcategory":"avatar"}], [3, "https://cdn.example/two.mp4", {"filename":"two", "extension":"mp4", "category":"example","subcategory":"posts"}]]'
+else
+  printf '%s' '[[6, "https://example.test/profile/avatar", {"category":"example","subcategory":"avatar"}], [6, "https://example.test/profile/posts", {"category":"example","subcategory":"posts"}]]'
+fi
+"#;
+        std::fs::write(&script, body.replace("@LOG@", &log.display().to_string())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let items = probe_gallery_with_proxy(
+            &script,
+            "https://example.test/profile",
+            GalleryProbeOptions::default(),
+        )
+        .await
+        .expect("queue-only probe must not fail")
+        .expect("queue-only probe must resolve to files");
+        let names: Vec<&str> = items.iter().map(|item| item.filename.as_str()).collect();
+        assert_eq!(names, ["one", "two"]);
+
+        let log = std::fs::read_to_string(&log).expect("fake tool never ran");
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines.contains(&"-J"), "log:\n{log}");
+        assert!(!lines.contains(&"-j"), "log:\n{log}");
+        assert_eq!(
+            lines.iter().filter(|line| **line == "CALL").count(),
+            1,
+            "resolve-json must run once, not as a retry: {log}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("tiktok")),
+            "no site-specific override belongs in the probe: {log}"
+        );
+    }
+
+    #[test]
+    fn enumeration_uses_resolve_json_for_all_urls() {
+        for jsonl in [false, true] {
+            let args = enumerate_base_argv(jsonl);
+            assert!(args.contains(&"-J".to_string()), "argv: {args:?}");
+            assert!(!args.contains(&"-j".to_string()), "argv: {args:?}");
+        }
+
+        let cmd = enumerate_command(
+            std::path::Path::new("/nonexistent/gallery-dl"),
+            "https://example.test/profile",
+            GalleryEnumerationOptions {
+                cookies_file: None,
+                cookies_browser: None,
+                user_agent: None,
+                referer_context: None,
+                filter: crate::gallery_argv::GalleryFilter::All,
+                proxy: None,
+                login_config: None,
+            },
+            false,
+        )
+        .expect("command builds");
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.contains(&"-J".to_string()),
+            "document enumeration must resolve queued children: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg.contains("tiktok")),
+            "enumeration must stay extractor-agnostic: {args:?}"
+        );
+    }
+
+    /// Queue-dispatched pages yield no file messages in streamed `-J` mode
+    /// unless the queue children resolve into file lines. The streamed run
+    /// must get files directly, without a document-mode retry.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_resolves_queue_dispatched_results() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("argv.log");
+        let body = r#"#!/bin/sh
+log="@LOG@"
+printf 'CALL\n' >> "$log"
+printf '%s\n' "$@" >> "$log"
+has_J=0
+jsonl=0
+for a in "$@"; do
+  if [ "$a" = "-J" ]; then has_J=1; fi
+  if [ "$a" = "output.jsonl=true" ]; then jsonl=1; fi
+done
+if [ "$jsonl" = "1" ] && [ "$has_J" = "1" ]; then
+  printf '%s\n' '[3, "https://cdn.example/one.jpg", {"filename":"one", "extension":"jpg", "category":"example"}]'
+  printf '%s\n' '[3, "https://cdn.example/two.mp4", {"filename":"two", "extension":"mp4", "category":"example"}]'
+elif [ "$jsonl" = "1" ]; then
+  printf '%s\n' '[6, "https://example.test/profile/posts", {"category":"example","subcategory":"posts"}]'
+elif [ "$has_J" = "1" ]; then
+  printf '%s' '[[3, "https://cdn.example/one.jpg", {"filename":"one", "extension":"jpg", "category":"example"}], [3, "https://cdn.example/two.mp4", {"filename":"two", "extension":"mp4", "category":"example"}]]'
+else
+  printf '%s' '[[6, "https://example.test/profile/posts", {"category":"example","subcategory":"posts"}]]'
+fi
+"#;
+        std::fs::write(&script, body.replace("@LOG@", &log.display().to_string())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let count = enumerate_gallery_files_streamed(
+            &script,
+            "https://example.test/profile",
+            None,
+            None,
+            crate::gallery_argv::GalleryFilter::All,
+            tx,
+        )
+        .await
+        .expect("queue-dispatched enumeration must succeed");
+        assert_eq!(count, 2);
+        let mut names = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            names.push(item.filename);
+        }
+        assert_eq!(names, ["one", "two"]);
+
+        let log = std::fs::read_to_string(&log).expect("fake tool never ran");
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines.contains(&"-J"), "log:\n{log}");
+        assert!(!lines.contains(&"-j"), "log:\n{log}");
+        assert_eq!(
+            lines.iter().filter(|line| **line == "CALL").count(),
+            1,
+            "streamed enumeration must resolve directly: {log}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("tiktok")),
+            "enumeration must stay extractor-agnostic: {log}"
+        );
     }
 }
 

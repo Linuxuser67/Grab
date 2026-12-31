@@ -12,8 +12,10 @@ use std::time::Duration;
 use crate::gallery_tools::GalleryError;
 use crate::video_spawn::ProcessGroupGuard;
 
-/// Timeout for the gallery-dl probe (same as the yt-dlp probe).
-const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Timeout for the gallery-dl probe (same as the yt-dlp probe, whose
+/// `FETCH_TIMEOUT_SECS` is 60 s). A queue-dispatching profile walks every
+/// item-list page before the first file is emitted, which measured ~29 s.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Inputs for one gallery-dl preview probe.
 #[derive(Default)]
@@ -547,9 +549,13 @@ fn failure_message(what: &str, status: &std::process::ExitStatus, stderr: &[u8])
 /// is the fallback that keeps fatal errors visible. `-J` resolves
 /// queue-dispatched child extractors into file messages.
 fn enumerate_base_argv(jsonl: bool) -> Vec<String> {
+    // `-J` with `output.jsonl=true` crashes gallery-dl for a queue-dispatched
+    // URL (the child job keeps a jsonl sink with no file handle), so the
+    // streamed run uses `-j`. A streamed run that yields no files falls back
+    // to document mode (`-J`) further down, which resolves the queue.
     let mut argv = vec![
         "--config-ignore".to_string(),
-        "-J".to_string(),
+        if jsonl { "-j".to_string() } else { "-J".to_string() },
         "--no-download".to_string(),
         // Unbounded walk: the user decides how much of a gallery to walk
         // (huge collections stream in over time). Indices stay

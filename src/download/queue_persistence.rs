@@ -917,7 +917,10 @@ mod queue_persist_warning_tests {
     #[test]
     fn queued_failure_is_discarded_when_a_write_recovers_before_delivery() {
         let state = super::QueuePersistWarningState::default();
-        assert!(state.record_result(false), "first failure starts an episode");
+        assert!(
+            state.record_result(false),
+            "first failure starts an episode"
+        );
         assert!(
             !state.record_result(true),
             "successful persistence must reset the episode"

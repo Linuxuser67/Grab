@@ -653,7 +653,7 @@ const ENUMERATE_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Document-mode enumeration preserves fatal extractor messages that JSONL
 /// mode can omit. It is used when the streamed walk produced no files.
-pub(crate) async fn enumerate_gallery_files_with_proxy(
+async fn enumerate_gallery_files_with_proxy(
     tool: &Path,
     url: &str,
     options: GalleryEnumerationOptions<'_>,

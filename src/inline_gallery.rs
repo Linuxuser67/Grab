@@ -444,7 +444,7 @@ impl GalleryPickerStream {
         self.grid.append_with_file_hashes(&titles, &file_hashes);
     }
 
-    /// Stream finished: enable the action bar and drop the progress row.
+    /// Stream finished: enable the action bar.
     pub(crate) fn mark_loaded(&self) {
         self.add_btn.set_sensitive(true);
         self.select_all_btn.set_sensitive(true);

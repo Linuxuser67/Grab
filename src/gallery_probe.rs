@@ -2859,9 +2859,7 @@ mod live_tiktok_profile_smoke {
         );
 
         let other = count - videos - images;
-        println!(
-            "picker_enumeration_items={count} videos={videos} images={images} other={other}"
-        );
+        println!("picker_enumeration_items={count} videos={videos} images={images} other={other}");
         println!("first_picker_filenames={sample:?}");
     }
 }

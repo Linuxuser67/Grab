@@ -670,10 +670,11 @@ async fn enumerate_gallery_files_with_proxy(
     parse_document(&output.stdout)
 }
 
-/// Idle bound between lines for the streamed enumeration. Large galleries
-/// throttle between items, so the idle bound is generous; an enumeration has
-/// no separate wall-clock cap because its cost is the source's size.
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bound process reaping and inherited stderr cleanup after gallery-dl closes
+/// its output. There is deliberately no idle or total wall-clock deadline for
+/// streamed enumeration: gallery-dl owns HTTP timeouts and retry/backoff, and
+/// a large profile may legitimately spend long intervals between JSONL items.
+const STREAM_EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Limit queued gallery metadata to keep a fast extractor from outrunning GTK.
 pub(crate) const GALLERY_ENUMERATION_CHANNEL_CAPACITY: usize = 8;
@@ -756,29 +757,18 @@ fn enumerate_gallery_files_streamed_pass<'a>(
         let mut line_buf = Vec::new();
         let mut reader = ProbeReader::default();
         let mut count = 0usize;
-        // No total deadline: an enumeration costs what the source costs (a large
-        // profile paginates every item list page before the first file), so only
-        // a stall is an error. The picker shows the running count while it walks.
+        // No idle or total deadline: an enumeration costs what the source
+        // costs. gallery-dl's request timeout/retry/429 policy governs quiet
+        // intervals; cancellation drops the child process group.
         loop {
-            let wake = tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT;
-            let line = match tokio::time::timeout_at(
-                wake,
-                read_capped_line(&mut lines_reader, &mut line_buf),
-            )
-            .await
-            {
-                Err(_) => {
-                    return Err(GalleryError::probe(
-                        "gallery-dl enumerate stalled (no output)".to_string(),
-                    ));
-                }
-                Ok(Err(error)) => {
+            let line = match read_capped_line(&mut lines_reader, &mut line_buf).await {
+                Err(error) => {
                     return Err(GalleryError::probe(format!(
                         "couldn't read gallery-dl output: {error}"
                     )));
                 }
-                Ok(Ok(None)) => break,
-                Ok(Ok(Some(()))) => String::from_utf8_lossy(&line_buf)
+                Ok(None) => break,
+                Ok(Some(())) => String::from_utf8_lossy(&line_buf)
                     .trim_end_matches(['\n', '\r'])
                     .to_owned(),
             };
@@ -841,7 +831,7 @@ fn enumerate_gallery_files_streamed_pass<'a>(
         }
 
         // EOF: the child should exit promptly — it just closed stdout.
-        let status = tokio::time::timeout(STREAM_IDLE_TIMEOUT, child.wait())
+        let status = tokio::time::timeout(STREAM_EXIT_TIMEOUT, child.wait())
             .await
             .map_err(|_| GalleryError::probe("gallery-dl enumerate timed out".to_string()))?
             .map_err(|error| {
@@ -852,7 +842,7 @@ fn enumerate_gallery_files_streamed_pass<'a>(
         // Stabilize the final error tail after process exit. A grandchild may
         // inherit stderr, so never wait for EOF without a bound.
         let stderr_abort = stderr_drain.abort_handle();
-        if tokio::time::timeout(STREAM_IDLE_TIMEOUT, stderr_drain)
+        if tokio::time::timeout(STREAM_EXIT_TIMEOUT, stderr_drain)
             .await
             .is_err()
         {

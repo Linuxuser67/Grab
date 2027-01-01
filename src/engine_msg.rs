@@ -33,18 +33,38 @@ pub(crate) enum PlaylistFileEvent {
     },
 }
 
+/// Progress payload for one manifest resource completion. Boxed to preserve the hot
+/// EngineMsg enum footprint. A zero `planned` marks an unbounded live capture;
+/// `completed` is then a delta for this event, not a cumulative track total.
+pub(crate) struct ManifestResourceProgressEvent {
+    pub(crate) downloaded: u64,
+    pub(crate) track: crate::manifest_destination::TrackKind,
+    pub(crate) completed: u64,
+    pub(crate) planned: u64,
+    pub(crate) counts_for_rate: bool,
+}
+
 pub(crate) enum EngineMsg {
     Progress {
         downloaded: u64,
         total: Option<u64>,
-        /// Completed/planned resources for a finite manifest presentation.
-        /// Accompanied by a total, it marks that total as an estimate (exact
-        /// totals never carry a pair); counts own the bar and block map.
+        /// A zero pair marks the accompanying byte total as an estimate.
+        /// Finite-manifest resource progress uses `ManifestResourceProgress`.
         resources: Option<(u64, u64)>,
         /// Torrent upload counters (HTTP sends zeros).
         uploaded: u64,
         upload_bps: u64,
     },
+    /// Planned denominator for one selected finite-manifest rendition.
+    /// Sent before any selected track begins transferring resources.
+    ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind,
+        planned: u64,
+    },
+    /// Finite manifests send cumulative per-track completion; live captures send
+    /// one completed-resource delta with a zero planned count. Boxed so frequent
+    /// events do not increase every engine message.
+    ManifestResourceProgress(Box<ManifestResourceProgressEvent>),
     /// Restart-safe torrent accounting (sent on each poll tick; persistence is throttled by the pump).
     SeedProgress {
         elapsed_seconds: u64,

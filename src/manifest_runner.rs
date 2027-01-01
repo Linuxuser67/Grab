@@ -623,6 +623,7 @@ fn clear_untrusted_optional_hls_subtitle(
 
 #[derive(Debug)]
 struct LiveHlsTrack {
+    track_kind: TrackKind,
     /// Effective post-redirect playlist URL used for resource resolution and polling.
     playlist_url: Url,
     inherited_variables: Box<[(String, String)]>,
@@ -1726,8 +1727,11 @@ async fn stage_optional_hls_subtitle(
         hls_resources(plan),
         directory,
         HLS_STATIC_RESOURCE_CONNECTIONS,
-        context.tx,
-        context.downloaded,
+        ManifestResourceProgressReporter {
+            track: TrackKind::Subtitles,
+            tx: context.tx,
+            downloaded: context.downloaded,
+        },
         abort,
     )
     .await?
@@ -1783,6 +1787,17 @@ async fn transfer_static_manifest_tracks(
             subtitle_metadata,
             ..
         } => {
+            register_manifest_track_progress(tx, TrackKind::Video, video.resources.len());
+            if let Some(audio) = audio.as_ref() {
+                register_manifest_track_progress(tx, TrackKind::Audio, audio.resources.len());
+            }
+            if let Some(subtitle_plan) = subtitle.as_deref() {
+                register_manifest_track_progress(
+                    tx,
+                    TrackKind::Subtitles,
+                    subtitle_plan.resources.len(),
+                );
+            }
             if destination_parts {
                 if let Some(audio) = audio {
                     let (video_abort_sender, mut video_abort) = tokio::sync::oneshot::channel();
@@ -1837,8 +1852,11 @@ async fn transfer_static_manifest_tracks(
                         hls_resources(video.as_ref()),
                         video_dir,
                         HLS_STATIC_RESOURCE_CONNECTIONS,
-                        tx,
-                        downloaded,
+                        ManifestResourceProgressReporter {
+                            track: TrackKind::Video,
+                            tx,
+                            downloaded,
+                        },
                         &mut video_abort,
                     );
                     let audio_transfer = fetch_resources_with_retry(
@@ -1851,8 +1869,11 @@ async fn transfer_static_manifest_tracks(
                         hls_resources(audio.as_ref()),
                         audio_dir,
                         HLS_STATIC_RESOURCE_CONNECTIONS,
-                        tx,
-                        downloaded,
+                        ManifestResourceProgressReporter {
+                            track: TrackKind::Audio,
+                            tx,
+                            downloaded,
+                        },
                         &mut audio_abort,
                     );
                     if !transfer_parallel_manifest_tracks(
@@ -1876,8 +1897,11 @@ async fn transfer_static_manifest_tracks(
                     hls_resources(video.as_ref()),
                     video_dir,
                     HLS_STATIC_RESOURCE_CONNECTIONS,
-                    tx,
-                    downloaded,
+                    ManifestResourceProgressReporter {
+                        track: TrackKind::Video,
+                        tx,
+                        downloaded,
+                    },
                     abort,
                 )
                 .await?
@@ -1909,6 +1933,11 @@ async fn transfer_static_manifest_tracks(
                             item_id,
                             error = %error,
                             "optional HLS subtitle staging failed; continuing without subtitles"
+                        );
+                        complete_skipped_hls_subtitle_progress(
+                            Some(subtitle_plan),
+                            tx,
+                            downloaded.as_ref(),
                         );
                         clear_untrusted_optional_hls_subtitle(
                             subtitle,
@@ -1947,6 +1976,17 @@ async fn transfer_static_manifest_tracks(
             subtitle,
             ..
         } => {
+            register_manifest_track_progress(tx, TrackKind::Video, video.resources.len());
+            if let Some(audio) = audio.as_ref() {
+                register_manifest_track_progress(tx, TrackKind::Audio, audio.resources.len());
+            }
+            if let Some(subtitle_plan) = subtitle.as_ref() {
+                register_manifest_track_progress(
+                    tx,
+                    TrackKind::Subtitles,
+                    subtitle_plan.resources.len(),
+                );
+            }
             if let Some(audio) = audio {
                 if concurrency == 1 {
                     if !fetch_and_write_dash_track(track_context.dash_track(
@@ -3071,6 +3111,7 @@ fn send_manifest_stop_intent(
 
 struct ManifestIncrementalHlsTrackFetch {
     index: usize,
+    track: TrackKind,
     client: reqwest::Client,
     resource_retry_client: Option<reqwest::Client>,
     emulated: Option<crate::download_emulation::EmulatedClient>,
@@ -3097,6 +3138,7 @@ fn spawn_incremental_hls_track_fetch(
 ) -> ManifestIncrementalHlsFetchWorker {
     let ManifestIncrementalHlsTrackFetch {
         index,
+        track,
         client,
         resource_retry_client,
         emulated,
@@ -3115,6 +3157,7 @@ fn spawn_incremental_hls_track_fetch(
 
     fetchers.spawn(async move {
         let result = fetch_hls_resources_incrementally(IncrementalHlsFetch {
+            track,
             client: &client,
             resource_retry_client: resource_retry_client.as_ref(),
             emulated: emulated.as_ref(),
@@ -3308,9 +3351,16 @@ async fn run_incremental_hls_vod(
         manifest_storage_error("Could not persist the empty HLS output part", error)
     })?;
 
-    let video = Arc::from(video);
-    let audio = audio.map(Arc::from);
-    let mut subtitle = subtitle.map(Arc::from);
+    let video: Arc<HlsPlan> = Arc::from(video);
+    let audio: Option<Arc<HlsPlan>> = audio.map(Arc::from);
+    let mut subtitle: Option<Arc<HlsPlan>> = subtitle.map(Arc::from);
+    register_manifest_track_progress(tx, TrackKind::Video, video.resources.len());
+    if let Some(audio_plan) = audio.as_deref() {
+        register_manifest_track_progress(tx, TrackKind::Audio, audio_plan.resources.len());
+    }
+    if let Some(subtitle_plan) = subtitle.as_deref() {
+        register_manifest_track_progress(tx, TrackKind::Subtitles, subtitle_plan.resources.len());
+    }
     let video_playlist = video_dir.join("local.m3u8");
     let audio_playlist = audio.as_ref().map(|_| audio_dir.join("local.m3u8"));
     let mut fetchers = tokio::task::JoinSet::<(usize, Result<bool, ManifestRunError>)>::new();
@@ -3319,6 +3369,7 @@ async fn run_incremental_hls_vod(
         &mut fetchers,
         ManifestIncrementalHlsTrackFetch {
             index: 0,
+            track: TrackKind::Video,
             client: client.clone(),
             plan: Arc::clone(&video),
             directory: video_dir.to_path_buf(),
@@ -3337,6 +3388,7 @@ async fn run_incremental_hls_vod(
             &mut fetchers,
             ManifestIncrementalHlsTrackFetch {
                 index: 1,
+                track: TrackKind::Audio,
                 client: client.clone(),
                 plan: Arc::clone(audio_plan),
                 directory: audio_dir.to_path_buf(),
@@ -3468,6 +3520,11 @@ async fn run_incremental_hls_vod(
                             error = %error,
                             "native HLS subtitle staging failed; continuing without subtitles"
                         );
+                        complete_skipped_hls_subtitle_progress(
+                            subtitle.as_deref(),
+                            tx,
+                            downloaded.as_ref(),
+                        );
                         subtitle = None;
                         subtitle_language = None;
                         subtitle_metadata = None;
@@ -3478,6 +3535,11 @@ async fn run_incremental_hls_vod(
                             error = %error,
                             "native HLS subtitle staging task failed; continuing without subtitles"
                         );
+                        complete_skipped_hls_subtitle_progress(
+                            subtitle.as_deref(),
+                            tx,
+                            downloaded.as_ref(),
+                        );
                         subtitle = None;
                         subtitle_language = None;
                         subtitle_metadata = None;
@@ -3486,6 +3548,11 @@ async fn run_incremental_hls_vod(
                         tracing::warn!(
                             item_id = job.item_id,
                             "native HLS subtitle staging task ended without a result; continuing without subtitles"
+                        );
+                        complete_skipped_hls_subtitle_progress(
+                            subtitle.as_deref(),
+                            tx,
+                            downloaded.as_ref(),
                         );
                         subtitle = None;
                         subtitle_language = None;
@@ -4926,6 +4993,7 @@ async fn sync_staging_directory(directory: &Path) -> Result<(), String> {
 }
 
 struct IncrementalHlsFetch<'fetch> {
+    track: TrackKind,
     client: &'fetch reqwest::Client,
     resource_retry_client: Option<&'fetch reqwest::Client>,
     emulated: Option<&'fetch crate::download_emulation::EmulatedClient>,
@@ -4946,6 +5014,7 @@ async fn fetch_hls_resources_incrementally(
     context: IncrementalHlsFetch<'_>,
 ) -> Result<bool, ManifestRunError> {
     let IncrementalHlsFetch {
+        track,
         client,
         resource_retry_client,
         emulated,
@@ -4980,6 +5049,16 @@ async fn fetch_hls_resources_incrementally(
     }
     let batch_size = total_segments.div_ceil(MAX_PLAYLIST_SNAPSHOTS).max(1);
     let resource_count = resources.len();
+    let planned = u64::try_from(resource_count).unwrap_or(u64::MAX);
+    if planned > 0 {
+        tx.send(manifest_resource_progress_message(
+            downloaded.load(Ordering::Relaxed),
+            track,
+            0,
+            planned,
+        ))
+        .ok();
+    }
     let mut completed = vec![false; resource_count];
     tracing::debug!(
         chapters = plan.chapters.len(),
@@ -5110,6 +5189,13 @@ async fn fetch_hls_resources_incrementally(
                             completed_segments += 1;
                         }
                         next_to_commit += 1;
+                        tx.send(manifest_resource_progress_message(
+                            downloaded.load(Ordering::Relaxed),
+                            track,
+                            u64::try_from(next_to_commit).unwrap_or(u64::MAX).min(planned),
+                            planned,
+                        ))
+                        .ok();
                     }
                     let all_keys_ready = key_indices.iter().all(|index| completed[*index])
                         && init_indices.iter().all(|index| completed[*index]);
@@ -5291,13 +5377,46 @@ async fn write_playlist(directory: &Path, plan: &HlsPlan) -> Result<(), String> 
     .await
 }
 
+#[derive(Clone, Copy)]
+struct ManifestResourceProgressReporter<'a> {
+    track: TrackKind,
+    tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
+    downloaded: &'a Arc<AtomicU64>,
+}
+
+impl ManifestResourceProgressReporter<'_> {
+    fn send(&self, completed: u64, planned: u64) {
+        self.tx
+            .send(manifest_resource_progress_message(
+                self.downloaded.load(Ordering::Relaxed),
+                self.track,
+                completed,
+                planned,
+            ))
+            .ok();
+    }
+
+    fn send_live_resource_completed(&self) {
+        self.tx
+            .send(EngineMsg::ManifestResourceProgress(Box::new(
+                crate::engine_msg::ManifestResourceProgressEvent {
+                    downloaded: self.downloaded.load(Ordering::Relaxed),
+                    track: self.track,
+                    completed: 1,
+                    planned: 0,
+                    counts_for_rate: false,
+                },
+            )))
+            .ok();
+    }
+}
+
 async fn fetch_resources_with_retry(
     clients: ManifestResourceClients<'_>,
     resources: Vec<Resource>,
     directory: &Path,
     connections: usize,
-    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
-    downloaded: &Arc<AtomicU64>,
+    progress: ManifestResourceProgressReporter<'_>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<bool, ManifestRunError> {
     // The row gets an exact fraction while the byte total is unknown.
@@ -5307,8 +5426,7 @@ async fn fetch_resources_with_retry(
         resources,
         directory,
         connections,
-        tx,
-        downloaded,
+        progress,
         abort,
         count_total,
     )
@@ -5319,36 +5437,40 @@ async fn fetch_resources_with_retry(
     }
 }
 
-#[expect(clippy::too_many_arguments)]
 async fn fetch_resources_with_stop_and_retry(
     clients: ManifestResourceClients<'_>,
     resources: Vec<Resource>,
     directory: &Path,
     connections: usize,
-    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
-    downloaded: &Arc<AtomicU64>,
+    progress: ManifestResourceProgressReporter<'_>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
     count_total: Option<u64>,
 ) -> Result<ResourceFetchOutcome, ManifestRunError> {
     let count_total = count_total.filter(|total| *total > 0);
+    if let Some(total) = count_total {
+        progress.send(0, total);
+    }
     let completed = Arc::new(AtomicU64::new(0));
     let result = {
         let jobs = futures_util::stream::iter(resources.into_iter().map(|resource| {
             let directory = directory.to_path_buf();
-            let tx = tx.clone();
-            let downloaded = Arc::clone(downloaded);
             let completed = Arc::clone(&completed);
             async move {
-                let result = fetch_resource(clients, resource, &directory, &tx, &downloaded).await;
-                if result.is_ok()
-                    && let Some(total) = count_total
-                {
-                    let done = completed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-                    tx.send(progress_message_with_resources(
-                        downloaded.load(Ordering::Relaxed),
-                        Some((done.min(total), total)),
-                    ))
-                    .ok();
+                let result = fetch_resource(
+                    clients,
+                    resource,
+                    &directory,
+                    progress.tx,
+                    progress.downloaded,
+                )
+                .await;
+                if result.is_ok() {
+                    if let Some(total) = count_total {
+                        let done = completed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+                        progress.send(done.min(total), total);
+                    } else {
+                        progress.send_live_resource_completed();
+                    }
                 }
                 result
             }
@@ -5374,12 +5496,20 @@ async fn fetch_resources_with_stop_and_retry(
     match result {
         ResourceFetchResult::Complete => Ok(ResourceFetchOutcome::Complete),
         ResourceFetchResult::Stopped(intent) => {
-            tx.send(progress_message(downloaded.load(Ordering::Relaxed)))
+            progress
+                .tx
+                .send(progress_message(
+                    progress.downloaded.load(Ordering::Relaxed),
+                ))
                 .ok();
             Ok(ResourceFetchOutcome::Stopped(intent))
         }
         ResourceFetchResult::Failed(error) => {
-            tx.send(progress_message(downloaded.load(Ordering::Relaxed)))
+            progress
+                .tx
+                .send(progress_message(
+                    progress.downloaded.load(Ordering::Relaxed),
+                ))
                 .ok();
             Err(error)
         }
@@ -6045,16 +6175,66 @@ fn validate_resource_response(
 }
 
 fn progress_message(downloaded: u64) -> EngineMsg {
-    progress_message_with_resources(downloaded, None)
-}
-
-fn progress_message_with_resources(downloaded: u64, resources: Option<(u64, u64)>) -> EngineMsg {
     EngineMsg::Progress {
         downloaded,
         total: None,
-        resources,
+        resources: None,
         uploaded: 0,
         upload_bps: 0,
+    }
+}
+
+fn manifest_resource_progress_message(
+    downloaded: u64,
+    track: TrackKind,
+    completed: u64,
+    planned: u64,
+) -> EngineMsg {
+    EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded,
+            track,
+            completed,
+            planned,
+            counts_for_rate: true,
+        },
+    ))
+}
+
+/// Register a rendition's full denominator before any selected track starts transferring.
+fn register_manifest_track_progress(
+    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
+    track: TrackKind,
+    planned: usize,
+) {
+    let planned = u64::try_from(planned).unwrap_or(u64::MAX);
+    if planned > 0 {
+        tx.send(EngineMsg::ManifestResourcePlan { track, planned })
+            .ok();
+    }
+}
+
+/// Treat an unstageable optional subtitle rendition as skipped, not pending work.
+fn complete_skipped_hls_subtitle_progress(
+    plan: Option<&HlsPlan>,
+    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
+    downloaded: &AtomicU64,
+) {
+    let Some(plan) = plan else {
+        return;
+    };
+    let planned = u64::try_from(plan.resources.len()).unwrap_or(u64::MAX);
+    if planned > 0 {
+        tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+            crate::engine_msg::ManifestResourceProgressEvent {
+                downloaded: downloaded.load(Ordering::Relaxed),
+                track: TrackKind::Subtitles,
+                completed: planned,
+                planned,
+                counts_for_rate: false,
+            },
+        )))
+        .ok();
     }
 }
 
@@ -6479,10 +6659,24 @@ async fn fetch_and_write_hls_track(
             .map_err(ManifestRunError::Failed)?;
         tx.send(progress_message(total)).ok();
     }
+    let planned = u64::try_from(resources.len()).unwrap_or(u64::MAX);
+    let initial_completed = writer.as_ref().map_or(planned, |writer| {
+        u64::try_from(writer.next_resource_index())
+            .unwrap_or(u64::MAX)
+            .min(planned)
+    });
+    if planned > 0 {
+        tx.send(manifest_resource_progress_message(
+            downloaded.load(Ordering::Relaxed),
+            track,
+            initial_completed,
+            planned,
+        ))
+        .ok();
+    }
     let Some(mut writer) = writer else {
         return Ok(true);
     };
-    let planned = u64::try_from(resources.len()).unwrap_or(u64::MAX);
 
     for resource in resources.into_iter().skip(writer.next_resource_index()) {
         match fetch_hls_resource_to_writer(
@@ -6505,9 +6699,11 @@ async fn fetch_and_write_hls_track(
                 // The writer commits in playlist order: report the exact
                 // completed/planned pair so the row can show a fraction.
                 let completed = u64::try_from(writer.next_resource_index()).unwrap_or(u64::MAX);
-                tx.send(progress_message_with_resources(
+                tx.send(manifest_resource_progress_message(
                     downloaded.load(Ordering::Relaxed),
-                    Some((completed.min(planned), planned)),
+                    track,
+                    completed.min(planned),
+                    planned,
                 ))
                 .ok();
             }
@@ -6802,6 +6998,22 @@ async fn fetch_and_write_ordered_track(
         let total = reserve_download_bytes(downloaded, committed_bytes)?;
         tx.send(progress_message(total)).ok();
     }
+    let resource_count = resources.len();
+    let planned = u64::try_from(resource_count).unwrap_or(u64::MAX);
+    let initial_completed = writer.as_ref().map_or(planned, |writer| {
+        u64::try_from(writer.next_resource_index())
+            .unwrap_or(u64::MAX)
+            .min(planned)
+    });
+    if planned > 0 {
+        tx.send(manifest_resource_progress_message(
+            downloaded.load(Ordering::Relaxed),
+            track,
+            initial_completed,
+            planned,
+        ))
+        .ok();
+    }
     let Some(mut writer) = writer else {
         return Ok(true);
     };
@@ -6809,8 +7021,6 @@ async fn fetch_and_write_ordered_track(
     // Each bounded window fetches out of order. Completed indices wait in a
     // small reorder set until the single writer can commit the next index.
     let window_size = connections.clamp(1, MAX_RESOURCE_CONNECTIONS);
-    let resource_count = resources.len();
-    let planned = u64::try_from(resource_count).unwrap_or(u64::MAX);
     let mut next_resource_index = writer.next_resource_index();
     let mut remaining_resources = resources.into_iter().enumerate().skip(next_resource_index);
     loop {
@@ -6860,16 +7070,16 @@ async fn fetch_and_write_ordered_track(
                                 match writer.append_next(abort).await {
                                     Ok(true) => {
                                         next_resource_index += 1;
-                                        // Report the committed index, not the
-                                        // fetched one: parallel tracks and
-                                        // resumed prefixes merge by maximum in
-                                        // the row, so counts only ever grow.
+                                        // Report committed resources for this rendition.
+                                        // The pump aggregates track totals and retains resumed prefixes.
                                         let completed = u64::try_from(next_resource_index)
                                             .unwrap_or(u64::MAX)
                                             .min(planned);
-                                        tx.send(progress_message_with_resources(
+                                        tx.send(manifest_resource_progress_message(
                                             downloaded.load(Ordering::Relaxed),
-                                            Some((completed, planned)),
+                                            track,
+                                            completed,
+                                            planned,
                                         ))
                                         .ok();
                                     }

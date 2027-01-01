@@ -8366,6 +8366,358 @@ fn phase_end_clears_phase_owned_so_zero_progress_renders() {
 }
 
 #[test]
+fn manifest_track_totals_are_registered_while_phase_owns_detail() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-track-counts-phase");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_222_500 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Phase("Downloading HLS renditions…".to_string()))
+        .expect("set manifest phase");
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Video,
+        planned: 10,
+    })
+    .expect("register video rendition");
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Audio,
+        planned: 20,
+    })
+    .expect("register pending audio rendition");
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 10,
+            planned: 10,
+            counts_for_rate: true,
+        },
+    )))
+    .expect("complete video rendition");
+    tx.send(EngineMsg::Phase(
+        "Manifest count updates drained".to_string(),
+    ))
+    .expect("send phase marker");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.detail() != "Manifest count updates drained" && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let phase_detail_preserved = item.detail() == "Manifest count updates drained";
+    let video_only_progress = item.progress();
+
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Audio,
+            completed: 5,
+            planned: 20,
+            counts_for_rate: true,
+        },
+    )))
+    .expect("advance the pending audio rendition");
+    tx.send(EngineMsg::Phase("Second count update drained".to_string()))
+        .expect("send second phase marker");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.detail() != "Second count update drained" && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let second_phase_detail_preserved = item.detail() == "Second count update drained";
+    let progress_while_phase_owned = item.progress();
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        phase_detail_preserved,
+        "phase-owned detail must not be overwritten"
+    );
+    assert!(
+        second_phase_detail_preserved,
+        "later track progress must not overwrite phase-owned detail"
+    );
+    assert!(
+        (video_only_progress - (10.0 / 30.0)).abs() < 1e-9,
+        "a completed video rendition must not hide the pending audio denominator, got {video_only_progress}"
+    );
+    assert_eq!(
+        item.manifest_counts(),
+        Some((15, 30)),
+        "completed video and audio resources must be aggregated across renditions"
+    );
+    assert!(
+        (progress_while_phase_owned - 0.5).abs() < 1e-9,
+        "the bar must follow aggregate rendition progress without replacing phase detail, got {progress_while_phase_owned}"
+    );
+}
+
+#[test]
+fn manifest_resource_completion_does_not_finish_the_row_before_finalization() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-progress-finalization");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_222_700 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::Progress {
+        downloaded: 100,
+        total: Some(100),
+        resources: Some((0, 0)),
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("send estimated byte completion");
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Video,
+        planned: 10,
+    })
+    .expect("register video rendition");
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Audio,
+        planned: 20,
+    })
+    .expect("register audio rendition");
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 100,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 10,
+            planned: 10,
+            counts_for_rate: true,
+        },
+    )))
+    .expect("complete video rendition");
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 100,
+            track: crate::manifest_destination::TrackKind::Audio,
+            completed: 20,
+            planned: 20,
+            counts_for_rate: true,
+        },
+    )))
+    .expect("complete audio rendition");
+    tx.send(EngineMsg::Phase("Finalizing output…".to_string()))
+        .expect("set finalization phase");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while item.detail() != "Finalizing output…" && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let progress_before_finish = item.progress();
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        progress_before_finish < 1.0,
+        "finite manifest progress must remain below 100% until Finished, got {progress_before_finish}"
+    );
+}
+
+#[test]
+fn manifest_eta_uses_resource_rate_after_resumed_prefixes() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-resource-eta");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_222_900 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Video,
+        planned: 5,
+    })
+    .expect("register video resources");
+    tx.send(EngineMsg::ManifestResourcePlan {
+        track: crate::manifest_destination::TrackKind::Audio,
+        planned: 5,
+    })
+    .expect("register audio resources");
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 3,
+            planned: 5,
+            counts_for_rate: true,
+        },
+    )))
+    .expect("initialize video progress sample with resumed prefix");
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Audio,
+            completed: 2,
+            planned: 5,
+            counts_for_rate: true,
+        },
+    )))
+    .expect("initialize audio progress sample with resumed prefix");
+    tx.send(EngineMsg::Progress {
+        downloaded: 0,
+        total: None,
+        resources: None,
+        uploaded: 0,
+        upload_bps: 0,
+    })
+    .expect("render initial resource progress");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("50%") && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        item.detail().contains("50%"),
+        "both resumed prefixes must be reflected before the next sample, got: {}",
+        item.detail()
+    );
+
+    std::thread::sleep(Duration::from_millis(500));
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 4,
+            planned: 5,
+            counts_for_rate: true,
+        },
+    )))
+    .expect("advance resource progress after resumed prefixes");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("60%") && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let detail = item.detail();
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        detail.contains("60%") && !detail.contains("About — left"),
+        "resource-based progress must calculate ETA even with zero byte velocity, got: {detail}"
+    );
+}
+
+#[test]
+fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-skipped-subtitle-eta");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_223_100 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/vod.m3u8", "vod.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    for track in [
+        crate::manifest_destination::TrackKind::Video,
+        crate::manifest_destination::TrackKind::Audio,
+        crate::manifest_destination::TrackKind::Subtitles,
+    ] {
+        tx.send(EngineMsg::ManifestResourcePlan { track, planned: 5 })
+            .expect("register selected rendition");
+        tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+            crate::engine_msg::ManifestResourceProgressEvent {
+                downloaded: 0,
+                track,
+                completed: 0,
+                planned: 5,
+                counts_for_rate: true,
+            },
+        )))
+        .expect("initialize rendition progress sample");
+    }
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Subtitles,
+            completed: 5,
+            planned: 5,
+            counts_for_rate: false,
+        },
+    )))
+    .expect("mark optional subtitle resources as skipped");
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("5 of 15 resources") && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let skipped_detail = item.detail();
+    assert!(
+        skipped_detail.contains("About — left"),
+        "skipped resources must not create transfer velocity, got: {skipped_detail}"
+    );
+
+    std::thread::sleep(Duration::from_millis(500));
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 1,
+            planned: 5,
+            counts_for_rate: true,
+        },
+    )))
+    .expect("advance a transferred video resource");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("6 of 15 resources") && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let transferred_detail = item.detail();
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        transferred_detail.contains("6 of 15 resources")
+            && !transferred_detail.contains("About — left"),
+        "ETA should become available from transferred resources only, got: {transferred_detail}"
+    );
+}
+
+#[test]
 fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("manifest-counts");
@@ -8378,13 +8730,15 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
-    tx.send(EngineMsg::Progress {
-        downloaded: 0,
-        total: None,
-        resources: Some((3, 10)),
-        uploaded: 0,
-        upload_bps: 0,
-    })
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 3,
+            planned: 10,
+            counts_for_rate: true,
+        },
+    )))
     .expect("send byte-less resource progress");
 
     let context = glib::MainContext::default();
@@ -8399,19 +8753,33 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
         "count pair must move the bar without bytes, got {}",
         item.progress()
     );
+    let resource_total = gettextrs::ngettext(
+        "{completed} of {planned} resource",
+        "{completed} of {planned} resources",
+        10,
+    )
+    .replace("{completed}", "3")
+    .replace("{planned}", "10");
+    assert!(
+        item.detail().contains(&resource_total),
+        "count-based progress must expose its resource denominator, got: {}",
+        item.detail()
+    );
     let blocks = manager.piece_bitmap(id);
     assert_eq!(blocks.len(), 10);
     assert_eq!(blocks.iter().filter(|done| **done).count(), 3);
 
     // A late smaller report (the other track's plan) must not shrink the
     // map, and a live-style None report must leave the counts untouched.
-    tx.send(EngineMsg::Progress {
-        downloaded: 0,
-        total: None,
-        resources: Some((1, 4)),
-        uploaded: 0,
-        upload_bps: 0,
-    })
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 0,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 1,
+            planned: 4,
+            counts_for_rate: true,
+        },
+    )))
     .expect("send late smaller resource progress");
     tx.send(EngineMsg::Progress {
         downloaded: 0,
@@ -8472,6 +8840,62 @@ fn manifest_live_progress_without_counts_stays_indeterminate() {
 }
 
 #[test]
+fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-live-resource-count");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_223_600 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/live.m3u8", "live.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    for downloaded in [64, 128] {
+        tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+            crate::engine_msg::ManifestResourceProgressEvent {
+                downloaded,
+                track: crate::manifest_destination::TrackKind::Video,
+                completed: 1,
+                planned: 0,
+                counts_for_rate: false,
+            },
+        )))
+        .expect("send completed live resource");
+    }
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("2 resources fetched") && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let detail = item.detail();
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        detail.contains(&gettextrs::gettext("Live")) && detail.contains("2 resources fetched"),
+        "live progress should show fetched resources, got: {detail}"
+    );
+    assert!(
+        !detail.contains('%') && !detail.contains("About"),
+        "live progress must not invent a total percentage or ETA, got: {detail}"
+    );
+    assert_eq!(item.progress(), 0.0, "live progress stays indeterminate");
+    assert_eq!(
+        item.manifest_counts(),
+        None,
+        "live work has no finite block map"
+    );
+}
+
+#[test]
 fn manifest_counts_own_the_bar_over_the_estimated_total() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("manifest-counts-with-estimate");
@@ -8505,13 +8929,15 @@ fn manifest_counts_own_the_bar_over_the_estimated_total() {
         item.progress()
     );
 
-    tx.send(EngineMsg::Progress {
-        downloaded: 60,
-        total: None,
-        resources: Some((2, 10)),
-        uploaded: 0,
-        upload_bps: 0,
-    })
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 60,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 2,
+            planned: 10,
+            counts_for_rate: true,
+        },
+    )))
     .expect("send counted progress");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while item.manifest_counts() != Some((2, 10)) && std::time::Instant::now() < deadline {
@@ -8602,8 +9028,8 @@ fn manifest_estimated_total_is_retained_and_clamped() {
         item.detail()
     );
 
-    // A following bytes-only message keeps the estimate instead of blinking
-    // back to an indeterminate row, and the fraction is clamped at 100%.
+    // A following bytes-only message keeps the estimate, but cannot mark the
+    // manifest complete before its finalization event.
     tx.send(EngineMsg::Progress {
         downloaded: 150,
         total: None,
@@ -8613,11 +9039,15 @@ fn manifest_estimated_total_is_retained_and_clamped() {
     })
     .expect("send bytes-only progress");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while item.progress() < 1.0 && std::time::Instant::now() < deadline {
+    while item.progress() < 0.99 && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(item.progress(), 1.0, "downloaded bytes are clamped at 100%");
+    assert!(
+        (item.progress() - 0.99).abs() < 1e-9,
+        "estimated progress must stay below 100% until Finished, got {}",
+        item.progress()
+    );
     assert!(
         item.detail().contains("~100 bytes"),
         "the retained estimate must not blink away, got: {}",

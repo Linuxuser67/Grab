@@ -1238,8 +1238,11 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
             vec![complete_resource.clone()],
             &staging,
             1,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut complete_abort,
         )
         .await
@@ -1288,8 +1291,11 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
             vec![attempt_resource],
             &attempt_directory,
             1,
-            &attempt_tx,
-            &attempt_downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &attempt_tx,
+                downloaded: &attempt_downloaded,
+            },
             &mut abort,
         )
         .await
@@ -1359,8 +1365,11 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
             vec![complete_resource, slow_resource],
             &staging,
             1,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut resume_abort,
         )
         .await
@@ -4942,8 +4951,11 @@ async fn hls_fmp4_fixture_downloads_and_finalizes_with_audio_and_video() {
             hls_resources(&plan),
             &video_dir,
             3,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut abort,
         )
         .await
@@ -5627,8 +5639,11 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
             dash_resources(&video_plan),
             &video_dir,
             3,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut abort,
         )
         .await
@@ -5646,8 +5661,11 @@ async fn dash_fmp4_fixture_downloads_assembles_tracks_and_finalizes() {
             dash_resources(&audio_plan),
             &audio_dir,
             3,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Audio,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut abort,
         )
         .await
@@ -7124,7 +7142,7 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         crate::manifest_destination::TrackFileFormat::Ts,
     );
     let client = fixture_client();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
     let mut track = load_live_hls_track(&plan, &video_dir)
@@ -7169,6 +7187,34 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         expected
     );
     assert_eq!(track.accumulator.segment_count(), 3);
+
+    let reports: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|message| match message {
+            crate::engine_msg::EngineMsg::ManifestResourceProgress(progress) => Some((
+                progress.track,
+                progress.completed,
+                progress.planned,
+                progress.counts_for_rate,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reports.len(),
+        3,
+        "each LL-HLS partial-part resource must report live progress"
+    );
+    assert!(
+        reports
+            .iter()
+            .all(|(track, completed, planned, counts_for_rate)| {
+                *track == crate::manifest_destination::TrackKind::Video
+                    && *completed == 1
+                    && *planned == 0
+                    && !counts_for_rate
+            }),
+        "LL-HLS part updates must stay indeterminate, got: {reports:?}"
+    );
 }
 
 #[tokio::test]
@@ -7459,8 +7505,11 @@ program-after.ts
             hls_resources(&plan),
             &video_dir,
             2,
-            &tx,
-            &downloaded,
+            ManifestResourceProgressReporter {
+                track: crate::manifest_destination::TrackKind::Video,
+                tx: &tx,
+                downloaded: &downloaded,
+            },
             &mut abort,
         )
         .await
@@ -9653,6 +9702,7 @@ segment.m4s
     let (complete_ready, complete_rx) = tokio::sync::oneshot::channel();
 
     let result = fetch_hls_resources_incrementally(IncrementalHlsFetch {
+        track: crate::manifest_destination::TrackKind::Video,
         client: &client,
         resource_retry_client: None,
         origin_context: None,
@@ -9774,5 +9824,90 @@ async fn kept_live_subtitle_prefix_survives_resume_without_resurrecting_the_trac
         fields.last().copied(),
         Some("1"),
         "the kept prefix stays sealed: {journal:?}"
+    );
+}
+
+#[tokio::test]
+async fn live_manifest_resource_fetch_reports_each_completion_without_a_total() {
+    let root = TempRoot::new("live-resource-progress");
+    let staging = root.path().join("staging");
+    tokio::fs::create_dir_all(&staging)
+        .await
+        .expect("create live manifest staging directory");
+
+    let (base_url, server) = spawn_fixture_server(
+        HashMap::from([
+            ("/one.bin".to_string(), b"one".to_vec()),
+            ("/two.bin".to_string(), b"two".to_vec()),
+        ]),
+        2,
+    )
+    .await;
+    let resources = ["one.bin", "two.bin"]
+        .into_iter()
+        .map(|filename| Resource {
+            url: base_url.join(filename).expect("build live resource URL"),
+            range: None,
+            filename: filename.to_string(),
+            key: false,
+        })
+        .collect::<Vec<_>>();
+    let client = fixture_client();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+
+    let outcome = fetch_resources_with_stop_and_retry(
+        ManifestResourceClients {
+            primary: &client,
+            without_source_headers: None,
+            emulated: None,
+            origin_context: None,
+        },
+        resources,
+        &staging,
+        2,
+        ManifestResourceProgressReporter {
+            track: crate::manifest_destination::TrackKind::Video,
+            tx: &tx,
+            downloaded: &downloaded,
+        },
+        &mut abort,
+        None,
+    )
+    .await
+    .expect("fetch live manifest resources");
+    assert!(
+        matches!(outcome, ResourceFetchOutcome::Complete),
+        "live manifest resources should finish without stop intent: {outcome:?}"
+    );
+    wait_for_fixture_server(server).await;
+
+    let mut reports = Vec::new();
+    while let Ok(message) = rx.try_recv() {
+        if let crate::engine_msg::EngineMsg::ManifestResourceProgress(progress) = message {
+            reports.push((
+                progress.track,
+                progress.completed,
+                progress.planned,
+                progress.counts_for_rate,
+            ));
+        }
+    }
+    assert_eq!(
+        reports.len(),
+        2,
+        "each live resource completion should produce one progress event"
+    );
+    assert!(
+        reports
+            .iter()
+            .all(|(track, completed, planned, counts_for_rate)| {
+                *track == crate::manifest_destination::TrackKind::Video
+                    && *completed == 1
+                    && *planned == 0
+                    && !counts_for_rate
+            }),
+        "live resource events must be indeterminate deltas, got: {reports:?}"
     );
 }

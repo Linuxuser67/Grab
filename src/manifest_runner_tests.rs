@@ -1517,6 +1517,7 @@ segment-2.ts
     let fetch_downloaded = Arc::clone(&downloaded);
     let fetch_task = tokio::spawn(async move {
         fetch_hls_resources_incrementally(IncrementalHlsFetch {
+            track: TrackKind::Video,
             client: &fetch_client,
             resource_retry_client: None,
             origin_context: None,
@@ -3591,12 +3592,10 @@ segment-2.m4s
     server.await.expect("fMP4 fragment server task");
     let mut last_counts = None;
     while let Ok(message) = rx.try_recv() {
-        if let crate::engine_msg::EngineMsg::Progress {
-            resources: Some(counts),
-            ..
-        } = message
+        if let crate::engine_msg::EngineMsg::ManifestResourceProgress(progress) = message
+            && progress.track == TrackKind::Video
         {
-            last_counts = Some(counts);
+            last_counts = Some((progress.completed, progress.planned));
         }
     }
     assert_eq!(
@@ -4027,19 +4026,15 @@ async fn static_dash_fetches_concurrently_and_writes_in_manifest_order() {
 
     let mut count_reports = Vec::new();
     while let Ok(message) = rx.try_recv() {
-        if let crate::engine_msg::EngineMsg::Progress {
-            total,
-            resources: Some(counts),
-            ..
-        } = message
+        if let crate::engine_msg::EngineMsg::ManifestResourceProgress(progress) = message
+            && progress.track == TrackKind::Video
         {
-            assert_eq!(total, None, "count progress must not claim a byte total");
-            count_reports.push(counts);
+            count_reports.push((progress.completed, progress.planned));
         }
     }
     assert_eq!(
         count_reports,
-        vec![(1, 3), (2, 3), (3, 3)],
+        vec![(0, 3), (1, 3), (2, 3), (3, 3)],
         "the DASH ordered writer reports each committed resource monotonically"
     );
 

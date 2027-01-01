@@ -302,6 +302,7 @@ pub(super) async fn load_live_hls_track(
         .map_err(|error| ManifestRunError::Failed(error.to_string()))?;
 
     Ok(LiveHlsTrack {
+        track_kind: TrackKind::Video,
         playlist_url: plan.playlist_url.clone(),
         inherited_variables: plan.inherited_variables.clone(),
         independent_segments: plan.independent_segments,
@@ -512,8 +513,7 @@ async fn fetch_live_hls_resource_batch(
     resources: Vec<super::Resource>,
     directory: &Path,
     connections: usize,
-    tx: &tokio::sync::mpsc::UnboundedSender<super::EngineMsg>,
-    downloaded: &Arc<AtomicU64>,
+    progress: super::ManifestResourceProgressReporter<'_>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<HashMap<String, Result<u64, super::ManifestRunError>>, crate::video::StopIntent> {
     use futures_util::StreamExt as _;
@@ -522,11 +522,18 @@ async fn fetch_live_hls_resource_batch(
         let jobs = futures_util::stream::iter(resources.into_iter().map(|resource| {
             let filename = resource.filename.clone();
             let directory = directory.to_path_buf();
-            let tx = tx.clone();
-            let downloaded = Arc::clone(downloaded);
             async move {
-                let result =
-                    super::fetch_resource(clients, resource, &directory, &tx, &downloaded).await;
+                let result = super::fetch_resource(
+                    clients,
+                    resource,
+                    &directory,
+                    progress.tx,
+                    progress.downloaded,
+                )
+                .await;
+                if result.is_ok() {
+                    progress.send_live_resource_completed();
+                }
                 (filename, result)
             }
         }))
@@ -539,7 +546,11 @@ async fn fetch_live_hls_resource_batch(
         }
     };
 
-    tx.send(super::progress_message(downloaded.load(Ordering::Relaxed)))
+    progress
+        .tx
+        .send(super::progress_message(
+            progress.downloaded.load(Ordering::Relaxed),
+        ))
         .ok();
     result
 }
@@ -1114,8 +1125,11 @@ async fn apply_live_hls_snapshot_step_inner(
                 unit_resources,
                 &track.directory,
                 connections,
-                tx,
-                downloaded,
+                super::ManifestResourceProgressReporter {
+                    track: track.track_kind,
+                    tx,
+                    downloaded,
+                },
                 abort,
             )
             .await
@@ -1420,8 +1434,11 @@ async fn apply_live_hls_snapshot_step_inner(
             resources,
             &track.directory,
             connections,
-            tx,
-            downloaded,
+            super::ManifestResourceProgressReporter {
+                track: track.track_kind,
+                tx,
+                downloaded,
+            },
             abort,
             None,
         )
@@ -2830,7 +2847,11 @@ pub(super) async fn run_live_hls_tracks(
 ) -> Result<LiveHlsCapture, ManifestRunError> {
     let mut video = load_live_hls_track(context.video_plan, context.video_dir).await?;
     let mut audio = match context.audio_plan {
-        Some(plan) => Some(load_live_hls_track(plan, context.audio_dir).await?),
+        Some(plan) => {
+            let mut track = load_live_hls_track(plan, context.audio_dir).await?;
+            track.track_kind = TrackKind::Audio;
+            Some(track)
+        }
         None => None,
     };
 
@@ -2902,7 +2923,10 @@ async fn run_live_hls_tracks_with_loaded_tracks(
     let subtitle_staging = staging.join("subtitles");
     let mut subtitle = match subtitle_plan {
         Some(plan) => match load_live_hls_track(plan, &subtitle_staging).await {
-            Ok(track) => Some(track),
+            Ok(mut track) => {
+                track.track_kind = TrackKind::Subtitles;
+                Some(track)
+            }
             Err(error) => {
                 tracing::warn!(
                     playlist = %diagnostic_url(&plan.playlist_url),
@@ -3540,6 +3564,7 @@ mod destination_part_tests {
         filename: &'static str,
     ) -> LiveHlsTrack {
         LiveHlsTrack {
+            track_kind: TrackKind::Video,
             playlist_url: plan.playlist_url.clone(),
             inherited_variables: plan.inherited_variables.clone(),
             independent_segments: plan.independent_segments,
@@ -5399,6 +5424,7 @@ mod destination_part_tests {
 
     fn live_track_from_plan(plan: &HlsPlan, accumulator: HlsLiveAccumulator) -> LiveHlsTrack {
         LiveHlsTrack {
+            track_kind: TrackKind::Video,
             playlist_url: plan.playlist_url.clone(),
             inherited_variables: plan.inherited_variables.clone(),
             independent_segments: plan.independent_segments,
@@ -5791,6 +5817,7 @@ mod destination_part_tests {
             filename: "video-track.ts",
         };
         let mut track = LiveHlsTrack {
+            track_kind: TrackKind::Video,
             playlist_url: first_plan.playlist_url.clone(),
             inherited_variables: first_plan.inherited_variables.clone(),
             independent_segments: first_plan.independent_segments,
@@ -5969,6 +5996,7 @@ mod destination_part_tests {
             filename: "video-track.ts",
         };
         let mut track = LiveHlsTrack {
+            track_kind: TrackKind::Video,
             playlist_url: plan.playlist_url.clone(),
             inherited_variables: plan.inherited_variables.clone(),
             independent_segments: plan.independent_segments,
@@ -6067,6 +6095,7 @@ mod destination_part_tests {
             filename: "video-track.ts",
         };
         let mut track = LiveHlsTrack {
+            track_kind: TrackKind::Video,
             playlist_url: first_plan.playlist_url.clone(),
             inherited_variables: first_plan.inherited_variables.clone(),
             independent_segments: first_plan.independent_segments,
@@ -6357,6 +6386,7 @@ mod destination_part_tests {
             filename: "video-track.ts",
         };
         let mut track = LiveHlsTrack {
+            track_kind: TrackKind::Video,
             playlist_url: plan.playlist_url.clone(),
             inherited_variables: plan.inherited_variables.clone(),
             independent_segments: plan.independent_segments,
@@ -6504,6 +6534,7 @@ mod destination_part_tests {
             .commit_update_with_budget(update, 0, 0)
             .expect("commit initial");
         let track = LiveHlsTrack {
+            track_kind: TrackKind::Video,
             playlist_url: initial.playlist_url.clone(),
             inherited_variables: initial.inherited_variables.clone(),
             independent_segments: initial.independent_segments,
@@ -6579,6 +6610,7 @@ mod destination_part_tests {
         );
 
         let no_destination = LiveHlsTrack {
+            track_kind: TrackKind::Video,
             destination_part: None,
             ..track
         };
@@ -6599,6 +6631,7 @@ mod destination_part_tests {
                 .commit_update_with_budget(update, 0, 0)
                 .expect("commit");
             LiveHlsTrack {
+                track_kind: TrackKind::Video,
                 playlist_url: initial.playlist_url.clone(),
                 inherited_variables: initial.inherited_variables.clone(),
                 independent_segments: initial.independent_segments,
@@ -6692,6 +6725,7 @@ mod destination_part_tests {
             filename: "video-track.mp4",
         };
         let mut track = LiveHlsTrack {
+            track_kind: TrackKind::Video,
             playlist_url: first_plan.playlist_url.clone(),
             inherited_variables: first_plan.inherited_variables.clone(),
             independent_segments: first_plan.independent_segments,
@@ -6797,6 +6831,7 @@ mod destination_part_tests {
         accumulator: HlsLiveAccumulator,
     ) -> LiveHlsTrack {
         LiveHlsTrack {
+            track_kind: TrackKind::Video,
             playlist_url: plan.playlist_url.clone(),
             inherited_variables: plan.inherited_variables.clone(),
             independent_segments: plan.independent_segments,
@@ -7470,6 +7505,7 @@ mod live_subtitle_tests {
             .commit_update_with_budget(update, 0, 0)
             .expect("commit subtitle snapshot");
         LiveHlsTrack {
+            track_kind: TrackKind::Subtitles,
             playlist_url: plan.playlist_url.clone(),
             inherited_variables: plan.inherited_variables.clone(),
             independent_segments: plan.independent_segments,

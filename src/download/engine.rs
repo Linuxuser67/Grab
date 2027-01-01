@@ -123,6 +123,14 @@ struct PumpState {
     // Last byte total, retained across bytes-only messages so the fraction
     // does not blink; the flag marks a manifest estimate for the `~` prefix.
     last_total: Option<(u64, bool)>,
+    // Completed resources in an unbounded live capture; no final total exists.
+    live_manifest_resources: u64,
+    // Independent cumulative resource totals for each selected manifest rendition.
+    manifest_track_counts: [Option<(u64, u64)>; 3],
+    // First worker progress sample per track is a resume baseline, not transfer velocity.
+    manifest_track_started: [bool; 3],
+    // Last aggregate resource sample and the measured completion rate (resources/s).
+    resource_rate: Option<(u64, Instant, f64)>,
     // Row URL and selected-files suffix are fixed at intake for the row's lifetime.
     url: String,
     sel_suffix: String,
@@ -143,6 +151,10 @@ impl PumpState {
             last_seed_persist_at: Instant::now(),
             phase_owned: false,
             last_total: None,
+            live_manifest_resources: 0,
+            manifest_track_counts: [None; 3],
+            manifest_track_started: [false; 3],
+            resource_rate: None,
             url: String::new(),
             sel_suffix: String::new(),
             selection: None,
@@ -151,6 +163,161 @@ impl PumpState {
             last_logged_detail: String::new(),
         }
     }
+}
+
+/// Stable slot for each selected finite-manifest rendition.
+fn manifest_track_slot(track: crate::manifest_destination::TrackKind) -> usize {
+    match track {
+        crate::manifest_destination::TrackKind::Video => 0,
+        crate::manifest_destination::TrackKind::Audio => 1,
+        crate::manifest_destination::TrackKind::Subtitles => 2,
+    }
+}
+
+/// Merge a single rendition's cumulative count and publish the combined presentation total.
+fn update_manifest_track_counts(
+    item: &DownloadItem,
+    st: &mut PumpState,
+    track: crate::manifest_destination::TrackKind,
+    completed: u64,
+    planned: u64,
+) -> (u64, u64) {
+    if planned == 0 {
+        return item.manifest_counts().unwrap_or((0, 0));
+    }
+
+    let slot = manifest_track_slot(track);
+    let (previous_completed, previous_planned) = st.manifest_track_counts[slot].unwrap_or((0, 0));
+    let planned = previous_planned.max(planned);
+    let completed = previous_completed.max(completed).min(planned);
+    st.manifest_track_counts[slot] = Some((completed, planned));
+
+    let aggregate = st.manifest_track_counts.iter().flatten().fold(
+        (0_u64, 0_u64),
+        |(done, total), (track_done, track_total)| {
+            (
+                done.saturating_add(*track_done),
+                total.saturating_add(*track_total),
+            )
+        },
+    );
+    item.set_manifest_counts(aggregate.0, aggregate.1);
+    aggregate
+}
+
+/// Register a selected rendition's denominator without treating it as transfer progress.
+fn record_manifest_resource_plan(
+    item: &DownloadItem,
+    st: &mut PumpState,
+    track: crate::manifest_destination::TrackKind,
+    planned: u64,
+) {
+    if planned == 0 {
+        return;
+    }
+    let slot = manifest_track_slot(track);
+    st.manifest_track_started[slot] = false;
+    st.resource_rate = None;
+    update_manifest_track_counts(item, st, track, 0, planned);
+}
+
+/// Minimum interval between ETA rate samples, avoiding burst-driven spikes.
+const MANIFEST_ETA_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
+/// Blend new observed resource throughput with the previous rate.
+const MANIFEST_ETA_RATE_SMOOTHING: f64 = 0.5;
+
+/// Record a track sample and derive an aggregate resource transfer rate.
+fn record_manifest_resource_progress(
+    item: &DownloadItem,
+    st: &mut PumpState,
+    track: crate::manifest_destination::TrackKind,
+    completed: u64,
+    planned: u64,
+    counts_for_rate: bool,
+) {
+    if planned == 0 {
+        if st.live_manifest_resources == 0 {
+            item.set_progress(0.0);
+        }
+        st.live_manifest_resources = st.live_manifest_resources.saturating_add(completed);
+        return;
+    }
+
+    let slot = manifest_track_slot(track);
+    let aggregate = update_manifest_track_counts(item, st, track, completed, planned);
+    if !counts_for_rate {
+        let rate = st.resource_rate.map_or(0.0, |(_, _, rate)| rate);
+        st.resource_rate = Some((aggregate.0, Instant::now(), rate));
+        return;
+    }
+
+    let first_track_sample = !st.manifest_track_started[slot];
+    st.manifest_track_started[slot] = true;
+
+    let now = Instant::now();
+    match st.resource_rate {
+        Some((_, _, rate)) if first_track_sample => {
+            // The first sample may include a resumed prefix. Reset the timing
+            // baseline while retaining the established rate from active tracks.
+            st.resource_rate = Some((aggregate.0, now, rate));
+        }
+        Some((previous, sampled_at, rate))
+            if aggregate.0 > previous
+                && now.duration_since(sampled_at) >= MANIFEST_ETA_SAMPLE_INTERVAL =>
+        {
+            let elapsed = now.duration_since(sampled_at).as_secs_f64();
+            let observed_rate = aggregate.0.saturating_sub(previous) as f64 / elapsed;
+            let smoothed_rate = if rate > 0.0 {
+                rate * MANIFEST_ETA_RATE_SMOOTHING
+                    + observed_rate * (1.0 - MANIFEST_ETA_RATE_SMOOTHING)
+            } else {
+                observed_rate
+            };
+            st.resource_rate = Some((aggregate.0, now, smoothed_rate));
+        }
+        None => st.resource_rate = Some((aggregate.0, now, 0.0)),
+        _ => {}
+    }
+}
+
+/// Progress fraction for finite-manifest work; finalization owns the last percent.
+fn manifest_resource_progress_fraction(completed: u64, planned: u64) -> f64 {
+    (completed as f64 / planned as f64).clamp(0.0, 0.99)
+}
+
+/// Estimate remaining finite-manifest work using the same resource counter as the bar.
+fn manifest_resource_eta(st: &PumpState, completed: u64, planned: u64) -> String {
+    if completed >= planned {
+        return "—".to_string();
+    }
+    let Some((_, _, resources_per_second)) = st.resource_rate else {
+        return "—".to_string();
+    };
+    if resources_per_second <= 0.0 {
+        return "—".to_string();
+    }
+    fmt_eta(((planned - completed) as f64 / resources_per_second).ceil() as u64)
+}
+
+/// Localized completed/planned label for finite-manifest resources.
+fn manifest_resource_label(completed: u64, planned: u64) -> String {
+    ngettext(
+        "{completed} of {planned} resource",
+        "{completed} of {planned} resources",
+        u32::try_from(planned).unwrap_or(u32::MAX),
+    )
+    .replace("{completed}", &completed.to_string())
+    .replace("{planned}", &planned.to_string())
+}
+
+/// Localized cumulative count for an unbounded live-manifest capture.
+fn manifest_live_resource_label(completed: u64) -> String {
+    ngettext(
+        "{count} resource fetched",
+        "{count} resources fetched",
+        u32::try_from(completed).unwrap_or(u32::MAX),
+    )
+    .replace("{count}", &completed.to_string())
 }
 
 /// Whether a pump iteration changed the row's visible state enough to
@@ -851,6 +1018,47 @@ impl DownloadManager {
                     } => this.pump_progress(
                         &item, &mut st, downloaded, total, resources, uploaded, upload_bps,
                     ),
+                    EngineMsg::ManifestResourcePlan { track, planned } => {
+                        record_manifest_resource_plan(&item, &mut st, track, planned);
+                        if let Some((completed, planned)) =
+                            item.manifest_counts().filter(|(_, planned)| *planned > 0)
+                        {
+                            item.set_progress(manifest_resource_progress_fraction(
+                                completed, planned,
+                            ));
+                        }
+                        PumpStep::Next
+                    }
+                    EngineMsg::ManifestResourceProgress(progress) => {
+                        record_manifest_resource_progress(
+                            &item,
+                            &mut st,
+                            progress.track,
+                            progress.completed,
+                            progress.planned,
+                            progress.counts_for_rate,
+                        );
+                        if st.phase_owned && progress.downloaded == 0 {
+                            if let Some((completed, planned)) =
+                                item.manifest_counts().filter(|(_, planned)| *planned > 0)
+                            {
+                                item.set_progress(manifest_resource_progress_fraction(
+                                    completed, planned,
+                                ));
+                            }
+                            PumpStep::Next
+                        } else {
+                            this.pump_progress(
+                                &item,
+                                &mut st,
+                                progress.downloaded,
+                                None,
+                                None,
+                                0,
+                                0,
+                            )
+                        }
+                    }
                     EngineMsg::SeedProgress {
                         elapsed_seconds,
                         uploaded_bytes,
@@ -1094,39 +1302,35 @@ impl DownloadManager {
             return PumpStep::Next;
         }
         let seeding = item.status() == DownloadStatus::Seeding;
-        // Phase owns the detail text until bytes flow; then
-        // Progress resumes normal detail. While phase-owned at zero
-        // bytes (e.g. a resumed torrent re-checking existing pieces),
-        // leave both bar and detail untouched instead of resetting the
-        // resumed fraction to 0.
+        // Phase-owned labels remain visible until bytes flow; resource count
+        // events are recorded before this function, so their denominators survive.
         if st.phase_owned && downloaded > 0 {
             st.phase_owned = false;
         }
-        // Retain the last byte total: a manifest estimate arrives once at plan
-        // time and later ticks may carry `total: None`. A total sent with a
-        // resource pair is the manifest's estimate (exact totals carry none).
         if let Some(total) = total {
             st.last_total = Some((total, resources.is_some()));
         }
         if st.phase_owned && downloaded == 0 {
             return PumpStep::Next;
         }
+
         let (d0, tb) = match st.base {
             Some((d0, tb)) if downloaded >= d0 => (d0, tb),
             _ => {
-                let b = (downloaded, Instant::now());
-                st.base = Some(b);
-                b
+                let baseline = (downloaded, Instant::now());
+                st.base = Some(baseline);
+                baseline
             }
         };
         let bps = downloaded.saturating_sub(d0) as f64
             / Instant::now().duration_since(tb).as_secs_f64().max(0.001);
         let speed = format!("{}/s", fmt_bytes(bps as u64));
-        // Torrent upload counters (HTTP rows send zeros, so their labels stay unchanged).
         let up_suffix = if seeding || uploaded > 0 || upload_bps > 0 {
-            let ratio = total.filter(|&t| t > 0).map_or_else(String::new, |t| {
-                format!(" · ratio {:.1}", uploaded as f64 / t as f64)
-            });
+            let ratio = total
+                .filter(|&value| value > 0)
+                .map_or_else(String::new, |value| {
+                    format!(" · ratio {:.1}", uploaded as f64 / value as f64)
+                });
             gettext(" • ↑ {upspeed}/s · {up} up{ratio}")
                 .replace("{upspeed}", &fmt_bytes(upload_bps))
                 .replace("{up}", &fmt_bytes(uploaded))
@@ -1134,38 +1338,68 @@ impl DownloadManager {
         } else {
             String::new()
         };
-        // Torrent rows with a file filter show the count (hoisted above: fixed for the row's lifetime).
+
         if seeding {
-            if let Some(total) = total.filter(|total| *total > 0) {
+            if let Some(total) = total.filter(|value| *value > 0) {
                 item.set_progress((downloaded as f64 / total as f64).clamp(0.0, 1.0));
             }
             item.set_detail(gettext("Seeding{up}").replace("{up}", &up_suffix));
+        } else if st.live_manifest_resources > 0 {
+            if !st.phase_owned {
+                item.set_detail(
+                    gettext("Live • {resources} • {done} • {speed}{filter}{up}")
+                        .replace(
+                            "{resources}",
+                            &manifest_live_resource_label(st.live_manifest_resources),
+                        )
+                        .replace("{done}", &fmt_bytes(downloaded))
+                        .replace("{speed}", &speed)
+                        .replace("{filter}", &st.sel_suffix)
+                        .replace("{up}", &up_suffix),
+                );
+            }
         } else {
+            let counts = resources
+                .filter(|(_, planned)| *planned > 0)
+                .map(|(completed, planned)| item.merge_manifest_counts(completed, planned))
+                .or_else(|| item.manifest_counts().filter(|(_, planned)| *planned > 0));
             match st.last_total {
-                Some((t, estimated)) if t > 0 => {
-                    // Resource counts own the bar and block map together; the
-                    // byte estimate only moves the bar before counts arrive.
-                    let counts = resources
-                        .filter(|(_, planned)| *planned > 0)
-                        .map(|(completed, planned)| item.merge_manifest_counts(completed, planned))
-                        .or_else(|| item.manifest_counts().filter(|(_, planned)| *planned > 0));
-                    let frac = match counts {
-                        Some((completed, planned)) => {
-                            (completed as f64 / planned as f64).clamp(0.0, 1.0)
-                        }
-                        None => (downloaded as f64 / t as f64).clamp(0.0, 1.0),
+                Some((byte_total, estimated)) if byte_total > 0 => {
+                    let fraction = counts.map_or_else(
+                        || (downloaded as f64 / byte_total as f64).clamp(0.0, 1.0),
+                        |(completed, planned)| (completed as f64 / planned as f64).clamp(0.0, 1.0),
+                    );
+                    // Manifest estimates and resource counts describe transfer work,
+                    // not muxing/publication; keep a finalization margin until Finished.
+                    let fraction = if estimated || counts.is_some() {
+                        fraction.min(0.99)
+                    } else {
+                        fraction
                     };
-                    item.set_progress(frac);
+                    item.set_progress(fraction);
                     if !st.phase_owned {
-                        let eta = if bps > 0.0 {
-                            fmt_eta((t.saturating_sub(downloaded) as f64 / bps) as u64)
-                        } else {
-                            "—".to_string()
-                        };
+                        let eta = counts.map_or_else(
+                            || {
+                                if bps > 0.0 {
+                                    fmt_eta(
+                                        (byte_total.saturating_sub(downloaded) as f64 / bps).ceil()
+                                            as u64,
+                                    )
+                                } else {
+                                    "—".to_string()
+                                }
+                            },
+                            |(completed, planned)| manifest_resource_eta(st, completed, planned),
+                        );
+                        let resource_detail =
+                            counts.map_or_else(String::new, |(completed, planned)| {
+                                format!(" • {}", manifest_resource_label(completed, planned))
+                            });
                         item.set_detail(
-                            gettext("{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}")
-                                .replace("{pct}", &((frac * 100.0) as u64).to_string())
-                                .replace("{amounts}", &format_amounts(downloaded, t, estimated))
+                            gettext("{pct}% ({amounts}){resources} • {speed} • About {eta} left{filter}{up}")
+                                .replace("{pct}", &((fraction * 100.0) as u64).to_string())
+                                .replace("{amounts}", &format_amounts(downloaded, byte_total, estimated))
+                                .replace("{resources}", &resource_detail)
                                 .replace("{speed}", &speed)
                                 .replace("{eta}", &eta)
                                 .replace("{filter}", &st.sel_suffix)
@@ -1175,21 +1409,17 @@ impl DownloadManager {
                 }
                 _ => {
                     if !st.phase_owned {
-                        // Byte-only messages keep the last reported pair, so
-                        // the percentage does not blink between them.
-                        if let Some((completed, planned)) = resources
-                            .filter(|(_, planned)| *planned > 0)
-                            .or_else(|| item.manifest_counts().filter(|(_, planned)| *planned > 0))
-                        {
-                            let (completed, planned) =
-                                item.merge_manifest_counts(completed, planned);
-                            let fraction = (completed as f64 / planned as f64).clamp(0.0, 1.0);
+                        if let Some((completed, planned)) = counts {
+                            let fraction = manifest_resource_progress_fraction(completed, planned);
+                            let eta = manifest_resource_eta(st, completed, planned);
                             item.set_progress(fraction);
                             item.set_detail(
-                                gettext("{pct}% • {done} • {speed}{filter}{up}")
+                                gettext("{pct}% • {resources} • {done} • {speed} • About {eta} left{filter}{up}")
                                     .replace("{pct}", &((fraction * 100.0) as u64).to_string())
+                                    .replace("{resources}", &manifest_resource_label(completed, planned))
                                     .replace("{done}", &fmt_bytes(downloaded))
                                     .replace("{speed}", &speed)
+                                    .replace("{eta}", &eta)
                                     .replace("{filter}", &st.sel_suffix)
                                     .replace("{up}", &up_suffix),
                             );

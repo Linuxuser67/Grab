@@ -10,8 +10,8 @@ use crate::engine_msg::EngineMsg;
 use crate::manifest::HlsPlan;
 
 use super::{
-    HLS_STATIC_RESOURCE_CONNECTIONS, ManifestRunError, ensure_track_dir,
-    fetch_resources_with_retry, hls_resources, write_playlist,
+    HLS_STATIC_RESOURCE_CONNECTIONS, ManifestResourceProgressReporter, ManifestRunError,
+    ensure_track_dir, fetch_resources_with_retry, hls_resources, write_playlist,
 };
 
 /// Largest WebVTT segment read for timestamp-map or cue normalization.
@@ -825,8 +825,11 @@ pub(super) async fn fetch(
         hls_resources(plan.as_ref()),
         &directory,
         HLS_STATIC_RESOURCE_CONNECTIONS,
-        &tx,
-        &downloaded,
+        ManifestResourceProgressReporter {
+            track: crate::manifest_destination::TrackKind::Subtitles,
+            tx: &tx,
+            downloaded: &downloaded,
+        },
         &mut abort,
     )
     .await?

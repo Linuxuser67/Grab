@@ -190,6 +190,12 @@ impl DownloadItem {
         (completed, planned)
     }
 
+    /// Replace the aggregate finite-manifest count after merging independent renditions.
+    pub(crate) fn set_manifest_counts(&self, completed: u64, planned: u64) {
+        let completed = completed.min(planned);
+        self.imp().manifest_counts.set(Some((completed, planned)));
+    }
+
     /// Completed/planned resources reported for the block map, if any.
     pub(crate) fn manifest_counts(&self) -> Option<(u64, u64)> {
         self.imp().manifest_counts.get()

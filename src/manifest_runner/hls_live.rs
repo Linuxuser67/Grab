@@ -2834,8 +2834,7 @@ pub(super) async fn run_live_hls_tracks(
         None => None,
     };
 
-    let result =
-        run_live_hls_tracks_with_loaded_tracks(context, &mut video, &mut audio).await;
+    let result = run_live_hls_tracks_with_loaded_tracks(context, &mut video, &mut audio).await;
     persist_live_hls_journals_after_error(result, &mut video, audio.as_mut()).await
 }
 

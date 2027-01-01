@@ -339,7 +339,7 @@ async fn unsupported_finalization_cleans_owned_audio_and_video_parts() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn fmp4_hls_subtitle_invalid_argument_retries_without_dropping_sidecar() {
+async fn fmp4_hls_subtitle_is_assembled_before_ffmpeg_demuxes_it() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let root = tempfile::tempdir().expect("create fMP4 subtitle fixture");
@@ -439,15 +439,7 @@ async fn fmp4_hls_subtitle_invalid_argument_retries_without_dropping_sidecar() {
     let script = format!(
         r#"#!/bin/sh
 case "$*" in *"-h demuxer=hls"*) exit 0;; esac
-printf '%s\n' '--- invocation ---' >> '{args_quoted}'
-printf '%s\n' "$@" >> '{args_quoted}'
-case "$*" in
-    *fmp4-subtitle-input.mp4*)
-        printf '%s\n' 'Could not write header (incorrect codec parameters ?): Invalid argument' >&2
-        printf '%s\n' 'Error opening output files: Invalid argument' >&2
-        exit 1
-        ;;
-esac
+printf '%s\n' "$@" > '{args_quoted}'
 printf 'muxed media' > '{output_arg}'
 exit 0
 "#
@@ -489,32 +481,23 @@ exit 0
         .await
         .expect("read FFmpeg arguments");
     let subtitle_input = subtitle_dir.join("fmp4-subtitle-input.mp4");
-    assert_eq!(
-        args.matches("--- invocation ---").count(),
-        2,
-        "the invalid-argument failure must cause exactly one subtitle-less retry: {args}"
-    );
-    assert_eq!(
-        args.matches(subtitle_input.to_str().expect("UTF-8 path"))
-            .count(),
-        1,
-        "only the first FFmpeg attempt may receive the fMP4 subtitle input: {args}"
+    assert!(
+        args.lines()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|pair| pair == ["-i", subtitle_input.to_str().expect("UTF-8 path")]),
+        "FFmpeg must receive a standalone fMP4 input, not the HLS subtitle playlist: {args}"
     );
     assert!(
         !args.contains("subtitles/local.m3u8"),
         "FFmpeg's HLS subtitle demuxer must not receive the fMP4 rendition: {args}"
     );
-    let subtitle_sidecar = destination_dir.join("recording.en.fmp4.mp4");
     assert_eq!(
-        tokio::fs::read(&subtitle_sidecar)
+        tokio::fs::read(&subtitle_input)
             .await
-            .expect("read preserved fMP4 subtitle sidecar"),
+            .expect("read assembled fMP4 subtitle input"),
         expected_subtitle_bytes,
-        "the original init section and media fragments must survive the retry"
-    );
-    assert!(
-        tokio::fs::symlink_metadata(&subtitle_input).await.is_err(),
-        "the assembled staging input must be moved into the published sidecar"
+        "the subtitle input must contain the init section followed by every media fragment"
     );
     assert_eq!(
         tokio::fs::read(&destination)

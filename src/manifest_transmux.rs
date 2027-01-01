@@ -43,8 +43,12 @@ fn visit_mp4(
     path: &Path,
     mut visit: impl FnMut(Mp4Visit) -> Result<(), String>,
 ) -> Result<broadcast_core::timescale::Timescale, String> {
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| format!("Could not inspect MP4 remux input {}: {error}", path.display()))?;
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+        format!(
+            "Could not inspect MP4 remux input {}: {error}",
+            path.display()
+        )
+    })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(format!(
             "MP4 remux input is not a regular file: {}",
@@ -62,14 +66,24 @@ fn visit_mp4(
     let mut file = open_options
         .open(path)
         .map_err(|error| format!("Could not open MP4 remux input {}: {error}", path.display()))?;
-    let opened = file
-        .metadata()
-        .map_err(|error| format!("Could not inspect opened MP4 input {}: {error}", path.display()))?;
+    let opened = file.metadata().map_err(|error| {
+        format!(
+            "Could not inspect opened MP4 input {}: {error}",
+            path.display()
+        )
+    })?;
     if !opened.is_file() {
-        return Err(format!("MP4 remux input is not a regular file: {}", path.display()));
+        return Err(format!(
+            "MP4 remux input is not a regular file: {}",
+            path.display()
+        ));
     }
-    let after_open = std::fs::symlink_metadata(path)
-        .map_err(|error| format!("Could not recheck MP4 remux input {}: {error}", path.display()))?;
+    let after_open = std::fs::symlink_metadata(path).map_err(|error| {
+        format!(
+            "Could not recheck MP4 remux input {}: {error}",
+            path.display()
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
@@ -91,15 +105,20 @@ fn visit_mp4(
     let mut movie_timescale = None;
 
     loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("Could not read MP4 remux input {}: {error}", path.display()))?;
+        let read = file.read(&mut buffer).map_err(|error| {
+            format!("Could not read MP4 remux input {}: {error}", path.display())
+        })?;
         if read == 0 {
             break;
         }
         demux
             .feed(Mp4Input::Next(&buffer[..read]), Instant::ZERO)
-            .map_err(|error| format!("Could not demux MP4 remux input {}: {error}", path.display()))?;
+            .map_err(|error| {
+                format!(
+                    "Could not demux MP4 remux input {}: {error}",
+                    path.display()
+                )
+            })?;
 
         if movie_timescale.is_none()
             && let Some(timescale) = demux.movie_timescale()
@@ -210,9 +229,10 @@ fn map_event(
         }
         DemuxEvent::TrackUpdated(mut spec) => {
             let source_id = spec.track_id.value();
-            let mapped = track_map.get(&source_id).copied().ok_or_else(|| {
-                format!("MP4 remux updated an unannounced track: {source_id}")
-            })?;
+            let mapped = track_map
+                .get(&source_id)
+                .copied()
+                .ok_or_else(|| format!("MP4 remux updated an unannounced track: {source_id}"))?;
             let is_subtitle = matches!(
                 &spec.config,
                 CodecConfig::Subtitle {
@@ -242,17 +262,12 @@ fn map_event(
         }
         DemuxEvent::Discontinuity { track, .. } => {
             let track = match track {
-                Some(track) => Some(
-                    track_map
-                        .get(&track.value())
-                        .copied()
-                        .ok_or_else(|| {
-                            format!(
-                                "MP4 discontinuity names an unknown track: {}",
-                                track.value()
-                            )
-                        })?,
-                ),
+                Some(track) => Some(track_map.get(&track.value()).copied().ok_or_else(|| {
+                    format!(
+                        "MP4 discontinuity names an unknown track: {}",
+                        track.value()
+                    )
+                })?),
                 None => None,
             };
             Ok(Some(MuxInput::Discontinuity { track }))
@@ -264,12 +279,12 @@ fn map_event(
         DemuxEvent::TrackAbandoned { reason, .. } => Err(format!(
             "MP4 remux input contains an unrepresentable track: {reason:?}"
         )),
-        DemuxEvent::Damage(damage) => {
-            Err(format!("MP4 remux input contains damaged BMFF data: {damage:?}"))
-        }
-        DemuxEvent::InputDegraded { kind, .. } => {
-            Err(format!("MP4 remux input was degraded while demuxing: {kind:?}"))
-        }
+        DemuxEvent::Damage(damage) => Err(format!(
+            "MP4 remux input contains damaged BMFF data: {damage:?}"
+        )),
+        DemuxEvent::InputDegraded { kind, .. } => Err(format!(
+            "MP4 remux input was degraded while demuxing: {kind:?}"
+        )),
         DemuxEvent::DamagedSpan {
             offset,
             dropped_bytes,
@@ -280,10 +295,7 @@ fn map_event(
     }
 }
 
-fn feed_plan(
-    plan: &mut Option<PlanPass>,
-    input: MuxInput,
-) -> Result<(), String> {
+fn feed_plan(plan: &mut Option<PlanPass>, input: MuxInput) -> Result<(), String> {
     plan.as_mut()
         .ok_or_else(|| "The A/V MP4 movie header was not parsed before its tracks".to_string())?
         .feed(input, Instant::ZERO)
@@ -322,10 +334,7 @@ fn drain_progressive(
     Ok(())
 }
 
-fn publish_remuxed_file(
-    mut temporary: NamedTempFile,
-    output: &Path,
-) -> Result<(), String> {
+fn publish_remuxed_file(mut temporary: NamedTempFile, output: &Path) -> Result<(), String> {
     temporary
         .as_file_mut()
         .sync_all()
@@ -356,9 +365,8 @@ fn publish_remuxed_file(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt as _;
-                let current = std::fs::symlink_metadata(output).map_err(|error| {
-                    format!("Could not recheck MP4 output identity: {error}")
-                })?;
+                let current = std::fs::symlink_metadata(output)
+                    .map_err(|error| format!("Could not recheck MP4 output identity: {error}"))?;
                 if current.file_type().is_symlink()
                     || current.dev() != opened.dev()
                     || current.ino() != opened.ino()
@@ -398,7 +406,9 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
     output: &Path,
 ) -> Result<(), String> {
     if audio_video == subtitle || subtitle == output {
-        return Err("The HLS subtitle input must be separate from the A/V and output files".to_string());
+        return Err(
+            "The HLS subtitle input must be separate from the A/V and output files".to_string(),
+        );
     }
     let parent = output
         .parent()
@@ -452,7 +462,9 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
         }
     })?;
     if subtitle_summary.subtitle_tracks == 0 {
-        return Err("The assembled HLS fMP4 input contains no wvtt/stpp subtitle track".to_string());
+        return Err(
+            "The assembled HLS fMP4 input contains no wvtt/stpp subtitle track".to_string(),
+        );
     }
 
     let movie_timescale = movie_timescale

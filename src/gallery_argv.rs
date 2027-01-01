@@ -1035,10 +1035,19 @@ mod tests {
         let config =
             selection_filter_config(GalleryFilter::ImagesOnly, std::slice::from_ref(&hash));
         assert_eq!(
-            config["file-filter"][0],
+            config["extractor"]["metadata-url"],
+            "_url",
+            "the gallery-dl file URL must be available to the global identity predicate"
+        );
+        assert!(
+            config.get("file-filter").is_none(),
+            "gallery-dl ignores unknown root-level extractor options"
+        );
+        assert_eq!(
+            config["extractor"]["file-filter"][0],
             GalleryFilter::ImagesOnly.to_filter_expr()
         );
-        let expression = config["file-filter"][1]
+        let expression = config["extractor"]["file-filter"][1]
             .as_str()
             .expect("identity predicate");
         assert!(expression.contains(&hash));

@@ -1035,8 +1035,7 @@ mod tests {
         let config =
             selection_filter_config(GalleryFilter::ImagesOnly, std::slice::from_ref(&hash));
         assert_eq!(
-            config["extractor"]["metadata-url"],
-            "_url",
+            config["extractor"]["metadata-url"], "_url",
             "the gallery-dl file URL must be available to the global identity predicate"
         );
         assert!(

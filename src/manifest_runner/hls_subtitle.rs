@@ -33,7 +33,168 @@ const LIVE_SUBTITLE_PLAYLIST_MODE: usize = usize::MAX;
 /// A subtitle playlist can join incremental VOD only when it is finite and
 /// does not rely on live or low-latency reload semantics.
 pub(super) fn supports_incremental_vod(plan: &HlsPlan) -> bool {
-    !plan.is_live && plan.end_list && plan.low_latency.is_none() && !plan.resources.is_empty()
+    !plan.is_live
+        && plan.end_list
+        && plan.low_latency.is_none()
+        && plan.output_container() != Some(crate::media_types::ManifestContainer::Mp4)
+        && !plan.resources.is_empty()
+}
+
+
+/// Materialize a clear, single-init fMP4 subtitle rendition as a standalone MP4.
+///
+/// FFmpeg's HLS subtitle demuxer assumes WebVTT segments. Feeding it this
+/// playlist hides the fMP4 sample entry from the MOV demuxer. The HLS planner
+/// has already validated the resource order and byte ranges; this helper only
+/// accepts the single-init layout where concatenating init + media fragments
+/// produces one fragmented MP4 input.
+pub(super) async fn assemble_fmp4_input(
+    directory: &Path,
+    plan: &HlsPlan,
+) -> Result<Option<PathBuf>, ManifestRunError> {
+    if plan.is_live
+        || !plan.end_list
+        || plan.low_latency.is_some()
+        || !plan.is_single_init_fmp4_presentation()
+    {
+        return Ok(None);
+    }
+    let Some(init) = plan.resources.first() else {
+        return Ok(None);
+    };
+    if init.kind != crate::manifest::HlsResourceKind::InitMap
+        || plan.resources.iter().skip(1).any(|resource| {
+            resource.kind != crate::manifest::HlsResourceKind::Segment
+        })
+    {
+        return Ok(None);
+    }
+
+    ensure_track_dir(directory).await?;
+    let mut sources = Vec::with_capacity(plan.resources.len());
+    let mut total_bytes = 0_u64;
+    for resource in plan.resources.iter() {
+        let path = directory.join(&resource.filename);
+        let metadata = tokio::fs::symlink_metadata(&path).await.map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not inspect staged fMP4 subtitle resource {}: {error}",
+                resource.filename
+            ))
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(ManifestRunError::Failed(format!(
+                "Staged fMP4 subtitle resource {} is not a regular file",
+                resource.filename
+            )));
+        }
+        if metadata.len() == 0 {
+            return Err(ManifestRunError::Failed(format!(
+                "Staged fMP4 subtitle resource {} is empty",
+                resource.filename
+            )));
+        }
+        total_bytes = total_bytes.checked_add(metadata.len()).ok_or_else(|| {
+            ManifestRunError::Failed("The staged fMP4 subtitle size overflowed".to_string())
+        })?;
+        sources.push((path, metadata.len(), resource.filename.as_str()));
+    }
+    super::ensure_manifest_mux_space(directory, total_bytes)?;
+
+    const TEMPORARY_NAME: &str = ".fmp4-subtitle-input.mp4.part";
+    const OUTPUT_NAME: &str = "fmp4-subtitle-input.mp4";
+    let temporary = directory.join(TEMPORARY_NAME);
+    let output_path = directory.join(OUTPUT_NAME);
+    super::remove_regular_file_if_present(&temporary)
+        .await
+        .map_err(ManifestRunError::Failed)?;
+
+    let mut output_options = tokio::fs::OpenOptions::new();
+    output_options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        output_options.mode(0o600);
+    }
+    let mut output = output_options.open(&temporary).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not create the assembled fMP4 subtitle input: {error}"
+        ))
+    })?;
+
+    let assembly = async {
+        for (path, expected_bytes, filename) in &sources {
+            let mut input_options = tokio::fs::OpenOptions::new();
+            input_options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                input_options.custom_flags(
+                    libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                );
+            }
+            let mut input = input_options.open(path).await.map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not open staged fMP4 subtitle resource {filename}: {error}"
+                ))
+            })?;
+            if !input.metadata().await.map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not inspect opened fMP4 subtitle resource {filename}: {error}"
+                ))
+            })?.is_file() {
+                return Err(ManifestRunError::Failed(format!(
+                    "Staged fMP4 subtitle resource {filename} is not a regular file"
+                )));
+            }
+            let copied = tokio::io::copy(&mut input, &mut output).await.map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not assemble fMP4 subtitle resource {filename}: {error}"
+                ))
+            })?;
+            if copied != *expected_bytes {
+                return Err(ManifestRunError::Failed(format!(
+                    "Staged fMP4 subtitle resource {filename} changed while it was assembled"
+                )));
+            }
+        }
+        output.sync_all().await.map_err(|error| {
+            ManifestRunError::Failed(format!(
+                "Could not flush the assembled fMP4 subtitle input: {error}"
+            ))
+        })
+    }
+    .await;
+    drop(output);
+
+    if let Err(error) = assembly {
+        let _ = super::remove_regular_file_if_present(&temporary).await;
+        return Err(error);
+    }
+
+    match tokio::fs::symlink_metadata(&output_path).await {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            let _ = super::remove_regular_file_if_present(&temporary).await;
+            return Err(ManifestRunError::Failed(
+                "The assembled fMP4 subtitle target is not a regular file".to_string(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            let _ = super::remove_regular_file_if_present(&temporary).await;
+            return Err(ManifestRunError::Failed(format!(
+                "Could not inspect the assembled fMP4 subtitle target: {error}"
+            )));
+        }
+    }
+    if let Err(error) = tokio::fs::rename(&temporary, &output_path).await {
+        let _ = super::remove_regular_file_if_present(&temporary).await;
+        return Err(ManifestRunError::Failed(format!(
+            "Could not publish the assembled fMP4 subtitle input: {error}"
+        )));
+    }
+
+    Ok(Some(output_path))
 }
 
 /// Whether a selected external subtitle rendition can be captured alongside

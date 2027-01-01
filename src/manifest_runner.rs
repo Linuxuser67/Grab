@@ -3928,7 +3928,7 @@ async fn run_incremental_hls_vod(
         subtitle_metadata = None;
         external_caption = None;
         subtitle_sidecar = if output_subtitle_format == SubtitleFormat::Fmp4 {
-            ffmpeg_subtitle_input.clone()
+            subtitle_input.clone()
         } else {
             None
         };

@@ -380,7 +380,11 @@ mod progress_feedback_tests {
     #[test]
     fn live_rows_hide_the_duplicate_spinner_when_the_bar_is_indeterminate() {
         assert!(!should_show_spinner(DownloadStatus::Downloading, true, 0.0));
-        assert!(!should_show_spinner(DownloadStatus::Downloading, true, 0.42));
+        assert!(!should_show_spinner(
+            DownloadStatus::Downloading,
+            true,
+            0.42
+        ));
     }
 
     #[test]

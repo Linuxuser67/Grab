@@ -109,18 +109,22 @@ fn hls_mp4_codec_kind(codec: &str) -> Option<HlsMp4CodecKind> {
     let (sample_entry, parameters) = codec.split_once('.').unwrap_or((codec, ""));
     let has_parameters = !parameters.is_empty();
 
-    if ["avc1", "avc3", "hvc1", "hev1", "dvh1", "av01", "vp09"]
-        .iter()
-        .any(|supported| sample_entry.eq_ignore_ascii_case(supported))
+    if [
+        "avc1", "avc3", "hvc1", "hev1", "dvh1", "av01", "vp09", "vp08", "vvc1", "vvi1",
+    ]
+    .iter()
+    .any(|supported| sample_entry.eq_ignore_ascii_case(supported))
         || (sample_entry.eq_ignore_ascii_case("mp4v") && has_parameters)
     {
         return Some(HlsMp4CodecKind::Video);
     }
 
     if (sample_entry.eq_ignore_ascii_case("mp4a") && has_parameters)
-        || ["alac", "flac"]
-            .iter()
-            .any(|supported| sample_entry.eq_ignore_ascii_case(supported))
+        || [
+            "alac", "flac", "ac-4", "dtsc", "dtsh", "dtsl", "dtse", "mhm1",
+        ]
+        .iter()
+        .any(|supported| sample_entry.eq_ignore_ascii_case(supported))
         || ["ac-3", "ec-3"]
             .iter()
             .any(|supported| codec.eq_ignore_ascii_case(supported))
@@ -1715,6 +1719,31 @@ video/1080p.m3u8
             );
         }
         for codec in ["vp8", "vorbis", "theora", "mp4a", ""] {
+            assert_eq!(hls_mp4_codec_kind(codec), None, "{codec}");
+        }
+    }
+
+    #[test]
+    fn hls_mp4_codec_classifier_accepts_extended_mp4_sample_entries() {
+        for codec in ["vvc1", "vvi1", "vp08"] {
+            assert_eq!(
+                hls_mp4_codec_kind(codec),
+                Some(HlsMp4CodecKind::Video),
+                "{codec}"
+            );
+        }
+        for codec in ["ac-4", "dtsc", "dtsh", "dtsl", "dtse", "mhm1"] {
+            assert_eq!(
+                hls_mp4_codec_kind(codec),
+                Some(HlsMp4CodecKind::Audio),
+                "{codec}"
+            );
+        }
+    }
+
+    #[test]
+    fn hls_mp4_codec_classifier_keeps_unknown_sample_entries_unsupported() {
+        for codec in ["opus", "vvc2", "ac-5", "dtsx", "mhm2", "vp10"] {
             assert_eq!(hls_mp4_codec_kind(codec), None, "{codec}");
         }
     }

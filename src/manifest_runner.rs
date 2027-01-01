@@ -4276,6 +4276,33 @@ async fn finalize_manifest_download(
         Some(live_subtitle_sidecar)
     } else {
         match &tracks {
+            Tracks::Hls {
+                subtitle: Some(plan),
+                subtitle_format: SubtitleFormat::Fmp4,
+                ..
+            } => match hls_subtitle::assemble_fmp4_input(
+                &staging.join("subtitles"),
+                plan,
+            )
+            .await
+            {
+                Ok(Some(input)) => Some(input),
+                Ok(None) => {
+                    tracing::warn!(
+                        item_id = job.item_id,
+                        "skipping an HLS fMP4 subtitle rendition whose layout cannot be assembled safely"
+                    );
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        item_id = job.item_id,
+                        error = %error,
+                        "skipping an HLS fMP4 subtitle rendition that could not be assembled"
+                    );
+                    None
+                }
+            },
             Tracks::Hls { .. } => {
                 // The staged subtitle playlist is also the LL-HLS subtitle
                 // input, and it survives a finish resume that restores no
@@ -4532,11 +4559,15 @@ async fn finalize_manifest_download(
         )
         .await;
         let mux_result = match mux_result {
-            Err(error) if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) => {
+            Err(error)
+                if subtitle_input.is_some()
+                    && (subtitle_format == SubtitleFormat::Fmp4
+                        || is_unsupported_subtitle_mux(&error)) =>
+            {
                 tracing::warn!(
                     item_id = job.item_id,
                     error = %error,
-                    "retrying manifest finalization without the unsupported subtitle rendition"
+                    "retrying manifest finalization without the optional subtitle rendition"
                 );
                 if let Some(sidecar) = subtitle_sidecar.as_deref() {
                     remove_regular_file_if_present(sidecar)
@@ -4546,7 +4577,15 @@ async fn finalize_manifest_download(
                 remove_regular_file_if_present(&output_part)
                     .await
                     .map_err(ManifestRunError::Failed)?;
-                subtitle_sidecar = None;
+                // Keep the standalone fMP4 rendition as a sidecar when FFmpeg
+                // cannot demux or mux its subtitle sample entry (notably wvtt).
+                // The source is already a complete init + fragments MP4; moving
+                // it later is lossless and avoids dropping the optional captions.
+                subtitle_sidecar = if subtitle_format == SubtitleFormat::Fmp4 {
+                    subtitle_input.clone()
+                } else {
+                    None
+                };
                 run_ffmpeg_with_offsets(
                     &ffmpeg,
                     FfmpegInput {

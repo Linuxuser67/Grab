@@ -58,6 +58,20 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.10" type="development" date="2027-01-01">
+      <description>
+        <ul>
+          <li>Gallery extraction now follows queued child extractors recursively and excludes avatar-only metadata from downloadable items. Picker selections remain stable across child extractors and CDN hostname changes.</li>
+          <li>Gallery child extraction keeps the original browser handoff's network guard, preventing queued child URLs from weakening the handoff's network policy.</li>
+          <li>Finite HLS/DASH downloads aggregate progress across selected renditions and stay below 100% until finalization completes. Live HLS/DASH and LL-HLS report fetched resources, bytes, and transfer rate without inventing a finite total.</li>
+          <li>Unknown-total transfers, including live captures and gallery or playlist collections, use accessible indeterminate progress feedback; determinate downloads retain numeric progress.</li>
+          <li>Live HLS capture journals are force-saved on capture errors so the latest committed segments remain available for recovery.</li>
+          <li>HLS staging checks whether the detected FFmpeg build supports the segment-extension option before passing it, preserving compatibility with builds that lack it.</li>
+          <li>Queue snapshot persistence failures now trigger one generic warning per failure episode instead of silently leaving the user with an outdated saved queue.</li>
+          <li>Collection actions now share the accent style, and the Queue all files action uses the standard button shape rather than unnecessary circular styling.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.9" type="development" date="2026-12-31">
       <description>
         <ul>

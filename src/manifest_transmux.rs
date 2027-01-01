@@ -737,6 +737,18 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
     publish_remuxed_file(temporary, output, owned_output)
 }
 
+/// Extract only the MPEG-H 3D Audio main stream (`stream_type` 0x2D) from a
+/// clear MPEG-TS HLS audio rendition into an MP4 audio input.
+///
+/// Auxiliary MPEG-H streams (`stream_type` 0x2E) are deliberately out of
+/// scope: only the `0x2D` main stream is carried. Returns `Ok(false)` when the
+/// input is not a clear MPEG-TS track/playlist or carries no MPEG-H main
+/// stream, leaving the original input on FFmpeg.
+pub(crate) async fn extract_mpeg_h_audio(input: &Path, output: &Path) -> Result<bool, String> {
+    let _ = (input, output);
+    Ok(false)
+}
+
 /// Identify a pure WVTT subtitle MP4. TTML/stpp remains on FFmpeg's MOV path.
 pub(crate) async fn is_wvtt_subtitle_input(path: &Path) -> Result<bool, String> {
     let path = path.to_path_buf();
@@ -784,6 +796,251 @@ pub(crate) async fn merge_mp4_with_wvtt_subtitle(
     })
     .await
     .map_err(|error| format!("MP4 subtitle remux worker failed: {error}"))?
+}
+
+/// Synthetic MPEG-H-in-MPEG-TS fixtures shared by the unit and runner tests.
+#[cfg(test)]
+pub(crate) mod synthetic_mpeg_h {
+    use std::time::Duration;
+
+    use broadcast_core::stage::{Instant, Stage};
+    use transmux::mux_stage::{MuxInput, MuxOutput};
+    use transmux::pipeline::{CodecConfig, DataCarriage, DataIdentity};
+    use transmux::ts_mux::TsMuxStage;
+    use transmux::{DEFAULT_PSI_INTERVAL, Sample, TrackSpec};
+
+    fn mhas_config_access_unit() -> Vec<u8> {
+        const PACTYP_MPEGH3DACFG: u16 = 1;
+        let payload = [0x0bu8, 0xaa];
+        let header = (PACTYP_MPEGH3DACFG << 13) | (payload.len() as u16 & 0x07ff);
+        let mut access_unit = header.to_be_bytes().to_vec();
+        access_unit.extend_from_slice(&payload);
+        access_unit
+    }
+
+    /// Build a short clear MPEG-TS fixture carrying one MPEG-H `0x2D` track and,
+    /// when requested, a leading non-MPEG-H data track.
+    pub(crate) fn mpeg_h_ts(
+        sample_count: usize,
+        include_data_track: bool,
+    ) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let timescale = broadcast_core::timescale::Timescale::try_new(90_000)
+            .expect("non-zero MPEG-H fixture timescale");
+        let mut mux = TsMuxStage::new(
+            Some(DEFAULT_PSI_INTERVAL),
+            u64::MAX,
+            Duration::from_secs(10),
+        );
+        if include_data_track {
+            let data = TrackSpec::new(
+                broadcast_core::ids::TrackId::new(1),
+                timescale,
+                CodecConfig::Data {
+                    identity: DataIdentity::Ts {
+                        stream_type: 0x06,
+                        descriptors: Vec::new(),
+                        carriage: DataCarriage::Pes,
+                    },
+                },
+            );
+            mux.feed(MuxInput::Track(Box::new(data)), Instant::ZERO)
+                .expect("announce data fixture track");
+            for index in 0..sample_count {
+                let dts = i64::try_from(index).expect("sample index fits i64") * 1024;
+                let sample = Sample::new(vec![0xaau8; 8], Some(dts), Some(dts), Some(1024), true)
+                    .expect("valid data fixture timing");
+                mux.feed(
+                    MuxInput::Sample {
+                        track: broadcast_core::ids::TrackId::new(1),
+                        sample,
+                    },
+                    Instant::ZERO,
+                )
+                .expect("feed data fixture sample");
+            }
+        }
+        let mpeg_h = TrackSpec::new(
+            broadcast_core::ids::TrackId::new(if include_data_track { 2 } else { 1 }),
+            timescale,
+            CodecConfig::MpegH {
+                config: isobmff::MHADecoderConfigurationRecord::new(0x0b, 0x02, vec![0x0b, 0x00]),
+                channel_count: 2,
+                sample_rate: 48_000,
+                sample_size: 16,
+            },
+        );
+        let mpeg_h_id = mpeg_h.track_id;
+        mux.feed(MuxInput::Track(Box::new(mpeg_h)), Instant::ZERO)
+            .expect("announce MPEG-H fixture track");
+        let payload = mhas_config_access_unit();
+        let mut samples = Vec::with_capacity(sample_count);
+        for index in 0..sample_count {
+            let dts = i64::try_from(index).expect("sample index fits i64") * 1024;
+            let sample = Sample::new(
+                payload.clone(),
+                Some(dts),
+                Some(dts),
+                Some(1024),
+                true,
+            )
+            .expect("valid MPEG-H fixture timing");
+            mux.feed(
+                MuxInput::Sample {
+                    track: mpeg_h_id,
+                    sample,
+                },
+                Instant::ZERO,
+            )
+            .expect("feed MPEG-H fixture sample");
+            samples.push(payload.clone());
+        }
+        mux.finish().expect("finish MPEG-H fixture TS mux");
+        let mut bytes = Vec::new();
+        while let Some(output) = mux.poll() {
+            match output {
+                MuxOutput::Bytes(chunk) => bytes.extend_from_slice(&chunk),
+                _ => panic!("MPEG-H TS fixture emitted an unexpected non-byte output"),
+            }
+        }
+        (bytes, samples)
+    }
+
+    pub(crate) fn mpeg_h_ts_bytes(sample_count: usize) -> Vec<u8> {
+        mpeg_h_ts(sample_count, false).0
+    }
+
+    pub(crate) fn non_mpeg_h_ts(sample_count: usize) -> Vec<u8> {
+        let timescale = broadcast_core::timescale::Timescale::try_new(90_000)
+            .expect("non-zero data fixture timescale");
+        let mut mux = TsMuxStage::new(
+            Some(DEFAULT_PSI_INTERVAL),
+            u64::MAX,
+            Duration::from_secs(10),
+        );
+        let data = TrackSpec::new(
+            broadcast_core::ids::TrackId::new(1),
+            timescale,
+            CodecConfig::Data {
+                identity: DataIdentity::Ts {
+                    stream_type: 0x06,
+                    descriptors: Vec::new(),
+                    carriage: DataCarriage::Pes,
+                },
+            },
+        );
+        mux.feed(MuxInput::Track(Box::new(data)), Instant::ZERO)
+            .expect("announce data-only fixture track");
+        for index in 0..sample_count {
+            let dts = i64::try_from(index).expect("sample index fits i64") * 1024;
+            let sample = Sample::new(vec![0xaau8; 8], Some(dts), Some(dts), Some(1024), true)
+                .expect("valid data-only fixture timing");
+            mux.feed(
+                MuxInput::Sample {
+                    track: broadcast_core::ids::TrackId::new(1),
+                    sample,
+                },
+                Instant::ZERO,
+            )
+            .expect("feed data-only fixture sample");
+        }
+        mux.finish().expect("finish data-only fixture mux");
+        let mut bytes = Vec::new();
+        while let Some(output) = mux.poll() {
+            match output {
+                MuxOutput::Bytes(chunk) => bytes.extend_from_slice(&chunk),
+                _ => panic!("data-only TS fixture emitted an unexpected non-byte output"),
+            }
+        }
+        bytes
+    }
+}
+
+#[cfg(test)]
+mod mpeg_h_audio_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mpeg_h_ts_audio_track_is_extracted_into_an_mp4_input() {
+        let directory = tempfile::tempdir().expect("create MPEG-H fixture directory");
+        let input = directory.path().join("audio.ts");
+        let output = directory.path().join("mpeg-h.mp4");
+        let (ts, expected_samples) =
+            synthetic_mpeg_h::mpeg_h_ts(3, true);
+        tokio::fs::write(&input, ts)
+            .await
+            .expect("write MPEG-H TS fixture");
+
+        let extracted = extract_mpeg_h_audio(&input, &output)
+            .await
+            .expect("extract MPEG-H audio track");
+        assert!(
+            extracted,
+            "an MPEG-H TS audio rendition must be extracted into an MP4 input"
+        );
+
+        let mut mpeg_h_tracks = Vec::new();
+        let mut samples = Vec::new();
+        visit_mp4(&output, |visit| {
+            if let Mp4Visit::Event(event) = visit {
+                match *event {
+                    DemuxEvent::TrackAdded(spec) => mpeg_h_tracks.push(spec),
+                    DemuxEvent::Sample {
+                        track_id, sample, ..
+                    } => samples.push((track_id, sample.data.to_vec())),
+                    _ => {}
+                }
+            }
+            Ok(())
+        })
+        .expect("inspect extracted MP4");
+        assert_eq!(
+            mpeg_h_tracks.len(),
+            1,
+            "the extracted MP4 must contain only the MPEG-H track"
+        );
+        assert!(
+            matches!(&mpeg_h_tracks[0].config, CodecConfig::MpegH { .. }),
+            "the extracted MP4 track must be MPEG-H"
+        );
+        let mpeg_h_id = mpeg_h_tracks[0].track_id;
+        assert!(
+            samples
+                .iter()
+                .all(|(track_id, _)| *track_id == mpeg_h_id),
+            "samples from non-MPEG-H tracks must not be copied into the audio input"
+        );
+        let extracted_samples = samples
+            .into_iter()
+            .map(|(_, data)| data)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            extracted_samples, expected_samples,
+            "the MPEG-H access units must survive extraction byte-identically"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_mpeg_h_ts_audio_stays_on_ffmpeg() {
+        let directory = tempfile::tempdir().expect("create non-MPEG-H fixture directory");
+        let input = directory.path().join("audio.ts");
+        let output = directory.path().join("mpeg-h.mp4");
+        let ts = synthetic_mpeg_h::non_mpeg_h_ts(2);
+        tokio::fs::write(&input, ts)
+            .await
+            .expect("write non-MPEG-H TS fixture");
+
+        let extracted = extract_mpeg_h_audio(&input, &output)
+            .await
+            .expect("classify non-MPEG-H TS input");
+        assert!(
+            !extracted,
+            "a TS rendition without an MPEG-H main stream must stay on FFmpeg"
+        );
+        assert!(
+            !output.exists(),
+            "no MP4 audio input may be created for a non-MPEG-H rendition"
+        );
+    }
 }
 
 #[cfg(test)]

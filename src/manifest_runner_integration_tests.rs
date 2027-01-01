@@ -8407,6 +8407,200 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
     );
 }
 
+#[tokio::test]
+async fn hls_mpeg_h_ts_audio_rendition_is_muxed_through_an_mp4_audio_input() {
+    if !tools_available() {
+        return;
+    }
+    let ffmpeg = match resolve_manifest_ffmpeg(&crate::video_tools::ffmpeg_search_dirs()) {
+        Ok(ffmpeg) => ffmpeg,
+        Err(error) => {
+            assert!(
+                std::env::var_os("GRAB_REQUIRE_FFMPEG_MANIFEST").is_none(),
+                "GRAB_REQUIRE_FFMPEG_MANIFEST=1 requires a complete FFmpeg toolchain: {error}"
+            );
+            eprintln!("SKIP HLS MPEG-H integration test: {error}");
+            return;
+        }
+    };
+    let ffprobe = ffmpeg.with_file_name("ffprobe");
+
+    let root = TempRoot::new("hls-mpegh-audio");
+    let fixture_dir = root.path().join("fixture");
+    std::fs::create_dir_all(&fixture_dir).expect("create HLS MPEG-H fixture directory");
+    let video_segment = fixture_dir.join("video.ts");
+    let generated = Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=12",
+            "-t",
+            "2",
+            "-an",
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "5",
+            "-g",
+            "12",
+            "-sc_threshold",
+            "0",
+            "-f",
+            "mpegts",
+        ])
+        .arg(&video_segment)
+        .output()
+        .expect("generate HLS MPEG-TS video fixture");
+    assert_command_succeeded(&generated, "HLS MPEG-TS video fixture generation");
+    std::fs::write(
+        fixture_dir.join("audio.ts"),
+        crate::manifest_transmux::synthetic_mpeg_h::mpeg_h_ts_bytes(4),
+    )
+    .expect("write MPEG-H HLS audio fixture");
+
+    let video_playlist =
+        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nvideo.ts\n#EXT-X-ENDLIST\n";
+    let audio_playlist =
+        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\naudio.ts\n#EXT-X-ENDLIST\n";
+    let mut video_plan = crate::manifest::plan_hls_media_playlist(
+        "https://cdn.example.test/video.m3u8",
+        video_playlist,
+    )
+    .expect("plan HLS video rendition");
+    let mut audio_plan = crate::manifest::plan_hls_media_playlist(
+        "https://cdn.example.test/audio.m3u8",
+        audio_playlist,
+    )
+    .expect("plan HLS MPEG-H audio rendition");
+    let resource_urls = video_plan
+        .resources
+        .iter()
+        .chain(audio_plan.resources.iter())
+        .map(|resource| resource.url.clone())
+        .collect::<Vec<_>>();
+    let files = fixture_files(&fixture_dir, &resource_urls);
+    let (fixture_base, server) = spawn_fixture_server(files, resource_urls.len()).await;
+    for resource in &mut video_plan.resources {
+        resource.url = loopback_resource_url(&fixture_base, &resource.url);
+    }
+    for resource in &mut audio_plan.resources {
+        resource.url = loopback_resource_url(&fixture_base, &resource.url);
+    }
+
+    let staging = root.path().join("staging");
+    let video_dir = staging.join("video");
+    let audio_dir = staging.join("audio");
+    let destination_dir = root.path().join("destination");
+    tokio::fs::create_dir_all(&video_dir)
+        .await
+        .expect("create HLS MPEG-H video staging directory");
+    tokio::fs::create_dir_all(&audio_dir)
+        .await
+        .expect("create HLS MPEG-H audio staging directory");
+    tokio::fs::create_dir_all(&destination_dir)
+        .await
+        .expect("create HLS MPEG-H destination directory");
+
+    let item_id = 215;
+    let destination = destination_dir.join("recording.mp4");
+    let job = ManifestJob {
+        item_id,
+        source: crate::media_types::ManifestSource {
+            url: "https://origin.example.test/master.m3u8".to_string(),
+            kind: ManifestKind::Hls,
+            authenticated_manifest_hint: false,
+            content_type_identified: false,
+            representation_key: "hls-variant".into(),
+            output_container: Some(ManifestContainer::Mp4),
+            audio_key: Some("hls-audio".into()),
+            subtitle_key: None,
+            subtitle_language: None,
+            hls_selection: None,
+        },
+        referer: None,
+        dest: destination.clone(),
+        proxy: None,
+        cookies_browser: "none".to_string(),
+        connections: 1,
+        embed_subs: false,
+        captions: Vec::new(),
+    };
+    crate::manifest_destination::ensure_plan(&staging, &destination, item_id, true, false)
+        .expect("persist HLS MPEG-H destination plan");
+    let preparation_guard = install_manifest_preparation_for_test(
+        item_id,
+        ManifestPreparation {
+            staging: staging.clone(),
+            dest_dir: destination_dir,
+            output_part: staging.join("output.part.mp4"),
+            video_dir,
+            audio_dir,
+            client: fixture_client(),
+            resource_retry_client: None,
+            tracks: Tracks::Hls {
+                video: Box::new(video_plan),
+                audio: Some(Box::new(audio_plan)),
+                subtitle: None,
+                subtitle_language: None,
+                subtitle_metadata: None,
+                subtitle_format: SubtitleFormat::Text,
+            },
+            guarded_child_hosts: crate::download_net::PublicResolutionSet::default(),
+            has_audio: true,
+            live_hls: false,
+            live_dash: false,
+            finish_requested: false,
+            concurrency: 1,
+            downloaded: Arc::new(AtomicU64::new(0)),
+            emulated: None,
+            origin_context: None,
+        },
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_stop_tx, abort) = tokio::sync::oneshot::channel();
+    let result =
+        run_manifest_download(job, crate::attempt_gate::AttemptGate::new(), abort, tx).await;
+    drop(preparation_guard);
+    wait_for_fixture_server(server).await;
+
+    match result {
+        Ok(ManifestOutcome::Finished(size)) if size > 0 => {}
+        other => panic!("MPEG-H HLS audio should finish through FFmpeg: {other:?}"),
+    }
+    let probe = Command::new(&ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(&destination)
+        .output()
+        .expect("probe finalized MPEG-H HLS output");
+    assert_command_succeeded(&probe, "ffprobe rejected the finalized MPEG-H HLS output");
+    let streams = String::from_utf8_lossy(&probe.stdout);
+    assert!(
+        streams.lines().any(|line| line == "codec_type=video"),
+        "finalized MPEG-H HLS output lost the video stream: {streams}"
+    );
+    assert!(
+        streams.lines().any(|line| line == "codec_type=audio"),
+        "finalized MPEG-H HLS output lost the MPEG-H audio stream: {streams}"
+    );
+    let output = std::fs::read(&destination).expect("read finalized MPEG-H HLS output");
+    assert!(
+        output.windows(4).any(|window| window == b"mha1"),
+        "the finalized MP4 must carry the MPEG-H mha1 sample entry"
+    );
+}
+
 /// Local resource fixture that rejects the source-page headers and accepts the
 /// exact same byte range when those headers are absent.
 async fn spawn_referer_sensitive_resource_server(

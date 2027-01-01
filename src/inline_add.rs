@@ -378,30 +378,6 @@ fn inflight_suppresses(
 
 /// Item-count label for a probed collection, kind-aware ("3 stories"). The
 /// playlist picker reuses the count label; the error stays a plain caption.
-/// One enumeration line for the URL row: the running item count while the
-/// gallery walk streams files into the picker.
-fn set_enumeration_progress(entry: &gtk4::Entry, count: usize) {
-    let template = ngettext(
-        "Enumerating … {} item",
-        "Enumerating … {} items",
-        count as u32,
-    );
-    entry.set_text(&template.replace("{}", &count.to_string()));
-}
-
-/// Restores the URL row once the walk ends, however it ends.
-struct EnumerationProgressGuard {
-    entry: gtk4::Entry,
-    url: String,
-}
-
-impl Drop for EnumerationProgressGuard {
-    fn drop(&mut self) {
-        self.entry.set_text(&self.url);
-        self.entry.set_editable(true);
-    }
-}
-
 pub(crate) fn playlist_count_label(kind: crate::media_types::PlaylistKind, count: usize) -> String {
     let template = match kind {
         crate::media_types::PlaylistKind::Stories => {
@@ -6553,17 +6529,6 @@ fn make_gallery_picker_opener(
             *step3.enumerate_abort.borrow_mut() = Some(handle.abort_handle());
             // Fill the picker as items arrive: it opens on the first one, so
             // a huge gallery never blocks the UI on the full listing.
-            // The URL row is the enumeration's progress surface: its text is
-            // replaced by the running count while files stream in, and the
-            // row is restored to the URL as soon as the walk ends.
-            let progress_entry = step3.url_entry.clone();
-            let mut enumerated = 0usize;
-            progress_entry.set_editable(false);
-            set_enumeration_progress(&progress_entry, 0);
-            let _progress_guard = EnumerationProgressGuard {
-                entry: progress_entry.clone(),
-                url: url.clone(),
-            };
             let mut page: Option<crate::inline_gallery::GalleryPickerStream> = None;
             let mut batch: Vec<crate::gallery_probe::GalleryItem> = Vec::new();
             while let Some(item) = items_rx.recv().await {
@@ -6630,8 +6595,6 @@ fn make_gallery_picker_opener(
                 if let Some(page) = page.as_ref() {
                     page.append(&batch);
                 }
-                enumerated += batch.len();
-                set_enumeration_progress(&progress_entry, enumerated);
                 batch.clear();
             }
             let result = handle.await;

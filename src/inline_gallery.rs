@@ -407,12 +407,6 @@ pub(crate) struct GalleryPickerStream {
     grid: GalleryGrid,
     page_url: String,
     error_caption: gtk4::Label,
-    /// Progress row shown while items stream in: an enumerated gallery can
-    /// take minutes on a large source, so the card says what is happening
-    /// instead of sitting empty.
-    progress: gtk4::Box,
-    progress_label: gtk4::Label,
-    streamed: std::cell::Cell<usize>,
     add_btn: gtk4::Button,
     select_all_btn: gtk4::Button,
     select_none_btn: gtk4::Button,
@@ -448,21 +442,10 @@ impl GalleryPickerStream {
             })
             .collect::<Vec<_>>();
         self.grid.append_with_file_hashes(&titles, &file_hashes);
-        let total = self.streamed.get() + items.len();
-        self.streamed.set(total);
-        self.progress_label.set_label(
-            &ngettext(
-                "Enumerating … {n} item",
-                "Enumerating … {n} items",
-                total as u32,
-            )
-            .replace("{n}", &total.to_string()),
-        );
     }
 
-    /// Stream finished: enable the action bar and drop the progress row.
+    /// Stream finished: enable the action bar.
     pub(crate) fn mark_loaded(&self) {
-        self.progress.set_visible(false);
         self.add_btn.set_sensitive(true);
         self.select_all_btn.set_sensitive(true);
         self.select_none_btn.set_sensitive(true);
@@ -471,7 +454,6 @@ impl GalleryPickerStream {
     /// Stream failed after items arrived: keep the partial list selectable
     /// and surface the message.
     pub(crate) fn show_error(&self, message: &str) {
-        self.progress.set_visible(false);
         self.error_caption.set_label(message);
         self.error_caption.set_visible(true);
         self.add_btn.set_sensitive(true);
@@ -521,30 +503,6 @@ pub(crate) fn push_gallery_picker_page(
     list_box.set_margin_bottom(12);
     list_box.set_margin_start(12);
     list_box.set_margin_end(12);
-    // Enumeration is proportional to the source: say so while it runs, with a
-    // spinner and the count of files seen so far, so a slow profile does not
-    // look like a stalled card.
-    let progress = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(8)
-        .halign(gtk4::Align::Start)
-        .build();
-    // Same HIG spinner API as the inline-add entry: an `AdwSpinnerPaintable`
-    // driven by a surrounding widget's frame clock, shown through a picture.
-    let spinner = gtk4::Picture::builder()
-        .paintable(&adw::SpinnerPaintable::new(Some(&list_box)))
-        .content_fit(gtk4::ContentFit::Contain)
-        .width_request(16)
-        .height_request(16)
-        .build();
-    progress.append(&spinner);
-    let progress_label = gtk4::Label::builder()
-        .label(gettext("Enumerating …"))
-        .css_classes(["dimmed"])
-        .halign(gtk4::Align::Start)
-        .build();
-    progress.append(&progress_label);
-    list_box.append(&progress);
     // The grid keeps its natural height for small selections and caps its
     // viewport for long galleries; the rest of the page stays content-sized.
     list_box.append(grid.widget());
@@ -675,9 +633,6 @@ pub(crate) fn push_gallery_picker_page(
         grid,
         page_url,
         error_caption,
-        progress,
-        progress_label,
-        streamed: std::cell::Cell::new(0),
         add_btn,
         select_all_btn,
         select_none_btn,

@@ -14,7 +14,7 @@ use crate::video_spawn::ProcessGroupGuard;
 /// Budget for the gallery-dl probe. The probe is document mode (`-J`) and
 /// silent until it prints, so it is the one walk that still needs a total
 /// bound rather than the streamed path's idle bound.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(900);
+const PROBE_TIMEOUT: Duration = ENUMERATE_TIMEOUT;
 
 /// Inputs for one gallery-dl preview probe.
 #[derive(Default)]
@@ -647,6 +647,29 @@ fn enumerate_command(
     Ok(cmd)
 }
 
+/// Wall-clock bound for document-mode enumeration. It buffers the whole
+/// output, so the streamed path's idle bound does not apply.
+const ENUMERATE_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Document-mode enumeration preserves fatal extractor messages that JSONL
+/// mode can omit. It is used when the streamed walk produced no files.
+async fn enumerate_gallery_files_with_proxy(
+    tool: &Path,
+    url: &str,
+    options: GalleryEnumerationOptions<'_>,
+) -> Result<Vec<GalleryItem>, GalleryError> {
+    let cmd = enumerate_command(tool, url, options, false)?;
+    let output = run_to_completion(cmd, ENUMERATE_TIMEOUT, "gallery-dl enumerate").await?;
+    if !output.status.success() {
+        return Err(GalleryError::probe(failure_message(
+            "gallery-dl enumerate",
+            &output.status,
+            &output.stderr,
+        )));
+    }
+    parse_document(&output.stdout)
+}
+
 /// Idle bound between lines for the streamed enumeration. Large galleries
 /// throttle between items, so the idle bound is generous; an enumeration has
 /// no separate wall-clock cap because its cost is the source's size.
@@ -870,7 +893,7 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
     let mut active_urls = HashSet::new();
     active_urls.insert(url.to_string());
     let mut dispatch_count = 0;
-    enumerate_gallery_files_streamed_pass(
+    let mut count = enumerate_gallery_files_streamed_pass(
         tool,
         url.to_string(),
         options,
@@ -879,7 +902,19 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
         &mut dispatch_count,
         0,
     )
-    .await
+    .await?;
+
+    // JSONL mode can suppress gallery-dl's final extractor-error message.
+    // Retry in document mode only when no usable files were streamed.
+    if count == 0 && !items_tx.is_closed() {
+        for item in enumerate_gallery_files_with_proxy(tool, url, options).await? {
+            if items_tx.send(item).await.is_err() {
+                break;
+            }
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// Last few stderr lines of a streamed run, drained in the background.
@@ -2346,8 +2381,8 @@ fi
     #[test]
     fn probe_timeout_matches_the_ytdlp_probe_budget() {
         assert!(
-            PROBE_TIMEOUT >= Duration::from_secs(60),
-            "gallery probe budget {PROBE_TIMEOUT:?} would kill a full profile walk"
+            PROBE_TIMEOUT >= ENUMERATE_TIMEOUT,
+            "probe budget {PROBE_TIMEOUT:?} is shorter than enumeration budget {ENUMERATE_TIMEOUT:?}"
         );
     }
 
@@ -2393,6 +2428,82 @@ fi
             args.contains(&"-J".to_string()),
             "document enumeration must resolve queued children: {args:?}"
         );
+    }
+
+    /// An empty JSONL stream must retry in document mode so extractor errors/items are not lost.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_recovers_items_from_document_mode_after_empty_stream() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        std::fs::write(
+            &script,
+            concat!(
+                "#!/bin/sh\n",
+                "case \"$*\" in\n",
+                "  *output.jsonl=true*) exit 0;;\n",
+                "esac\n",
+                "printf '%s' '[[3, \"https://example.com/1.jpg\", {\"filename\": \"1.jpg\"}]]'\n",
+            ),
+        )
+        .expect("write fake tool");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let count = enumerate_gallery_files_streamed(
+            &script,
+            "https://example.com/",
+            None,
+            None,
+            crate::gallery_argv::GalleryFilter::All,
+            tx,
+        )
+        .await
+        .expect("document fallback must recover the empty streamed result");
+
+        assert_eq!(count, 1, "the document-mode file must be forwarded");
+        let item = rx.try_recv().expect("fallback item must reach the picker");
+        assert_eq!(item.filename, "1.jpg");
+    }
+
+    /// A fatal error hidden by JSONL mode must remain visible through document mode.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_reports_document_fallback_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        std::fs::write(
+            &script,
+            concat!(
+                "#!/bin/sh\n",
+                "case \"$*\" in\n",
+                "  *output.jsonl=true*) exit 0;;\n",
+                "esac\n",
+                "printf '%s' '[[ -1, {\"error\": \"HttpError\", \"message\": \"404\"} ]]'\n",
+            ),
+        )
+        .expect("write fake tool");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let result = enumerate_gallery_files_streamed(
+            &script,
+            "https://example.com/",
+            None,
+            None,
+            crate::gallery_argv::GalleryFilter::All,
+            tx,
+        )
+        .await;
+
+        assert!(result.is_err(), "the hidden extractor error must surface");
+        assert!(rx.try_recv().is_err(), "no files should be emitted");
     }
 
     /// A queue-dispatched URL is followed with the *same streamed* pass, so

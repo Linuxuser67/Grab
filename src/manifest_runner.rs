@@ -195,6 +195,38 @@ fn ensure_manifest_mux_spaces(
     ensure_manifest_mux_space(destination_dir, staged_bytes)
 }
 
+/// Repackage an assembled HLS fMP4 subtitle with the finalized MP4 using transmux.
+async fn merge_fmp4_subtitle_into_mp4(
+    output: &Path,
+    subtitle: &Path,
+) -> Result<(), ManifestRunError> {
+    let output_metadata = tokio::fs::symlink_metadata(output)
+        .await
+        .map_err(|error| manifest_storage_error("Could not inspect the MP4 output before subtitle remux", error))?;
+    if output_metadata.file_type().is_symlink() || !output_metadata.is_file() || output_metadata.len() == 0 {
+        return Err(ManifestRunError::Failed(
+            "The A/V MP4 output is not a regular, non-empty file before subtitle remux".to_string(),
+        ));
+    }
+    let subtitle_metadata = tokio::fs::symlink_metadata(subtitle)
+        .await
+        .map_err(|error| manifest_storage_error("Could not inspect the assembled fMP4 subtitle", error))?;
+    if subtitle_metadata.file_type().is_symlink() || !subtitle_metadata.is_file() || subtitle_metadata.len() == 0 {
+        return Err(ManifestRunError::Failed(
+            "The assembled HLS fMP4 subtitle is not a regular, non-empty file".to_string(),
+        ));
+    }
+    let required_bytes = output_metadata
+        .len()
+        .saturating_add(subtitle_metadata.len())
+        .saturating_add(output_metadata.len().saturating_add(subtitle_metadata.len()).div_ceil(10));
+    let output_dir = output.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    ensure_manifest_mux_space(output_dir, required_bytes)?;
+    crate::manifest_transmux::merge_mp4_with_fmp4_subtitle(output, subtitle, output)
+        .await
+        .map_err(ManifestRunError::Failed)
+}
+
 /// Estimate the remaining incremental HLS output from bytes fetched so far.
 ///
 /// Stream-copy muxing adds container overhead. Reserve 10% above staged
@@ -3668,6 +3700,10 @@ async fn run_incremental_hls_vod(
     );
     let embed_subtitles = subtitle_input.is_some()
         && embed_manifest_subtitles(job.embed_subs, output_container, output_subtitle_format);
+    let transmux_fmp4_subtitle = subtitle_input.is_some()
+        && output_container == ManifestContainer::Mp4
+        && output_subtitle_format == SubtitleFormat::Fmp4
+        && embed_subtitles;
     let mut subtitle_sidecar = subtitle_input
         .as_ref()
         .filter(|_| !embed_subtitles)
@@ -3704,30 +3740,53 @@ async fn run_incremental_hls_vod(
             Some(caption) => !caption.timestamp_map_applied,
             None => subtitle.is_some() && !subtitle_timestamp_map_applied,
         };
-    let mut remux_subtitles = Some(SubtitleOutput {
-        input: subtitle_input.as_deref(),
-        embed: embed_subtitles,
-        sidecar: subtitle_sidecar.as_deref(),
-        format: output_subtitle_format,
-        metadata: selected_subtitle_metadata,
-        align_to_video_start: align_subtitles_to_video_start,
+    let mut remux_subtitles = Some(if transmux_fmp4_subtitle {
+        SubtitleOutput {
+            input: None,
+            embed: false,
+            sidecar: None,
+            format: output_subtitle_format,
+            metadata: None,
+            align_to_video_start: false,
+        }
+    } else {
+        SubtitleOutput {
+            input: subtitle_input.as_deref(),
+            embed: embed_subtitles,
+            sidecar: subtitle_sidecar.as_deref(),
+            format: output_subtitle_format,
+            metadata: selected_subtitle_metadata,
+            align_to_video_start: align_subtitles_to_video_start,
+        }
     });
     let ffmpeg_subtitle_input = subtitle_input.clone();
     let ffmpeg_subtitle_sidecar = subtitle_sidecar.clone();
     let ffmpeg_embed_subtitles = embed_subtitles;
+    let ffmpeg_transmux_subtitle = transmux_fmp4_subtitle;
     let ffmpeg_path = ffmpeg.clone();
     let ffmpeg_video_playlist = video_playlist.clone();
     let ffmpeg_audio_playlist = audio_playlist.clone();
     let output_label = part_path.clone();
     let output_file = output_file.into_std().await;
     let mut ffmpeg_task = tokio::spawn(async move {
-        let subtitles = SubtitleOutput {
-            input: ffmpeg_subtitle_input.as_deref(),
-            embed: ffmpeg_embed_subtitles,
-            sidecar: ffmpeg_subtitle_sidecar.as_deref(),
-            format: output_subtitle_format,
-            metadata: ffmpeg_subtitle_metadata.as_ref(),
-            align_to_video_start: align_subtitles_to_video_start,
+        let subtitles = if ffmpeg_transmux_subtitle {
+            SubtitleOutput {
+                input: None,
+                embed: false,
+                sidecar: None,
+                format: output_subtitle_format,
+                metadata: None,
+                align_to_video_start: false,
+            }
+        } else {
+            SubtitleOutput {
+                input: ffmpeg_subtitle_input.as_deref(),
+                embed: ffmpeg_embed_subtitles,
+                sidecar: ffmpeg_subtitle_sidecar.as_deref(),
+                format: output_subtitle_format,
+                metadata: ffmpeg_subtitle_metadata.as_ref(),
+                align_to_video_start: align_subtitles_to_video_start,
+            }
         };
         run_ffmpeg_with_offsets_timeout(
             &ffmpeg_path,
@@ -3818,7 +3877,9 @@ async fn run_incremental_hls_vod(
                         ffmpeg_exited_before_complete_playlist = true;
                     }
                     Some(Ok(Err(error)))
-                        if subtitle_input.is_some() && is_unsupported_subtitle_mux(error) =>
+                        if !transmux_fmp4_subtitle
+                            && subtitle_input.is_some()
+                            && is_unsupported_subtitle_mux(error) =>
                     {
                         tracing::warn!(
                             item_id = job.item_id,
@@ -4030,6 +4091,13 @@ async fn run_incremental_hls_vod(
         ManifestMuxOutcome::Finished => {}
         ManifestMuxOutcome::Paused => return Ok(ManifestOutcome::Paused),
         ManifestMuxOutcome::Aborted => return Ok(ManifestOutcome::Aborted),
+    }
+
+    if transmux_fmp4_subtitle {
+        let subtitle_path = subtitle_input.as_deref().ok_or_else(|| {
+            ManifestRunError::Failed("The assembled HLS fMP4 subtitle input disappeared".to_string())
+        })?;
+        merge_fmp4_subtitle_into_mp4(&part_path, subtitle_path).await?;
     }
 
     // End any complete-remux metadata/sidecar borrows before moving them
@@ -4492,6 +4560,10 @@ async fn finalize_manifest_download(
     // being decoded to SRT or converted to mov_text.
     let embed_subtitles =
         embed_manifest_subtitles(job.embed_subs, output_container, subtitle_format);
+    let transmux_fmp4_subtitle = subtitle_input.is_some()
+        && output_container == ManifestContainer::Mp4
+        && subtitle_format == SubtitleFormat::Fmp4
+        && embed_subtitles;
     let has_precreated_subtitle_sidecar = precreated_subtitle_sidecar.is_some();
     let mut subtitle_sidecar = precreated_subtitle_sidecar.or_else(|| {
         if subtitle_input.is_some() && !embed_subtitles {
@@ -4595,20 +4667,35 @@ async fn finalize_manifest_download(
                 demuxer: audio_demuxer,
             }),
             timestamp_policy,
-            SubtitleOutput {
-                input: subtitle_input.as_deref(),
-                embed: embed_subtitles,
-                sidecar: subtitle_sidecar.as_deref(),
-                format: subtitle_format,
-                metadata: subtitle_output_metadata,
-                align_to_video_start: align_subtitles_to_video_start,
+            if transmux_fmp4_subtitle {
+                SubtitleOutput {
+                    input: None,
+                    embed: false,
+                    sidecar: None,
+                    format: subtitle_format,
+                    metadata: None,
+                    align_to_video_start: false,
+                }
+            } else {
+                SubtitleOutput {
+                    input: subtitle_input.as_deref(),
+                    embed: embed_subtitles,
+                    sidecar: subtitle_sidecar.as_deref(),
+                    format: subtitle_format,
+                    metadata: subtitle_output_metadata,
+                    align_to_video_start: align_subtitles_to_video_start,
+                }
             },
             &output_part,
             &mut abort,
         )
         .await;
         let mux_result = match mux_result {
-            Err(error) if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) => {
+            Err(error)
+                if !transmux_fmp4_subtitle
+                    && subtitle_input.is_some()
+                    && is_unsupported_subtitle_mux(&error) =>
+            {
                 tracing::warn!(
                     item_id = job.item_id,
                     error = %error,
@@ -4687,6 +4774,13 @@ async fn finalize_manifest_download(
             }
             Err(error) => return Err(error),
         }
+    }
+
+    if transmux_fmp4_subtitle {
+        let subtitle_path = subtitle_input.as_deref().ok_or_else(|| {
+            ManifestRunError::Failed("The assembled HLS fMP4 subtitle input disappeared".to_string())
+        })?;
+        merge_fmp4_subtitle_into_mp4(&output_part, subtitle_path).await?;
     }
 
     // Validate and size the muxed file before the delivery commit. After the

@@ -1234,6 +1234,29 @@ caption.vtt
         assert!(supports_incremental_vod(&plan(FINITE_VOD)));
     }
 
+#[test]
+    fn fmp4_vod_subtitles_bypass_incremental_hls_muxing() {
+        let fmp4 = plan(
+            br#"#EXTM3U
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-TARGETDURATION:4
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4.0,
+caption.m4s
+#EXT-X-ENDLIST
+"#,
+        );
+        assert_eq!(
+            fmp4.output_container(),
+            Some(crate::media_types::ManifestContainer::Mp4)
+        );
+        assert!(
+            !supports_incremental_vod(&fmp4),
+            "fMP4 subtitles must be assembled before FFmpeg sees their input"
+        );
+    }
+
+
     #[test]
     fn selected_external_subtitles_are_fetched_for_every_media_kind() {
         use super::{ExternalSubtitleSelection, classify_external_subtitle_selection};

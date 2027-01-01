@@ -333,9 +333,9 @@ fn progress_accessibility(
     is_live: bool,
     progress: f64,
 ) -> ProgressAccessibility {
-    let indeterminate_label = if is_live && status != DownloadStatus::Done {
+    let indeterminate_label = if status == DownloadStatus::Downloading && is_live {
         Some(gettext("Live recording"))
-    } else if status != DownloadStatus::Done && progress <= 0.0 {
+    } else if status == DownloadStatus::Downloading && progress <= 0.0 {
         Some(gettext("Download progress"))
     } else {
         None
@@ -355,6 +355,25 @@ fn progress_accessibility(
             ),
             value_text: None,
         }
+    }
+}
+
+fn update_progress_bar(
+    progress: &gtk4::ProgressBar,
+    status: DownloadStatus,
+    is_live: bool,
+    fraction: f64,
+) {
+    if !should_pulse(status, is_live, fraction) {
+        progress.set_fraction(fraction);
+    }
+
+    let accessibility = progress_accessibility(status, is_live, fraction);
+    progress.update_property(&[gtk4::accessible::Property::Label(&accessibility.label)]);
+    if let Some(value_text) = accessibility.value_text.as_deref() {
+        progress.update_property(&[gtk4::accessible::Property::ValueText(value_text)]);
+    } else {
+        progress.reset_property(gtk4::AccessibleProperty::ValueText);
     }
 }
 
@@ -800,23 +819,8 @@ fn refresh_row(
     // Seeding is active for controls and queue ownership, but no longer
     // animates the download spinner: the transfer is already complete.
     let active = item.status() == DownloadStatus::Downloading;
-    // No fraction to fill: live captures and unknown totals sit at zero, so
-    // HIG wants indeterminate activity — advanced only by build_row's
-    // wall-clock tick, never here (progress ticks arrive ~20/sec).
-    if !should_pulse(item.status(), is_live, frac) {
-        w.progress.set_fraction(frac);
-    }
-    // Keep the screen-reader label and value text in step with the bar.
-    let accessibility = progress_accessibility(item.status(), is_live, frac);
-    w.progress
-        .update_property(&[gtk4::accessible::Property::Label(&accessibility.label)]);
-    if let Some(value_text) = accessibility.value_text.as_deref() {
-        w.progress
-            .update_property(&[gtk4::accessible::Property::ValueText(value_text)]);
-    } else {
-        w.progress
-            .reset_property(gtk4::AccessibleProperty::ValueText);
-    }
+    // Live captures and unknown totals have no fillable fraction.
+    update_progress_bar(&w.progress, item.status(), is_live, frac);
     w.spinner
         .set_visible(should_show_spinner(item.status(), is_live, frac));
     w.detail.set_text(&item.detail());
@@ -1116,28 +1120,23 @@ fn collection_progress_fraction(owner: &DownloadItem) -> Option<f64> {
     (owner.gallery_file_count() > 0).then(|| owner.progress().clamp(0.0, 1.0))
 }
 
-/// Unknown gallery totals still need a visible progress indicator while downloading.
+/// Unknown collection totals still need a visible progress indicator while downloading.
 fn collection_progress_is_indeterminate(owner: &DownloadItem) -> bool {
-    owner.is_gallery()
+    owner.is_collection_parent()
         && owner.gallery_file_count() == 0
         && owner.status() == DownloadStatus::Downloading
 }
 
-fn collection_file_progress_should_pulse(_status: DownloadStatus, _progress: f64) -> bool {
-    false
+fn collection_file_progress_should_pulse(status: DownloadStatus, progress: f64) -> bool {
+    should_pulse(status, false, progress)
 }
 
-#[cfg(test)]
-fn collection_file_progress_tick(status: DownloadStatus, _progress: f64) -> PulseTick {
-    if status == DownloadStatus::Done {
-        PulseTick::Stop
-    } else {
-        PulseTick::Idle
-    }
+fn collection_file_progress_tick(status: DownloadStatus, progress: f64) -> PulseTick {
+    pulse_tick(status, false, progress)
 }
 
 /// Keep collection-header pulsing on the same timer cadence as download rows.
-/// Only Done is terminal; paused, failed and cancelled galleries can be retried.
+/// Only Done is terminal; paused, failed and cancelled collections can be retried.
 fn collection_progress_pulse_tick(owner: &DownloadItem) -> PulseTick {
     if owner.status() == DownloadStatus::Done {
         PulseTick::Stop
@@ -1418,14 +1417,23 @@ impl DownloadGroupRow {
         if let Some(owner) = collection_owner.as_ref() {
             if let Some(fraction) = collection_progress_fraction(owner) {
                 self.progress.set_fraction(fraction);
+                self.progress
+                    .reset_property(gtk4::AccessibleProperty::ValueText);
                 self.progress.set_visible(true);
             } else if collection_progress_is_indeterminate(owner) {
+                self.progress.update_property(&[
+                    gtk4::accessible::Property::ValueText(&gettext("In progress")),
+                ]);
                 self.start_indeterminate_pulse(owner);
                 self.progress.set_visible(true);
             } else {
+                self.progress
+                    .reset_property(gtk4::AccessibleProperty::ValueText);
                 self.progress.set_visible(false);
             }
         } else {
+            self.progress
+                .reset_property(gtk4::AccessibleProperty::ValueText);
             self.progress.set_visible(false);
         }
 
@@ -1455,6 +1463,37 @@ impl DownloadGroupRow {
 /// A collection file is a read-only projection of one shared downloader
 /// process. It intentionally has no per-file process controls: pause/cancel
 /// semantics belong to the parent collection job.
+/// Pulse only while a collection file has no percentage; finite child rows
+/// do not create idle timers in large collections.
+fn start_collection_file_pulse(
+    progress: &gtk4::ProgressBar,
+    item: &DownloadItem,
+    pulse_active: &Rc<Cell<bool>>,
+) {
+    if !collection_file_progress_should_pulse(item.status(), item.progress()) {
+        return;
+    }
+    if !activate_collection_pulse(pulse_active) {
+        return;
+    }
+
+    let progress = progress.downgrade();
+    let item = item.downgrade();
+    let pulse_active = Rc::clone(pulse_active);
+    glib::timeout_add_local(INDETERMINATE_PROGRESS_INTERVAL, move || {
+        let (Some(progress), Some(item)) = (progress.upgrade(), item.upgrade()) else {
+            pulse_active.set(false);
+            return glib::ControlFlow::Break;
+        };
+
+        let tick = collection_file_progress_tick(item.status(), item.progress());
+        if tick == PulseTick::Pulse {
+            progress.pulse();
+        }
+        collection_pulse_timer_control(tick, &pulse_active)
+    });
+}
+
 fn build_collection_file_row(item: &crate::download::DownloadItem) -> gtk4::ListBoxRow {
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     outer.set_margin_top(5);
@@ -1480,9 +1519,7 @@ fn build_collection_file_row(item: &crate::download::DownloadItem) -> gtk4::List
     let progress = gtk4::ProgressBar::new();
     progress.set_show_text(false);
     let fraction = item.progress().clamp(0.0, 1.0);
-    if !collection_file_progress_should_pulse(item.status(), fraction) {
-        progress.set_fraction(fraction);
-    }
+    update_progress_bar(&progress, item.status(), false, fraction);
     let detail = gtk4::Label::builder()
         .label(item.detail())
         .halign(gtk4::Align::Start)
@@ -1502,6 +1539,8 @@ fn build_collection_file_row(item: &crate::download::DownloadItem) -> gtk4::List
     let status_weak = status.downgrade();
     let progress_weak = progress.downgrade();
     let detail_weak = detail.downgrade();
+    let progress_pulse_active = Rc::new(Cell::new(false));
+    let pulse_active = Rc::clone(&progress_pulse_active);
     let refresh = move |item: &crate::download::DownloadItem| {
         if let Some(name) = name_weak.upgrade() {
             name.set_text(&item.filename());
@@ -1511,9 +1550,8 @@ fn build_collection_file_row(item: &crate::download::DownloadItem) -> gtk4::List
         }
         if let Some(progress) = progress_weak.upgrade() {
             let fraction = item.progress().clamp(0.0, 1.0);
-            if !collection_file_progress_should_pulse(item.status(), fraction) {
-                progress.set_fraction(fraction);
-            }
+            update_progress_bar(&progress, item.status(), false, fraction);
+            start_collection_file_pulse(&progress, item, &pulse_active);
         }
         if let Some(detail) = detail_weak.upgrade() {
             detail.set_text(&item.detail());
@@ -1526,6 +1564,7 @@ fn build_collection_file_row(item: &crate::download::DownloadItem) -> gtk4::List
     let r3 = refresh.clone();
     item.connect_detail_notify(move |item| r3(item));
     item.connect_filename_notify(move |item| refresh(item));
+    start_collection_file_pulse(&progress, item, &progress_pulse_active);
     row
 }
 

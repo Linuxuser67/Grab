@@ -4313,7 +4313,8 @@ async fn finalize_manifest_download(
             } if matches!(
                 mode,
                 ManifestFinalizationMode::PublishPreMuxedDestinationPart
-            ) => {
+            ) =>
+            {
                 // Incremental HLS has already supplied the assembled MP4 to
                 // FFmpeg. The pre-muxed output must not assemble that input a
                 // second time; any preserved sidecar is passed separately.

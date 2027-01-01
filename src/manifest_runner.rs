@@ -8059,3 +8059,7 @@ mod tests;
 #[cfg(test)]
 #[path = "manifest_runner_integration_tests.rs"]
 mod integration_tests;
+
+#[cfg(test)]
+#[path = "manifest_runner_subtitle_tests.rs"]
+mod subtitle_tests;

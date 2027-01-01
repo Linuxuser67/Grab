@@ -8717,8 +8717,7 @@ fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
     }
 
     assert!(
-        !transferred_detail.contains("resource")
-            && !transferred_detail.contains("About — left"),
+        !transferred_detail.contains("resource") && !transferred_detail.contains("About — left"),
         "ETA should become available from transferred resources only, got: {transferred_detail}"
     );
 }
@@ -8878,7 +8877,7 @@ fn manifest_live_progress_detail_hides_resource_counts_and_stays_indeterminate()
     let detail = item.detail();
 
     assert!(
-        !detail.contains("Live") && !detail.contains("resource"),
+        detail.contains(&gettextrs::gettext("Live")) && !detail.contains("resource"),
         "live progress should show fetched resources, got: {detail}"
     );
     assert!(

@@ -2379,27 +2379,35 @@ async fn assert_aes128_hls_vod_output_case(
         !download_task.is_finished(),
         "the final segment must remain in flight while FFmpeg consumes the growing prefix"
     );
-    let initial_growth = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let size = tokio::fs::metadata(&part_path)
-                .await
-                .expect("stat visible destination part")
-                .len();
-            if size > 0 {
-                break size;
+    let initial_growth = if fail_native_subtitle_mux {
+        // The first FFmpeg pass is expected to fail before writing output. Let
+        // the remaining media resource finish so the completed-playlist retry
+        // can consume a full VOD playlist.
+        release_final_segment.notify_one();
+        0
+    } else {
+        let initial_growth = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let size = tokio::fs::metadata(&part_path)
+                    .await
+                    .expect("stat visible destination part")
+                    .len();
+                if size > 0 {
+                    break size;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("FFmpeg should write decrypted bytes before the final segment is released");
-    assert!(initial_growth > 0);
-    assert!(
-        !download_task.is_finished(),
-        "the destination part must grow while the final segment download is still blocked"
-    );
-
-    release_final_segment.notify_one();
+        })
+        .await
+        .expect("FFmpeg should write decrypted bytes before the final segment is released");
+        assert!(initial_growth > 0);
+        assert!(
+            !download_task.is_finished(),
+            "the destination part must grow while the final segment download is still blocked"
+        );
+        release_final_segment.notify_one();
+        initial_growth
+    };
     let outcome = download_task
         .await
         .expect("join incremental AES-128 VOD runner")

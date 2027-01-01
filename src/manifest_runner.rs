@@ -4307,7 +4307,7 @@ async fn finalize_manifest_download(
     } else {
         match &tracks {
             Tracks::Hls {
-                subtitle: Some(plan),
+                subtitle: Some(_),
                 subtitle_format: SubtitleFormat::Fmp4,
                 ..
             } if matches!(

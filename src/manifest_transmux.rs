@@ -893,7 +893,7 @@ fn map_ts_mpeg_h_event(
     mpeg_h_track: &mut Option<TrackId>,
 ) -> Result<Option<MuxInput>, String> {
     match event {
-        DemuxEvent::TrackAdded(mut spec) => {
+        DemuxEvent::TrackAdded(spec) => {
             if !matches!(&spec.config, CodecConfig::MpegH { .. }) {
                 return Ok(None);
             }

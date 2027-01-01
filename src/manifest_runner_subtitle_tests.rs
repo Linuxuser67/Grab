@@ -337,7 +337,6 @@ async fn unsupported_finalization_cleans_owned_audio_and_video_parts() {
     )
 }
 
-
 #[cfg(unix)]
 #[tokio::test]
 async fn fmp4_hls_subtitle_is_assembled_before_ffmpeg_demuxes_it() {
@@ -367,7 +366,7 @@ async fn fmp4_hls_subtitle_is_assembled_before_ffmpeg_demuxes_it() {
     .await
     .expect("write staged video playlist");
 
-    let mut subtitle = crate::manifest::plan_hls_media_playlist(
+    let subtitle = crate::manifest::plan_hls_media_playlist(
         "https://cdn.fixture.invalid/subtitles.m3u8",
         b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\nsegment.m4s\n#EXT-X-ENDLIST\n",
     )

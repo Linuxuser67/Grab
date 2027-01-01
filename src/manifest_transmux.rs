@@ -880,12 +880,6 @@ mod tests {
         let av_path = root.path().join("audio-video.mp4");
         let subtitle_path = root.path().join("subtitle.mp4");
         let output_path = av_path.clone();
-        #[cfg(unix)]
-        let original_inode = {
-            use std::os::unix::fs::MetadataExt as _;
-            let metadata = std::fs::metadata(&output_path).expect("inspect original A/V MP4");
-            (metadata.dev(), metadata.ino())
-        };
         let generated = Command::new(ffmpeg())
             .args([
                 "-hide_banner",
@@ -916,6 +910,12 @@ mod tests {
             "FFmpeg fixture generation failed: {}",
             String::from_utf8_lossy(&generated.stderr)
         );
+        #[cfg(unix)]
+        let original_inode = {
+            use std::os::unix::fs::MetadataExt as _;
+            let metadata = std::fs::metadata(&output_path).expect("inspect original A/V MP4");
+            (metadata.dev(), metadata.ino())
+        };
         tokio::fs::write(&subtitle_path, wvtt_fmp4())
             .await
             .expect("write fragmented WVTT subtitle fixture");

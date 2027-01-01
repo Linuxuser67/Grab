@@ -7205,12 +7205,14 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         "each LL-HLS partial-part resource must report live progress"
     );
     assert!(
-        reports.iter().all(|(track, completed, planned, counts_for_rate)| {
-            *track == crate::manifest_destination::TrackKind::Video
-                && *completed == 1
-                && *planned == 0
-                && !counts_for_rate
-        }),
+        reports
+            .iter()
+            .all(|(track, completed, planned, counts_for_rate)| {
+                *track == crate::manifest_destination::TrackKind::Video
+                    && *completed == 1
+                    && *planned == 0
+                    && !counts_for_rate
+            }),
         "LL-HLS part updates must stay indeterminate, got: {reports:?}"
     );
 }

@@ -441,11 +441,55 @@ fn map_event(
     }
 }
 
-fn feed_plan(plan: &mut Option<PlanPass>, input: MuxInput) -> Result<(), String> {
-    plan.as_mut()
-        .ok_or_else(|| "The A/V MP4 movie header was not parsed before its tracks".to_string())?
-        .feed(input, Instant::ZERO)
-        .map_err(|error| format!("Could not plan MP4 samples: {error}"))
+fn collect_mp4_tracks(
+    path: &Path,
+    is_subtitle_input: bool,
+    track_offset: u32,
+) -> Result<
+    (
+        broadcast_core::timescale::Timescale,
+        Vec<MuxInput>,
+        TrackSummary,
+    ),
+    String,
+> {
+    let mut announced = Vec::new();
+    let mut track_map = HashMap::new();
+    let mut summary = TrackSummary::default();
+    let timescale = visit_mp4(path, |visit| {
+        if let Mp4Visit::Event(event) = visit
+            && let Some(MuxInput::Track(spec)) =
+                map_event(*event, is_subtitle_input, track_offset, &mut track_map, &mut summary)?
+        {
+            announced.push(MuxInput::Track(spec));
+        }
+        Ok(())
+    })?;
+    Ok((timescale, announced, summary))
+}
+
+fn feed_mp4_samples_to_plan(
+    path: &Path,
+    is_subtitle_input: bool,
+    track_offset: u32,
+    plan: &mut PlanPass,
+) -> Result<(), String> {
+    let mut track_map = HashMap::new();
+    let mut summary = TrackSummary::default();
+    visit_mp4(path, |visit| {
+        if let Mp4Visit::Event(event) = visit
+            && let Some(input) =
+                map_event(*event, is_subtitle_input, track_offset, &mut track_map, &mut summary)?
+        {
+            if matches!(input, MuxInput::Track(_)) {
+                return Ok(());
+            }
+            plan.feed(input, Instant::ZERO)
+                .map_err(|error| format!("Could not plan MP4 samples: {error}"))?;
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 fn drain_progressive(
@@ -578,54 +622,30 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
         .tempfile_in(parent)
         .map_err(|error| format!("Could not create a temporary MP4 remux output: {error}"))?;
 
-    let mut plan = None;
-    let mut movie_timescale = None;
-    let mut av_summary = TrackSummary::default();
-    let mut av_tracks = HashMap::new();
-    visit_mp4(audio_video, |visit| match visit {
-        Mp4Visit::MovieTimescale(timescale) => {
-            if plan.is_some() {
-                return Err("A/V MP4 repeated its movie header during remux".to_string());
-            }
-            movie_timescale = Some(timescale);
-            plan = Some(PlanPass::new(timescale, mp4_limits()));
-            Ok(())
-        }
-        Mp4Visit::Event(event) => {
-            if let Some(input) = map_event(*event, false, 0, &mut av_tracks, &mut av_summary)? {
-                feed_plan(&mut plan, input)?;
-            }
-            Ok(())
-        }
-    })?;
+    // PlanPass fixes its track set on the first sample. Discover both inputs'
+    // track metadata first and announce every track before either sample pass.
+    // The scan retains only TrackSpec values; media samples are replayed from
+    // disk below and never accumulated in memory.
+    let (movie_timescale, av_track_inputs, av_summary) =
+        collect_mp4_tracks(audio_video, false, 0)?;
     if av_summary.tracks == 0 || av_summary.max_id == 0 {
         return Err("The A/V MP4 contains no muxable tracks".to_string());
     }
 
-    let mut subtitle_summary = TrackSummary::default();
-    let mut subtitle_tracks = HashMap::new();
-    visit_mp4(subtitle, |visit| match visit {
-        Mp4Visit::MovieTimescale(_) => Ok(()),
-        Mp4Visit::Event(event) => {
-            if let Some(input) = map_event(
-                *event,
-                true,
-                av_summary.max_id,
-                &mut subtitle_tracks,
-                &mut subtitle_summary,
-            )? {
-                feed_plan(&mut plan, input)?;
-            }
-            Ok(())
-        }
-    })?;
+    let (_, subtitle_track_inputs, subtitle_summary) =
+        collect_mp4_tracks(subtitle, true, av_summary.max_id)?;
     if subtitle_summary.subtitle_tracks == 0 {
         return Err("The assembled HLS fMP4 input contains no wvtt subtitle track".to_string());
     }
 
-    let movie_timescale = movie_timescale
-        .ok_or_else(|| "The A/V MP4 did not provide a movie timescale".to_string())?;
-    let mut plan = plan.ok_or_else(|| "The A/V MP4 did not provide a sample plan".to_string())?;
+    let mut plan = PlanPass::new(movie_timescale, mp4_limits());
+    for input in av_track_inputs.into_iter().chain(subtitle_track_inputs) {
+        plan.feed(input, Instant::ZERO)
+            .map_err(|error| format!("Could not announce MP4 remux track: {error}"))?;
+    }
+    feed_mp4_samples_to_plan(audio_video, false, 0, &mut plan)?;
+    feed_mp4_samples_to_plan(subtitle, true, av_summary.max_id, &mut plan)?;
+
     plan.finish()
         .map_err(|error| format!("Could not finish the MP4 sample plan: {error}"))?;
     let owned_plan = plan

@@ -20,6 +20,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: rustfmt
       - name: Fetch locked Rust dependencies
         run: cargo fetch --locked
       - name: Check Rust formatting

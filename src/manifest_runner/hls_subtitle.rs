@@ -63,9 +63,7 @@ pub(super) async fn assemble_fmp4_input(
     };
     if init.kind != crate::manifest::HlsResourceKind::InitMap
         || plan.resources.len().saturating_sub(1) != plan.discontinuity_epochs.len()
-        || plan.resources.iter().skip(1).any(|resource| {
-            resource.kind != crate::manifest::HlsResourceKind::Segment
-        })
+        || plan.resources.iter().skip(1).any(|resource| resource.kind != crate::manifest::HlsResourceKind::Segment)
     {
         return Ok(None);
     }
@@ -128,29 +126,34 @@ pub(super) async fn assemble_fmp4_input(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt as _;
-                input_options.custom_flags(
-                    libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-                );
+                input_options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
             }
             let mut input = input_options.open(path).await.map_err(|error| {
                 ManifestRunError::Failed(format!(
                     "Could not open staged fMP4 subtitle resource {filename}: {error}"
                 ))
             })?;
-            if !input.metadata().await.map_err(|error| {
-                ManifestRunError::Failed(format!(
-                    "Could not inspect opened fMP4 subtitle resource {filename}: {error}"
-                ))
-            })?.is_file() {
+            if !input
+                .metadata()
+                .await
+                .map_err(|error| {
+                    ManifestRunError::Failed(format!(
+                        "Could not inspect opened fMP4 subtitle resource {filename}: {error}"
+                    ))
+                })?
+                .is_file()
+            {
                 return Err(ManifestRunError::Failed(format!(
                     "Staged fMP4 subtitle resource {filename} is not a regular file"
                 )));
             }
-            let copied = tokio::io::copy(&mut input, &mut output).await.map_err(|error| {
-                ManifestRunError::Failed(format!(
-                    "Could not assemble fMP4 subtitle resource {filename}: {error}"
-                ))
-            })?;
+            let copied = tokio::io::copy(&mut input, &mut output)
+                .await
+                .map_err(|error| {
+                    ManifestRunError::Failed(format!(
+                        "Could not assemble fMP4 subtitle resource {filename}: {error}"
+                    ))
+                })?;
             if copied != *expected_bytes {
                 return Err(ManifestRunError::Failed(format!(
                     "Staged fMP4 subtitle resource {filename} changed while it was assembled"

@@ -370,7 +370,7 @@ msgstr ""
 
 #: src/download/engine.rs:586
 #, rust-format
-msgid "{pct}% ({amounts}){resources} • {speed} • About {eta} left{filter}{up}"
+msgid "{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}"
 msgstr ""
 
 #: src/download/engine.rs:599
@@ -378,16 +378,9 @@ msgstr ""
 msgid "{done} • {speed}{filter}{up}"
 msgstr ""
 
-#: src/download/engine.rs:316 src/download/engine.rs:317
+#: src/download/engine.rs:1329
 #, rust-format
-msgid "{count} resource fetched"
-msgid_plural "{count} resources fetched"
-msgstr[0] ""
-msgstr[1] ""
-
-#: src/download/engine.rs:1350
-#, rust-format
-msgid "Live • {resources} • {done} • {speed}{filter}{up}"
+msgid "Live • {done} • {speed}{filter}{up}"
 msgstr ""
 
 #: src/download/engine.rs:901

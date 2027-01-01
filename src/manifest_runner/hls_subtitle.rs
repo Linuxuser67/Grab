@@ -33,10 +33,24 @@ const LIVE_SUBTITLE_PLAYLIST_MODE: usize = usize::MAX;
 /// A subtitle playlist can join incremental VOD only when it is finite and
 /// does not rely on live or low-latency reload semantics.
 pub(super) fn supports_incremental_vod(plan: &HlsPlan) -> bool {
+    let fmp4_layout_is_assemblable = plan.output_container()
+        != Some(crate::media_types::ManifestContainer::Mp4)
+        || (plan.is_single_init_fmp4_presentation()
+            && plan.encrypted_init_maps.is_empty()
+            && matches!(
+                plan.resources.first().map(|resource| resource.kind),
+                Some(crate::manifest::HlsResourceKind::InitMap)
+            )
+            && plan
+                .resources
+                .iter()
+                .skip(1)
+                .all(|resource| resource.kind == crate::manifest::HlsResourceKind::Segment));
+
     !plan.is_live
         && plan.end_list
         && plan.low_latency.is_none()
-        && plan.output_container() != Some(crate::media_types::ManifestContainer::Mp4)
+        && fmp4_layout_is_assemblable
         && !plan.resources.is_empty()
 }
 
@@ -1239,7 +1253,7 @@ caption.vtt
     }
 
     #[test]
-    fn fmp4_vod_subtitles_bypass_incremental_hls_muxing() {
+    fn fmp4_vod_subtitles_use_assembled_inputs_for_incremental_muxing() {
         let fmp4 = plan(
             br#"#EXTM3U
 #EXT-X-PLAYLIST-TYPE:VOD
@@ -1255,8 +1269,8 @@ caption.m4s
             Some(crate::media_types::ManifestContainer::Mp4)
         );
         assert!(
-            !supports_incremental_vod(&fmp4),
-            "fMP4 subtitles must be assembled before FFmpeg sees their input"
+            supports_incremental_vod(&fmp4),
+            "a finite clear single-init fMP4 subtitle rendition can be assembled before muxing"
         );
     }
 

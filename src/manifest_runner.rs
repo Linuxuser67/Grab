@@ -3666,18 +3666,6 @@ async fn run_incremental_hls_vod(
         Some(caption) => caption.timestamp_map_applied,
         None => subtitle_timestamp_map_applied,
     };
-    let timestamp_policy = if audio.is_some()
-        || mapped_webvtt_timestamp_map_applied
-        || (external_caption.is_none() && subtitle_format == SubtitleFormat::Fmp4)
-    {
-        // The transmux MP4 subtitle path joins already-timestamped subtitle
-        // samples to FFmpeg's A/V output. Preserve the source presentation
-        // clock on both sides instead of normalizing A/V independently.
-        InputTimestampPolicy::Preserve
-    } else {
-        InputTimestampPolicy::Normalize
-    };
-
     let output_container = manifest_output_container(&job.dest)?;
     let mut assembled_fmp4_subtitle_input = None;
     if external_caption.is_none()
@@ -3746,6 +3734,14 @@ async fn run_incremental_hls_vod(
         }
     } else {
         false
+    };
+    let timestamp_policy = if audio.is_some()
+        || mapped_webvtt_timestamp_map_applied
+        || transmux_fmp4_subtitle
+    {
+        InputTimestampPolicy::Preserve
+    } else {
+        InputTimestampPolicy::Normalize
     };
     let mut subtitle_sidecar = subtitle_input
         .as_ref()
@@ -4353,26 +4349,6 @@ async fn finalize_manifest_download(
         Some(caption) => caption.timestamp_map_applied,
         None => mapped_webvtt_timestamp_map_applied || live_subtitle_timestamp_map_applied,
     };
-    // Separate HLS renditions and already-mapped WebVTT cues share the source PTS clock.
-    let timestamp_policy = if has_separate_hls_audio
-        || mapped_webvtt_timestamp_map_applied
-        || (external_caption.is_none()
-            && !has_live_subtitle_sidecar
-            && matches!(
-                &tracks,
-                Tracks::Hls {
-                    subtitle_format: SubtitleFormat::Fmp4,
-                    subtitle: Some(_),
-                    ..
-                }
-            )) {
-        // fMP4 subtitle samples keep their source PTS/DTS. FFmpeg must retain
-        // the same A/V clock so the progressive remux can interleave the
-        // subtitle samples without shifting them relative to the picture.
-        InputTimestampPolicy::Preserve
-    } else {
-        InputTimestampPolicy::Normalize
-    };
     // A retired DASH destination part is finalized from the staged journal
     // playlists instead of the assembled track files.
     let staged_dash_video_playlist = !destination_parts
@@ -4653,6 +4629,14 @@ async fn finalize_manifest_download(
         }
     } else {
         false
+    };
+    let timestamp_policy = if has_separate_hls_audio
+        || mapped_webvtt_timestamp_map_applied
+        || transmux_fmp4_subtitle
+    {
+        InputTimestampPolicy::Preserve
+    } else {
+        InputTimestampPolicy::Normalize
     };
     let has_precreated_subtitle_sidecar = precreated_subtitle_sidecar.is_some();
     let mut subtitle_sidecar = precreated_subtitle_sidecar.or_else(|| {

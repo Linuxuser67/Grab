@@ -4303,6 +4303,16 @@ async fn finalize_manifest_download(
                     None
                 }
             },
+            Tracks::Hls {
+                subtitle_format: SubtitleFormat::Fmp4,
+                ..
+            } => {
+                tracing::warn!(
+                    item_id = job.item_id,
+                    "skipping an HLS fMP4 subtitle rendition because its playlist plan is unavailable"
+                );
+                None
+            }
             Tracks::Hls { .. } => {
                 // The staged subtitle playlist is also the LL-HLS subtitle
                 // input, and it survives a finish resume that restores no

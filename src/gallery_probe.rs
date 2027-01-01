@@ -1411,7 +1411,7 @@ esac
             .expect("make fake gallery-dl executable");
 
         let (items_tx, mut items_rx) =
-            tokio::sync::mpsc::channel::<GalleryItem>(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+            tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
         let count = enumerate_gallery_files_streamed_with_proxy(
             &script,
             "https://gallery-origin.example/",
@@ -2809,7 +2809,7 @@ mod live_tiktok_profile_smoke {
         println!("probe_preview_items={}", preview.len());
 
         let (items_tx, mut items_rx) =
-            tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+            tokio::sync::mpsc::channel::<GalleryItem>(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
         let collector = tokio::spawn(async move {
             let mut count = 0usize;
             let mut videos = 0usize;

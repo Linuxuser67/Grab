@@ -292,10 +292,8 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
     use sha2::Digest as _;
 
     let parsed = url::Url::parse(url).ok();
-    let host = parsed
-        .as_ref()
-        .and_then(|parsed| parsed.host_str())
-        .unwrap_or("");
+    // The same gallery file can move between CDN hosts. Keep identity tied
+    // to the stable resource path/query and its file metadata, not the host.
     let path = parsed.as_ref().map_or(url, |parsed| parsed.path());
     let mut query = parsed
         .as_ref()
@@ -319,7 +317,7 @@ pub(crate) fn file_selection_sha256(url: &str, filename: &str, extension: &str) 
             filename = stem;
         }
     }
-    let identity = format!("{host}\0{path}\0{query}\0{filename}\0{extension}");
+    let identity = format!("{path}\0{query}\0{filename}\0{extension}");
     let digest = sha2::Sha256::digest(identity.as_bytes());
 
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -391,14 +389,14 @@ pub(crate) fn selection_filter_config(
         .join(", ");
     serde_json::json!({
         "extractor": {
-            "metadata-url": "_url"
-        },
-        "file-filter": [
-            filter.to_filter_expr(),
-            format!(
-                "std.hashlib.sha256(((urlsplit(_url).hostname or '') + '\\0' + urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
-            )
-        ]
+            "metadata-url": "_url",
+            "file-filter": [
+                filter.to_filter_expr(),
+                format!(
+                    "std.hashlib.sha256(urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
+                )
+            ]
+        }
     })
 }
 
@@ -996,6 +994,15 @@ mod tests {
             ),
             "query order and missing probe extensions do not change identity"
         );
+        assert_eq!(
+            first,
+            file_selection_sha256(
+                "https://media-cdn.example.test/media/a.mp4?id=42&token=refreshed",
+                "a",
+                "mp4"
+            ),
+            "CDN host changes must not invalidate a selected file identity"
+        );
         assert_ne!(
             first,
             file_selection_sha256(
@@ -1028,13 +1035,25 @@ mod tests {
         let config =
             selection_filter_config(GalleryFilter::ImagesOnly, std::slice::from_ref(&hash));
         assert_eq!(
-            config["file-filter"][0],
+            config["extractor"]["metadata-url"], "_url",
+            "the gallery-dl file URL must be available to the global identity predicate"
+        );
+        assert!(
+            config.get("file-filter").is_none(),
+            "gallery-dl ignores unknown root-level extractor options"
+        );
+        assert_eq!(
+            config["extractor"]["file-filter"][0],
             GalleryFilter::ImagesOnly.to_filter_expr()
         );
-        let expression = config["file-filter"][1]
+        let expression = config["extractor"]["file-filter"][1]
             .as_str()
             .expect("identity predicate");
         assert!(expression.contains(&hash));
+        assert!(
+            !expression.contains("urlsplit(_url).hostname"),
+            "selection identity must not depend on which CDN serves the file"
+        );
         assert!(
             expression.contains(" in {"),
             "selected hashes use constant-time set membership"

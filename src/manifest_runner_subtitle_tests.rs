@@ -439,11 +439,12 @@ async fn fmp4_hls_subtitle_invalid_argument_retries_without_dropping_sidecar() {
     let script = format!(
         r#"#!/bin/sh
 case "$*" in *"-h demuxer=hls"*) exit 0;; esac
-{ printf '%s\\n' '--- invocation ---'; printf '%s\\n' "$@"; } >> '{args_quoted}'
+printf '%s\n' '--- invocation ---' >> '{args_quoted}'
+printf '%s\n' "$@" >> '{args_quoted}'
 case "$*" in
     *fmp4-subtitle-input.mp4*)
-        printf '%s\\n' 'Could not write header (incorrect codec parameters ?): Invalid argument' >&2
-        printf '%s\\n' 'Error opening output files: Invalid argument' >&2
+        printf '%s\n' 'Could not write header (incorrect codec parameters ?): Invalid argument' >&2
+        printf '%s\n' 'Error opening output files: Invalid argument' >&2
         exit 1
         ;;
 esac
@@ -494,7 +495,8 @@ exit 0
         "the invalid-argument failure must cause exactly one subtitle-less retry: {args}"
     );
     assert_eq!(
-        args.matches(subtitle_input.to_str().expect("UTF-8 path")).count(),
+        args.matches(subtitle_input.to_str().expect("UTF-8 path"))
+            .count(),
         1,
         "only the first FFmpeg attempt may receive the fMP4 subtitle input: {args}"
     );

@@ -25,18 +25,21 @@ static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(not(test))]
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
-/// Shared state for one queue-persistence warning episode. The mutex makes
-/// recovery and notification claiming atomic with respect to one another, so
-/// a delayed main-context event cannot report a failure after a successful save.
-#[derive(Default)]
-pub(super) struct QueuePersistWarningState {
-    inner: std::sync::Mutex<QueuePersistWarningInner>,
+/// One failure episode progresses from pending notification to notified,
+/// and a successful save returns it to inactive.
+#[derive(Clone, Copy, Default)]
+enum QueuePersistWarningEpisode {
+    #[default]
+    Inactive,
+    AwaitingNotification,
+    Notified,
 }
 
+/// Shared state makes recovery and notification claiming atomic, so a delayed
+/// main-context event cannot report a failure after a successful save.
 #[derive(Default)]
-struct QueuePersistWarningInner {
-    active: bool,
-    notification_claimed: bool,
+pub(super) struct QueuePersistWarningState {
+    inner: std::sync::Mutex<QueuePersistWarningEpisode>,
 }
 
 impl QueuePersistWarningState {
@@ -47,28 +50,26 @@ impl QueuePersistWarningState {
             .lock()
             .expect("queue persistence warning mutex poisoned");
         if persisted {
-            state.active = false;
-            state.notification_claimed = false;
+            *state = QueuePersistWarningEpisode::Inactive;
             false
-        } else if state.active {
-            false
-        } else {
-            state.active = true;
-            state.notification_claimed = false;
+        } else if matches!(*state, QueuePersistWarningEpisode::Inactive) {
+            *state = QueuePersistWarningEpisode::AwaitingNotification;
             true
+        } else {
+            false
         }
     }
 
-    /// Claim at most one notification for the current active failure episode.
-    /// A successful write invalidates any failure event that has not reached
-    /// the GLib main context yet.
+    /// Claim at most one notification for the current failure episode.
+    /// A successful write invalidates any failure event not yet delivered
+    /// to the GLib main context.
     pub(super) fn claim_notification(&self) -> bool {
         let mut state = self
             .inner
             .lock()
             .expect("queue persistence warning mutex poisoned");
-        if state.active && !state.notification_claimed {
-            state.notification_claimed = true;
+        if matches!(*state, QueuePersistWarningEpisode::AwaitingNotification) {
+            *state = QueuePersistWarningEpisode::Notified;
             true
         } else {
             false

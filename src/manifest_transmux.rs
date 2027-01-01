@@ -31,7 +31,7 @@ struct TrackSummary {
 }
 
 enum Mp4Visit {
-    MovieTimescale(broadcast_core::timescale::Timescale),
+    MovieTimescale,
     Event(Box<DemuxEvent>),
 }
 
@@ -282,7 +282,7 @@ fn visit_mp4(
             && let Some(timescale) = demux.movie_timescale()
         {
             movie_timescale = Some(timescale);
-            visit(Mp4Visit::MovieTimescale(timescale))?;
+            visit(Mp4Visit::MovieTimescale)?;
         }
         while let Some(event) = demux.poll() {
             visit(Mp4Visit::Event(Box::new(event)))?;
@@ -296,7 +296,7 @@ fn visit_mp4(
         && let Some(timescale) = demux.movie_timescale()
     {
         movie_timescale = Some(timescale);
-        visit(Mp4Visit::MovieTimescale(timescale))?;
+        visit(Mp4Visit::MovieTimescale)?;
     }
     while let Some(event) = demux.poll() {
         visit(Mp4Visit::Event(Box::new(event)))?;
@@ -694,7 +694,7 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
     let mut av_second_summary = TrackSummary::default();
     let mut av_second_tracks = HashMap::new();
     visit_mp4(audio_video, |visit| match visit {
-        Mp4Visit::MovieTimescale(_) => Ok(()),
+        Mp4Visit::MovieTimescale => Ok(()),
         Mp4Visit::Event(event) => {
             if let Some(input) = map_event(
                 *event,
@@ -714,7 +714,7 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
     let mut subtitle_second_summary = TrackSummary::default();
     let mut subtitle_second_tracks = HashMap::new();
     visit_mp4(subtitle, |visit| match visit {
-        Mp4Visit::MovieTimescale(_) => Ok(()),
+        Mp4Visit::MovieTimescale => Ok(()),
         Mp4Visit::Event(event) => {
             if let Some(input) = map_event(
                 *event,

@@ -299,6 +299,27 @@ fn manifest_resource_eta(st: &PumpState, completed: u64, planned: u64) -> String
     fmt_eta(((planned - completed) as f64 / resources_per_second).ceil() as u64)
 }
 
+/// Localized completed/planned label for finite-manifest resources.
+fn manifest_resource_label(completed: u64, planned: u64) -> String {
+    ngettext(
+        "{completed} of {planned} resource",
+        "{completed} of {planned} resources",
+        u32::try_from(planned).unwrap_or(u32::MAX),
+    )
+    .replace("{completed}", &completed.to_string())
+    .replace("{planned}", &planned.to_string())
+}
+
+/// Localized cumulative count for an unbounded live-manifest capture.
+fn manifest_live_resource_label(completed: u64) -> String {
+    ngettext(
+        "{count} resource fetched",
+        "{count} resources fetched",
+        u32::try_from(completed).unwrap_or(u32::MAX),
+    )
+    .replace("{count}", &completed.to_string())
+}
+
 /// Whether a pump iteration changed the row's visible state enough to
 /// log it: first sighting, a status change, or a detail-text change.
 /// Diagnosis aid (`RUST_LOG=grab=debug`): the log then shows exactly
@@ -1326,7 +1347,11 @@ impl DownloadManager {
         } else if st.live_manifest_resources > 0 {
             if !st.phase_owned {
                 item.set_detail(
-                    gettext("Live • {done} • {speed}{filter}{up}")
+                    gettext("Live • {resources} • {done} • {speed}{filter}{up}")
+                        .replace(
+                            "{resources}",
+                            &manifest_live_resource_label(st.live_manifest_resources),
+                        )
                         .replace("{done}", &fmt_bytes(downloaded))
                         .replace("{speed}", &speed)
                         .replace("{filter}", &st.sel_suffix)
@@ -1366,13 +1391,18 @@ impl DownloadManager {
                             },
                             |(completed, planned)| manifest_resource_eta(st, completed, planned),
                         );
+                        let resource_detail =
+                            counts.map_or_else(String::new, |(completed, planned)| {
+                                format!(" • {}", manifest_resource_label(completed, planned))
+                            });
                         item.set_detail(
-                            gettext("{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}")
+                            gettext("{pct}% ({amounts}){resources} • {speed} • About {eta} left{filter}{up}")
                                 .replace("{pct}", &((fraction * 100.0) as u64).to_string())
                                 .replace(
                                     "{amounts}",
                                     &format_amounts(downloaded, byte_total, estimated),
                                 )
+                                .replace("{resources}", &resource_detail)
                                 .replace("{speed}", &speed)
                                 .replace("{eta}", &eta)
                                 .replace("{filter}", &st.sel_suffix)
@@ -1387,8 +1417,12 @@ impl DownloadManager {
                             let eta = manifest_resource_eta(st, completed, planned);
                             item.set_progress(fraction);
                             item.set_detail(
-                                gettext("{pct}% • {done} • {speed} • About {eta} left{filter}{up}")
+                                gettext("{pct}% • {resources} • {done} • {speed} • About {eta} left{filter}{up}")
                                     .replace("{pct}", &((fraction * 100.0) as u64).to_string())
+                                    .replace(
+                                        "{resources}",
+                                        &manifest_resource_label(completed, planned),
+                                    )
                                     .replace("{done}", &fmt_bytes(downloaded))
                                     .replace("{speed}", &speed)
                                     .replace("{eta}", &eta)

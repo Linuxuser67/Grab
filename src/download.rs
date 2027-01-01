@@ -983,12 +983,13 @@ impl DownloadManager {
                 move |(seq, queue): queue_persistence::SequencedQueue| {
                     let persisted = Self::serialize_snapshot(queue)
                         .is_some_and(|text| Self::write_queue_file(&text, seq));
-                    if warning_state.record_result(persisted) {
-                        warning_tx.send_replace(true);
-                    } else if persisted {
+                    if persisted {
+                        warning_state.record_success();
                         // A successful save also clears an undelivered
                         // warning before the GTK receiver displays it.
                         warning_tx.send_replace(false);
+                    } else if warning_state.record_failure() {
+                        warning_tx.send_replace(true);
                     }
                 }
             }));
@@ -1139,10 +1140,7 @@ impl DownloadManager {
     #[cfg(not(test))]
     fn queue_persist_warning(&self, warning_active: bool) {
         if !warning_active {
-            queue_persistence::set_pending_queue_persist_warning(
-                &self.persist_warning_pending,
-                false,
-            );
+            self.persist_warning_pending.set(false);
             return;
         }
         if let Some(callback) = self.on_persist_warning.borrow().clone() {
@@ -1150,10 +1148,7 @@ impl DownloadManager {
                 callback();
             }
         } else {
-            queue_persistence::set_pending_queue_persist_warning(
-                &self.persist_warning_pending,
-                true,
-            );
+            self.persist_warning_pending.set(true);
         }
     }
 

@@ -4280,12 +4280,7 @@ async fn finalize_manifest_download(
                 subtitle: Some(plan),
                 subtitle_format: SubtitleFormat::Fmp4,
                 ..
-            } => match hls_subtitle::assemble_fmp4_input(
-                &staging.join("subtitles"),
-                plan,
-            )
-            .await
-            {
+            } => match hls_subtitle::assemble_fmp4_input(&staging.join("subtitles"), plan).await {
                 Ok(Some(input)) => Some(input),
                 Ok(None) => {
                     tracing::warn!(

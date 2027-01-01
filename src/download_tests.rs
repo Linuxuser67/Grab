@@ -8676,11 +8676,16 @@ fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
 
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("5 of 15 resources") && std::time::Instant::now() < deadline {
+    while item.manifest_counts() != Some((5, 15)) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(item.manifest_counts(), Some((5, 15)));
     let skipped_detail = item.detail();
+    assert!(
+        !skipped_detail.contains("resource"),
+        "progress detail must not expose skipped resource counts, got: {skipped_detail}"
+    );
     assert!(
         skipped_detail.contains("About — left"),
         "skipped resources must not create transfer velocity, got: {skipped_detail}"
@@ -8698,10 +8703,11 @@ fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
     )))
     .expect("advance a transferred video resource");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("6 of 15 resources") && std::time::Instant::now() < deadline {
+    while item.manifest_counts() != Some((6, 15)) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(item.manifest_counts(), Some((6, 15)));
     let transferred_detail = item.detail();
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -8711,9 +8717,8 @@ fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
     }
 
     assert!(
-        transferred_detail.contains("6 of 15 resources")
-            && !transferred_detail.contains("About — left"),
-        "ETA should become available from transferred resources only, got: {transferred_detail}"
+        !transferred_detail.contains("resource") && !transferred_detail.contains("About — left"),
+        "resource counts must stay hidden while the transferred-resource ETA remains available, got: {transferred_detail}"
     );
 }
 
@@ -8753,16 +8758,9 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
         "count pair must move the bar without bytes, got {}",
         item.progress()
     );
-    let resource_total = gettextrs::ngettext(
-        "{completed} of {planned} resource",
-        "{completed} of {planned} resources",
-        10,
-    )
-    .replace("{completed}", "3")
-    .replace("{planned}", "10");
     assert!(
-        item.detail().contains(&resource_total),
-        "count-based progress must expose its resource denominator, got: {}",
+        !item.detail().contains("resource"),
+        "byte-less resource counts must remain internal to progress state: {}",
         item.detail()
     );
     let blocks = manager.piece_bitmap(id);
@@ -8840,11 +8838,11 @@ fn manifest_live_progress_without_counts_stays_indeterminate() {
 }
 
 #[test]
-fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
+fn manifest_live_progress_detail_hides_resource_counts_and_stays_indeterminate() {
     let (_queue_lock, _main_loop_lock) = test_locks();
-    let _queue_file = test_queue_file("manifest-live-resource-count");
+    let _queue_file = test_queue_file("manifest-live-resource-count-hidden");
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
-    let id = 9_223_600 + std::process::id() as u64;
+    let id = 9_223_700 + std::process::id() as u64;
     let item = DownloadItem::new(id, "https://example.com/live.m3u8", "live.mp4", "/tmp/dl");
     item.set_status(DownloadStatus::Downloading);
     manager.store().append(&item);
@@ -8852,46 +8850,58 @@ fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     manager.pump(item.clone(), id, 1, rx);
-    for downloaded in [64, 128] {
-        tx.send(EngineMsg::ManifestResourceProgress(Box::new(
-            crate::engine_msg::ManifestResourceProgressEvent {
-                downloaded,
-                track: crate::manifest_destination::TrackKind::Video,
-                completed: 1,
-                planned: 0,
-                counts_for_rate: false,
-            },
-        )))
-        .expect("send completed live resource");
-    }
+    tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+        crate::engine_msg::ManifestResourceProgressEvent {
+            downloaded: 128,
+            track: crate::manifest_destination::TrackKind::Video,
+            completed: 2,
+            planned: 0,
+            counts_for_rate: false,
+        },
+    )))
+    .expect("send live resource progress");
 
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("2 resources fetched") && std::time::Instant::now() < deadline {
+    while !item.detail().contains(&gettextrs::gettext("Live"))
+        && std::time::Instant::now() < deadline
+    {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
-    let detail = item.detail();
+    assert!(
+        item.detail().contains(&gettextrs::gettext("Live")),
+        "live progress must retain its live indicator"
+    );
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
-
     assert!(
-        detail.contains(&gettextrs::gettext("Live")) && detail.contains("2 resources fetched"),
-        "live progress should show fetched resources, got: {detail}"
+        !manager.pump_handles.borrow().contains_key(&id),
+        "the live progress pump must drain before inspecting its detail"
+    );
+
+    let detail = item.detail();
+    assert!(
+        !detail.contains("resource"),
+        "live progress must not expose fetched-resource counts, got: {detail}"
     );
     assert!(
         !detail.contains('%') && !detail.contains("About"),
-        "live progress must not invent a total percentage or ETA, got: {detail}"
+        "live progress must not invent a finite percentage or ETA, got: {detail}"
     );
     assert_eq!(item.progress(), 0.0, "live progress stays indeterminate");
     assert_eq!(
         item.manifest_counts(),
         None,
         "live work has no finite block map"
+    );
+    assert!(
+        manager.piece_bitmap(id).is_empty(),
+        "live resources must not create a finite block map"
     );
 }
 
@@ -8950,8 +8960,10 @@ fn manifest_counts_own_the_bar_over_the_estimated_total() {
         item.progress()
     );
     assert!(
-        item.detail().contains("20%") && item.detail().contains("~100 bytes"),
-        "the percentage must match the counts while the estimate stays marked, got: {}",
+        item.detail().contains("20%")
+            && item.detail().contains("~100 bytes")
+            && !item.detail().contains("resource"),
+        "the count-derived percentage must match the block map without exposing counts, got: {}",
         item.detail()
     );
     let blocks = manager.piece_bitmap(id);

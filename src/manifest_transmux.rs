@@ -608,6 +608,28 @@ pub(crate) async fn merge_mp4_with_fmp4_subtitle(
     .map_err(|error| format!("MP4 subtitle remux worker failed: {error}"))?
 }
 
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn output_created_after_remux_start_is_never_clobbered() {
+        let directory = tempfile::tempdir().expect("create publication directory");
+        let target = directory.path().join("existing.mp4");
+        std::fs::write(&target, b"user data").expect("write existing target");
+        let temporary = tempfile::Builder::new()
+            .suffix(".mp4")
+            .tempfile_in(directory.path())
+            .expect("create remux temporary file");
+        let result = publish_remuxed_file(temporary, &target, None);
+        assert!(result.is_err(), "a late output must not be overwritten");
+        assert_eq!(
+            std::fs::read(&target).expect("read existing target"),
+            b"user data"
+        );
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -679,7 +701,13 @@ mod tests {
         let root = tempfile::tempdir().expect("create remux fixture directory");
         let av_path = root.path().join("audio-video.mp4");
         let subtitle_path = root.path().join("subtitle.mp4");
-        let output_path = root.path().join("with-subtitle.mp4");
+        let output_path = av_path.clone();
+        #[cfg(unix)]
+        let original_inode = {
+            use std::os::unix::fs::MetadataExt as _;
+            let metadata = std::fs::metadata(&output_path).expect("inspect original A/V MP4");
+            (metadata.dev(), metadata.ino())
+        };
         let generated = Command::new(ffmpeg())
             .args([
                 "-hide_banner",
@@ -735,5 +763,15 @@ mod tests {
         }
         assert!(output.windows(4).any(|window| window == b"vide"));
         assert!(output.windows(4).any(|window| window == b"soun"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let metadata = std::fs::metadata(&output_path).expect("inspect remuxed MP4");
+            assert_eq!(
+                (metadata.dev(), metadata.ino()),
+                original_inode,
+                "remux must preserve the verified output inode"
+            );
+        }
     }
 }

@@ -3942,7 +3942,11 @@ async fn run_incremental_hls_vod(
     })?;
     let mut subtitle_mux_recovered = false;
     let mux_outcome = match ffmpeg_result {
-        Ok(Err(error)) if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) => {
+        Ok(Err(error))
+            if !transmux_fmp4_subtitle
+                && subtitle_input.is_some()
+                && is_unsupported_subtitle_mux(&error) =>
+        {
             tracing::warn!(
                 item_id = job.item_id,
                 error = %error,

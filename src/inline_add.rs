@@ -6547,6 +6547,7 @@ fn make_gallery_picker_opener(
                         filter,
                         proxy: proxy3.as_ref(),
                         login_config: picker_config_guard.as_ref().map(|guard| guard.path()),
+                        guarded_handoff: false,
                     };
                     let r = crate::gallery_probe::enumerate_gallery_files_streamed_with_proxy(
                         &tool, &url_c, options, items_tx,

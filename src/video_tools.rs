@@ -1004,8 +1004,14 @@ async fn probe_ffmpeg_hls_option(
 
 async fn ffmpeg_hls_demuxer_help(ffmpeg_bin: &Path) -> Result<String, ToolProbeError> {
     use std::process::Stdio;
-    // Resolve a relative executable before changing the working directory.
-    let ffmpeg_bin = if ffmpeg_bin.is_absolute() {
+    // Preserve bare executable names so Command can resolve them through PATH.
+    // Explicit relative paths must be anchored before changing the working directory.
+    let is_bare_command = ffmpeg_bin.components().count() == 1
+        && ffmpeg_bin
+            .components()
+            .next()
+            .is_some_and(|component| matches!(component, std::path::Component::Normal(_)));
+    let ffmpeg_bin = if ffmpeg_bin.is_absolute() || is_bare_command {
         ffmpeg_bin.to_path_buf()
     } else {
         std::env::current_dir()
@@ -3113,6 +3119,25 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn hls_demuxer_help_resolves_bare_ffmpeg_command_through_path() {
+        let available = tokio::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .await
+            .is_ok_and(|output| output.status.success());
+        if !available {
+            return;
+        }
+
+        let help = super::ffmpeg_hls_demuxer_help(Path::new("ffmpeg"))
+            .await
+            .expect("bare ffmpeg command should resolve through PATH");
+        assert!(
+            !help.trim().is_empty(),
+            "HLS demuxer help should be returned from the PATH-resolved executable"
+        );
+    }
     #[tokio::test]
     async fn ffmpeg_hls_feature_probe_uses_a_temporary_working_directory() {
         let base = unique_dir("ffmpeg-hls-probe-working-directory");

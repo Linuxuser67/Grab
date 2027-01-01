@@ -8839,6 +8839,59 @@ fn manifest_live_progress_without_counts_stays_indeterminate() {
     assert!(manager.piece_bitmap(id).is_empty());
 }
 
+
+#[test]
+fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
+    let (_queue_lock, _main_loop_lock) = test_locks();
+    let _queue_file = test_queue_file("manifest-live-resource-count");
+    let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
+    let id = 9_223_600 + std::process::id() as u64;
+    let item = DownloadItem::new(id, "https://example.com/live.m3u8", "live.mp4", "/tmp/dl");
+    item.set_status(DownloadStatus::Downloading);
+    manager.store().append(&item);
+    manager.epoch.borrow_mut().insert(id, 1);
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.pump(item.clone(), id, 1, rx);
+    for downloaded in [64, 128] {
+        tx.send(EngineMsg::ManifestResourceProgress(Box::new(
+            crate::engine_msg::ManifestResourceProgressEvent {
+                downloaded,
+                track: crate::manifest_destination::TrackKind::Video,
+                completed: 1,
+                planned: 0,
+                counts_for_rate: false,
+            },
+        )))
+        .expect("send completed live resource");
+    }
+
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains("2 resources fetched") && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let detail = item.detail();
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(
+        detail.contains("Live") && detail.contains("2 resources fetched"),
+        "live progress should show fetched resources, got: {detail}"
+    );
+    assert!(
+        !detail.contains('%') && !detail.contains("About"),
+        "live progress must not invent a total percentage or ETA, got: {detail}"
+    );
+    assert_eq!(item.progress(), 0.0, "live progress stays indeterminate");
+    assert_eq!(item.manifest_counts(), None, "live work has no finite block map");
+}
+
 #[test]
 fn manifest_counts_own_the_bar_over_the_estimated_total() {
     let (_queue_lock, _main_loop_lock) = test_locks();

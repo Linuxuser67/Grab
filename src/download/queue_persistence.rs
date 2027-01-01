@@ -25,6 +25,13 @@ static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(not(test))]
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
+#[cfg(test)]
+pub(super) fn queue_persist_warning_is_current(
+    _event_active: bool,
+    _warning_latched: &AtomicBool,
+) -> bool {
+    false
+}
 /// Track the latest queue persistence warning state before the window callback exists.
 pub(super) fn set_pending_queue_persist_warning(pending: &std::cell::Cell<bool>, active: bool) {
     pending.set(active);
@@ -825,6 +832,23 @@ mod queue_size_budget_tests {
 mod queue_persist_warning_tests {
     use std::sync::atomic::AtomicBool;
 
+    #[test]
+    fn queued_warning_event_is_ignored_after_a_successful_save() {
+        let warning_latched = AtomicBool::new(true);
+        assert!(
+            super::queue_persist_warning_is_current(true, &warning_latched),
+            "a current failure should be eligible to notify the user"
+        );
+        warning_latched.store(false, std::sync::atomic::Ordering::Release);
+        assert!(
+            !super::queue_persist_warning_is_current(true, &warning_latched),
+            "a queued failure event must not show a stale warning after recovery"
+        );
+        assert!(
+            !super::queue_persist_warning_is_current(false, &warning_latched),
+            "a recovery event must never show a warning"
+        );
+    }
     #[test]
     fn pending_queue_warning_is_cleared_when_a_save_recovers_before_window_setup() {
         let pending = std::cell::Cell::new(false);

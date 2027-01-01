@@ -4348,8 +4348,7 @@ async fn finalize_manifest_download(
                     subtitle: Some(_),
                     ..
                 }
-            ))
-    {
+            )) {
         // fMP4 subtitle samples keep their source PTS/DTS. FFmpeg must retain
         // the same A/V clock so the progressive remux can interleave the
         // subtitle samples without shifting them relative to the picture.

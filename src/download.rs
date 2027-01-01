@@ -529,6 +529,8 @@ pub struct DownloadManager {
     on_change: RefCell<Option<Box<dyn Fn()>>>,
     /// Queue persistence failures are delivered from the writer onto the GLib main context.
     on_persist_warning: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Synchronizes failure episodes with notification delivery and recovery.
+    persist_warning_state: std::sync::Arc<queue_persistence::QueuePersistWarningState>,
     /// Retain a warning that arrives before the window installs its toast callback.
     persist_warning_pending: Cell<bool>,
     batch: Cell<u32>,
@@ -970,17 +972,18 @@ impl DownloadManager {
         // ack-gated writes (see `write_queue_file`).
         // `changed()` delivers the final value before the closed-channel Err,
         // so the last persist completes before shutdown awaits the task.
+        let persist_warning_state =
+            std::sync::Arc::new(queue_persistence::QueuePersistWarningState::default());
         #[cfg(not(test))]
         let (persist_tx, persist_task, persist_warning_rx) = {
             let (tx, rx) = tokio::sync::watch::channel(None::<queue_persistence::SequencedQueue>);
             let (warning_tx, warning_rx) = tokio::sync::watch::channel(false);
-            let warning_latched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let task = tokio_rt().spawn(Self::persist_task_loop(rx, {
-                let warning_latched = std::sync::Arc::clone(&warning_latched);
+                let warning_state = std::sync::Arc::clone(&persist_warning_state);
                 move |(seq, queue): queue_persistence::SequencedQueue| {
                     let persisted = Self::serialize_snapshot(queue)
                         .is_some_and(|text| Self::write_queue_file(&text, seq));
-                    if queue_persistence::queue_persist_warning_due(persisted, &warning_latched) {
+                    if warning_state.record_result(persisted) {
                         warning_tx.send_replace(true);
                     } else if persisted {
                         // A successful save also clears an undelivered
@@ -1008,6 +1011,7 @@ impl DownloadManager {
             next_id: Cell::new(1),
             on_change: RefCell::new(None),
             on_persist_warning: RefCell::new(None),
+            persist_warning_state: std::sync::Arc::clone(&persist_warning_state),
             persist_warning_pending: Cell::new(false),
             batch: Cell::new(0),
             pending_names: RefCell::new(HashMap::new()),
@@ -1125,22 +1129,30 @@ impl DownloadManager {
     pub(crate) fn set_on_persist_warning(&self, cb: impl Fn() + 'static) {
         let callback: Rc<dyn Fn()> = Rc::new(cb);
         *self.on_persist_warning.borrow_mut() = Some(Rc::clone(&callback));
-        if self.persist_warning_pending.replace(false) {
+        if self.persist_warning_pending.replace(false)
+            && self.persist_warning_state.claim_notification()
+        {
             callback();
         }
     }
 
     #[cfg(not(test))]
     fn queue_persist_warning(&self, warning_active: bool) {
-        let callback = self.on_persist_warning.borrow().clone();
-        if let Some(callback) = callback {
-            if warning_active {
+        if !warning_active {
+            queue_persistence::set_pending_queue_persist_warning(
+                &self.persist_warning_pending,
+                false,
+            );
+            return;
+        }
+        if let Some(callback) = self.on_persist_warning.borrow().clone() {
+            if self.persist_warning_state.claim_notification() {
                 callback();
             }
         } else {
             queue_persistence::set_pending_queue_persist_warning(
                 &self.persist_warning_pending,
-                warning_active,
+                true,
             );
         }
     }

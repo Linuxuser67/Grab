@@ -361,7 +361,9 @@ async fn fmp4_hls_subtitle_is_assembled_before_ffmpeg_demuxes_it() {
     .expect("plan staged video");
     tokio::fs::write(
         &video_dir.join("local.m3u8"),
-        video.local_playlist_bytes().expect("serialize video playlist"),
+        video
+            .local_playlist_bytes()
+            .expect("serialize video playlist"),
     )
     .await
     .expect("write staged video playlist");

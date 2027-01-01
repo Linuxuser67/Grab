@@ -462,7 +462,8 @@ impl GalleryPickerStream {
                     .map(str::to_string)
             })
             .collect::<Vec<_>>();
-        self.grid.append_with_file_metadata(&titles, &file_hashes, &file_urls);
+        self.grid
+            .append_with_file_metadata(&titles, &file_hashes, &file_urls);
     }
 
     /// Stream finished: enable the action bar.

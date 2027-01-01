@@ -272,9 +272,7 @@ pub fn download_argv(
     }
     // Legacy queue entries still use --range; picker entries submit exact
     // item URLs or filter by identity instead.
-    if !picker_selection
-        && let Some(spec) = range
-    {
+    if !picker_selection && let Some(spec) = range {
         argv.push("--range".to_string());
         argv.push(spec.to_string());
     }
@@ -1131,7 +1129,9 @@ mod tests {
     #[test]
     fn usable_gallery_item_url_accepts_only_http_urls() {
         assert!(usable_gallery_item_url("http://127.0.0.1/a.jpg"));
-        assert!(usable_gallery_item_url("https://127.0.0.1/a.jpg?token=preview"));
+        assert!(usable_gallery_item_url(
+            "https://127.0.0.1/a.jpg?token=preview"
+        ));
         assert!(!usable_gallery_item_url(""));
         assert!(!usable_gallery_item_url("file:///tmp/a.jpg"));
         assert!(!usable_gallery_item_url("javascript:alert(1)"));

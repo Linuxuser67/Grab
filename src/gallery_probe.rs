@@ -2395,6 +2395,45 @@ fi
         );
     }
 
+    /// An empty JSONL stream must retry in document mode so extractor errors/items are not lost.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_recovers_items_from_document_mode_after_empty_stream() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        std::fs::write(
+            &script,
+            concat!(
+                "#!/bin/sh\n",
+                "case \"$*\" in\n",
+                "  *output.jsonl=true*) exit 0;;\n",
+                "esac\n",
+                "printf '%s' '[[3, \"https://example.com/1.jpg\", {\"filename\": \"1.jpg\"}]]'\n",
+            ),
+        )
+        .expect("write fake tool");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let count = enumerate_gallery_files_streamed(
+            &script,
+            "https://example.com/",
+            None,
+            None,
+            crate::gallery_argv::GalleryFilter::All,
+            tx,
+        )
+        .await
+        .expect("document fallback must recover the empty streamed result");
+
+        assert_eq!(count, 1, "the document-mode file must be forwarded");
+        let item = rx.try_recv().expect("fallback item must reach the picker");
+        assert_eq!(item.filename, "1.jpg");
+    }
+
     /// A queue-dispatched URL is followed with the *same streamed* pass, so
     /// the child extractor's file lines reach the picker as they are paged
     /// instead of waiting for a document-mode blob at the end.

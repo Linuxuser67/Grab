@@ -8029,7 +8029,6 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
     assert_has_audio_and_video(Path::new("ffprobe"), &destination);
 }
 
-
 #[tokio::test]
 async fn audio_only_hls_ts_passes_pre_muxed_passthrough_validation() {
     if !tools_available() {

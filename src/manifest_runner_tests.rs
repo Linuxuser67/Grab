@@ -2296,7 +2296,11 @@ async fn assert_aes128_hls_vod_output_case(
     let task_ffmpeg = subtitle_mux_failure
         .as_ref()
         .map(|(wrapper, _)| wrapper.clone())
-        .or_else(|| forced_exit_counter.as_ref().map(|(wrapper, _)| wrapper.clone()))
+        .or_else(|| {
+            forced_exit_counter
+                .as_ref()
+                .map(|(wrapper, _)| wrapper.clone())
+        })
         .unwrap_or_else(|| ffmpeg.clone());
     let task_downloaded = Arc::clone(&downloaded);
     let download_task = tokio::spawn(async move {

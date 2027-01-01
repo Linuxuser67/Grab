@@ -267,7 +267,11 @@ fn ffmpeg_log_indicates_storage_full(log: &str) -> bool {
     log.contains("no space left on device") || log.contains("disk quota exceeded")
 }
 
-/// Classify mux failures as terminal so staged resources remain available for retry.
+fn is_unsupported_subtitle_mux(error: &ManifestRunError) -> bool {
+    matches!(error, ManifestRunError::UnsupportedSubtitleMux(_))
+}
+
+/// Detect subtitle-specific FFmpeg mux failures so media can be retried without subtitles.
 fn subtitle_mux_unsupported(log: &str) -> bool {
     let log = log.to_ascii_lowercase();
     [
@@ -337,6 +341,7 @@ pub(crate) struct ManifestJob {
 #[derive(Debug)]
 pub(crate) enum ManifestRunError {
     Unsupported(String),
+    UnsupportedSubtitleMux(String),
     Retryable(String),
     Failed(String),
 }
@@ -344,7 +349,10 @@ pub(crate) enum ManifestRunError {
 impl fmt::Display for ManifestRunError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
-            Self::Unsupported(message) | Self::Retryable(message) | Self::Failed(message) => {
+            Self::Unsupported(message)
+            | Self::UnsupportedSubtitleMux(message)
+            | Self::Retryable(message)
+            | Self::Failed(message) => {
                 message
             }
         };
@@ -391,7 +399,9 @@ impl From<ManifestTrackDirError> for ManifestRunError {
 impl ManifestRunError {
     pub(crate) fn into_engine_message(self) -> EngineMsg {
         match self {
-            Self::Unsupported(error) => EngineMsg::ManifestFallback(error),
+            Self::Unsupported(error) | Self::UnsupportedSubtitleMux(error) => {
+                EngineMsg::ManifestFallback(error)
+            }
             Self::Retryable(error) => EngineMsg::ManifestRetryable(error),
             Self::Failed(error) => EngineMsg::Failed(error),
         }
@@ -3304,7 +3314,7 @@ async fn run_incremental_hls_vod(
     let Tracks::Hls {
         video,
         audio,
-        subtitle,
+        mut subtitle,
         mut subtitle_language,
         mut subtitle_metadata,
         subtitle_format,
@@ -3634,7 +3644,7 @@ async fn run_incremental_hls_vod(
     );
     let embed_subtitles = subtitle_input.is_some()
         && embed_manifest_subtitles(job.embed_subs, output_container, output_subtitle_format);
-    let subtitle_sidecar = subtitle_input
+    let mut subtitle_sidecar = subtitle_input
         .as_ref()
         .filter(|_| !embed_subtitles)
         .map(|_| {
@@ -3783,6 +3793,15 @@ async fn run_incremental_hls_vod(
                         // Remux both complete playlists before publication.
                         ffmpeg_exited_before_complete_playlist = true;
                     }
+                    Some(Ok(Err(error)))
+                        if subtitle_input.is_some() && is_unsupported_subtitle_mux(error) =>
+                    {
+                        tracing::warn!(
+                            item_id = job.item_id,
+                            error = %error,
+                            "native subtitle mux failed; allowing the media playlists to complete before retrying without subtitles"
+                        );
+                    }
                     Some(Ok(Err(_))) | Some(Err(_)) => {
                         if let Some(senders) = fetch_abort_tx.as_mut() {
                             for sender in senders.drain(..) {
@@ -3814,9 +3833,77 @@ async fn run_incremental_hls_vod(
             return Err(error);
         }
     }
-    let mux_outcome = completed_incremental_hls_mux(ffmpeg_result.ok_or_else(|| {
+    let ffmpeg_result = ffmpeg_result.ok_or_else(|| {
         ManifestRunError::Failed("The incremental HLS FFmpeg task did not finish".to_string())
-    })?)?;
+    })?;
+    let mut subtitle_mux_recovered = false;
+    let mux_outcome = match ffmpeg_result {
+        Ok(Err(error))
+            if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) =>
+        {
+            tracing::warn!(
+                item_id = job.item_id,
+                error = %error,
+                "retrying completed HLS media without the unsupported subtitle rendition"
+            );
+            if let Some(sidecar) = subtitle_sidecar.as_deref() {
+                remove_regular_file_if_present(sidecar)
+                    .await
+                    .map_err(ManifestRunError::Failed)?;
+            }
+            let subtitles = SubtitleOutput {
+                input: None,
+                embed: false,
+                sidecar: None,
+                format: output_subtitle_format,
+                metadata: None,
+                align_to_video_start: false,
+            };
+            let remux_outcome = if abort_done {
+                let (finish_sender, mut finish_abort) = tokio::sync::oneshot::channel();
+                let _ = finish_sender.send(crate::video::StopIntent::Finish);
+                remux_complete_hls_vod_part(ManifestCompleteHlsRemux {
+                    ffmpeg: &ffmpeg,
+                    video_playlist: &video_playlist,
+                    audio_playlist: audio_playlist.as_deref(),
+                    staging,
+                    destination: &job.dest,
+                    item_id: job.item_id,
+                    part_path: &part_path,
+                    container: output_container,
+                    timestamp_policy,
+                    subtitles,
+                    abort: &mut finish_abort,
+                })
+                .await?
+            } else {
+                remux_complete_hls_vod_part(ManifestCompleteHlsRemux {
+                    ffmpeg: &ffmpeg,
+                    video_playlist: &video_playlist,
+                    audio_playlist: audio_playlist.as_deref(),
+                    staging,
+                    destination: &job.dest,
+                    item_id: job.item_id,
+                    part_path: &part_path,
+                    container: output_container,
+                    timestamp_policy,
+                    subtitles,
+                    abort: &mut abort,
+                })
+                .await?
+            };
+            subtitle_mux_recovered = true;
+            remux_outcome
+        }
+        result => completed_incremental_hls_mux(result)?,
+    };
+    if subtitle_mux_recovered {
+        subtitle = None;
+        subtitle_language = None;
+        subtitle_metadata = None;
+        external_caption = None;
+        subtitle_sidecar = None;
+    }
     if fetch_results
         .iter()
         .any(|result| matches!(result, Some(Ok(false)) | None))
@@ -4312,7 +4399,7 @@ async fn finalize_manifest_download(
     let embed_subtitles =
         embed_manifest_subtitles(job.embed_subs, output_container, subtitle_format);
     let has_precreated_subtitle_sidecar = precreated_subtitle_sidecar.is_some();
-    let subtitle_sidecar = precreated_subtitle_sidecar.or_else(|| {
+    let mut subtitle_sidecar = precreated_subtitle_sidecar.or_else(|| {
         if subtitle_input.is_some() && !embed_subtitles {
             Some(if subtitle_format == SubtitleFormat::Fmp4 {
                 crate::video_staging::sidecar_path_for_extension(
@@ -4401,7 +4488,7 @@ async fn finalize_manifest_download(
         None => None,
     };
     if matches!(mode, ManifestFinalizationMode::MuxStagedTracks) {
-        match run_ffmpeg_with_offsets(
+        let mux_result = run_ffmpeg_with_offsets(
             &ffmpeg,
             FfmpegInput {
                 path: &video_input,
@@ -4425,11 +4512,81 @@ async fn finalize_manifest_download(
             &output_part,
             &mut abort,
         )
-        .await?
-        {
-            ManifestMuxOutcome::Finished => {}
-            ManifestMuxOutcome::Paused => return Ok(ManifestOutcome::Paused),
-            ManifestMuxOutcome::Aborted => return Ok(ManifestOutcome::Aborted),
+        .await;
+        let mux_result = match mux_result {
+            Err(error)
+                if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) =>
+            {
+                tracing::warn!(
+                    item_id = job.item_id,
+                    error = %error,
+                    "retrying manifest finalization without the unsupported subtitle rendition"
+                );
+                if let Some(sidecar) = subtitle_sidecar.as_deref() {
+                    remove_regular_file_if_present(sidecar)
+                        .await
+                        .map_err(ManifestRunError::Failed)?;
+                }
+                remove_regular_file_if_present(&output_part)
+                    .await
+                    .map_err(ManifestRunError::Failed)?;
+                subtitle_sidecar = None;
+                run_ffmpeg_with_offsets(
+                    &ffmpeg,
+                    FfmpegInput {
+                        path: &video_input,
+                        timestamp_offset: video_timestamp_offset.as_deref(),
+                        demuxer: video_demuxer,
+                    },
+                    audio_input.as_deref().map(|path| FfmpegInput {
+                        path,
+                        timestamp_offset: audio_timestamp_offset.as_deref(),
+                        demuxer: audio_demuxer,
+                    }),
+                    timestamp_policy,
+                    SubtitleOutput {
+                        input: None,
+                        embed: false,
+                        sidecar: None,
+                        format: subtitle_format,
+                        metadata: None,
+                        align_to_video_start: false,
+                    },
+                    &output_part,
+                    &mut abort,
+                )
+                .await
+            }
+            result => result,
+        };
+        match mux_result {
+            Ok(ManifestMuxOutcome::Finished) => {}
+            Ok(ManifestMuxOutcome::Paused) => return Ok(ManifestOutcome::Paused),
+            Ok(ManifestMuxOutcome::Aborted) => return Ok(ManifestOutcome::Aborted),
+            Err(error @ ManifestRunError::Unsupported(_)) => {
+                if let Some(sidecar) = subtitle_sidecar.as_deref() {
+                    remove_regular_file_if_present(sidecar)
+                        .await
+                        .map_err(ManifestRunError::Failed)?;
+                }
+                subtitle_sidecar = None;
+                remove_regular_file_if_present(&output_part)
+                    .await
+                    .map_err(ManifestRunError::Failed)?;
+                if destination_parts {
+                    cleanup_static_destination_parts_after_fallback(
+                        &tracks,
+                        staging,
+                        &job.dest,
+                        job.item_id,
+                        video_dir,
+                        audio_dir,
+                    )
+                    .await?;
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
         }
     }
 
@@ -8043,7 +8200,7 @@ async fn run_ffmpeg_with_offsets_timeout(
     let log = stderr_task.await.unwrap_or_default();
     if !status.success() {
         if subtitles.input.is_some() && subtitle_mux_unsupported(&log) {
-            return Err(ManifestRunError::Unsupported(
+            return Err(ManifestRunError::UnsupportedSubtitleMux(
                 "The selected subtitle format is not supported by the native finalizer".to_string(),
             ));
         }

@@ -389,14 +389,14 @@ pub(crate) fn selection_filter_config(
         .join(", ");
     serde_json::json!({
         "extractor": {
-            "metadata-url": "_url"
-        },
-        "file-filter": [
-            filter.to_filter_expr(),
-            format!(
-                "std.hashlib.sha256(urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
-            )
-        ]
+            "metadata-url": "_url",
+            "file-filter": [
+                filter.to_filter_expr(),
+                format!(
+                    "std.hashlib.sha256(urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
+                )
+            ]
+        }
     })
 }
 

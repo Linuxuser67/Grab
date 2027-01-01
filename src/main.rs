@@ -36,6 +36,7 @@ mod manifest_plan;
 mod manifest_publish;
 mod manifest_recovery;
 mod manifest_runner;
+mod manifest_transmux;
 mod manifest_types;
 mod manifest_writer;
 mod media_types;

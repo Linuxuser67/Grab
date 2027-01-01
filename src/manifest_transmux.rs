@@ -876,14 +876,8 @@ pub(crate) mod synthetic_mpeg_h {
         let mut samples = Vec::with_capacity(sample_count);
         for index in 0..sample_count {
             let dts = i64::try_from(index).expect("sample index fits i64") * 1024;
-            let sample = Sample::new(
-                payload.clone(),
-                Some(dts),
-                Some(dts),
-                Some(1024),
-                true,
-            )
-            .expect("valid MPEG-H fixture timing");
+            let sample = Sample::new(payload.clone(), Some(dts), Some(dts), Some(1024), true)
+                .expect("valid MPEG-H fixture timing");
             mux.feed(
                 MuxInput::Sample {
                     track: mpeg_h_id,
@@ -964,8 +958,7 @@ mod mpeg_h_audio_tests {
         let directory = tempfile::tempdir().expect("create MPEG-H fixture directory");
         let input = directory.path().join("audio.ts");
         let output = directory.path().join("mpeg-h.mp4");
-        let (ts, expected_samples) =
-            synthetic_mpeg_h::mpeg_h_ts(3, true);
+        let (ts, expected_samples) = synthetic_mpeg_h::mpeg_h_ts(3, true);
         tokio::fs::write(&input, ts)
             .await
             .expect("write MPEG-H TS fixture");
@@ -1004,9 +997,7 @@ mod mpeg_h_audio_tests {
         );
         let mpeg_h_id = mpeg_h_tracks[0].track_id;
         assert!(
-            samples
-                .iter()
-                .all(|(track_id, _)| *track_id == mpeg_h_id),
+            samples.iter().all(|(track_id, _)| *track_id == mpeg_h_id),
             "samples from non-MPEG-H tracks must not be copied into the audio input"
         );
         let extracted_samples = samples

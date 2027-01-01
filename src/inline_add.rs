@@ -36,6 +36,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Default)]
 struct PublicHostLeaseScope {
@@ -3704,6 +3705,7 @@ struct UrlControls {
     url_entry: gtk4::Entry,
     spinner_paintable: adw::SpinnerPaintable,
     select_files_btn: gtk4::Button,
+    select_files_spinner: gtk4::Spinner,
     add_btn: gtk4::Button,
     action_revealer: gtk4::Revealer,
     cancel_btn: gtk4::Button,
@@ -3810,6 +3812,7 @@ fn build_url_controls() -> UrlControls {
         url_entry,
         spinner_paintable,
         select_files_btn,
+        select_files_spinner,
         add_btn,
         action_revealer,
         cancel_btn,
@@ -3825,6 +3828,7 @@ fn build_video_preview(
     spinner_paintable: adw::SpinnerPaintable,
     action_revealer: &gtk4::Revealer,
     select_files_btn: &gtk4::Button,
+    select_files_spinner: &gtk4::Spinner,
     add_btn: &gtk4::Button,
     public_host_leases: PublicHostLeases,
 ) -> (
@@ -5985,6 +5989,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
         url_entry,
         spinner_paintable,
         select_files_btn,
+        select_files_spinner,
         add_btn,
         action_revealer,
         cancel_btn,
@@ -5999,6 +6004,7 @@ pub fn build_add_card(manager: Rc<DownloadManager>) -> AddCard {
             spinner_paintable,
             &action_revealer,
             &select_files_btn,
+            &select_files_spinner,
             &add_btn,
             Rc::clone(&public_host_leases),
         );

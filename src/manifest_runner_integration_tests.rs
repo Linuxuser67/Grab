@@ -9674,6 +9674,7 @@ segment.m4s
     let (complete_ready, complete_rx) = tokio::sync::oneshot::channel();
 
     let result = fetch_hls_resources_incrementally(IncrementalHlsFetch {
+        track: crate::manifest_destination::TrackKind::Video,
         client: &client,
         resource_retry_client: None,
         origin_context: None,

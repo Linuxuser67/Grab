@@ -352,9 +352,7 @@ impl fmt::Display for ManifestRunError {
             Self::Unsupported(message)
             | Self::UnsupportedSubtitleMux(message)
             | Self::Retryable(message)
-            | Self::Failed(message) => {
-                message
-            }
+            | Self::Failed(message) => message,
         };
         formatter.write_str(message)
     }
@@ -3838,9 +3836,7 @@ async fn run_incremental_hls_vod(
     })?;
     let mut subtitle_mux_recovered = false;
     let mux_outcome = match ffmpeg_result {
-        Ok(Err(error))
-            if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) =>
-        {
+        Ok(Err(error)) if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) => {
             tracing::warn!(
                 item_id = job.item_id,
                 error = %error,
@@ -4514,9 +4510,7 @@ async fn finalize_manifest_download(
         )
         .await;
         let mux_result = match mux_result {
-            Err(error)
-                if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) =>
-            {
+            Err(error) if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) => {
                 tracing::warn!(
                     item_id = job.item_id,
                     error = %error,

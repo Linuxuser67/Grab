@@ -1369,7 +1369,10 @@ impl DownloadManager {
                         item.set_detail(
                             gettext("{pct}% ({amounts}) • {speed} • About {eta} left{filter}{up}")
                                 .replace("{pct}", &((fraction * 100.0) as u64).to_string())
-                                .replace("{amounts}", &format_amounts(downloaded, byte_total, estimated))
+                                .replace(
+                                    "{amounts}",
+                                    &format_amounts(downloaded, byte_total, estimated),
+                                )
                                 .replace("{speed}", &speed)
                                 .replace("{eta}", &eta)
                                 .replace("{filter}", &st.sel_suffix)

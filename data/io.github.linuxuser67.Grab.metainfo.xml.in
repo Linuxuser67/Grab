@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.11" type="development" date="2027-01-01">
+      <description>
+        <ul>
+          <li>Supported finite, clear, single-init HLS fMP4 subtitle renditions are assembled into standalone MP4 inputs for FFmpeg. Subtitle-specific mux failures retry without captions while retaining the assembled subtitle as a sidecar where supported.</li>
+          <li>Progress details no longer show fetched-resource counters. Internal counts remain for accurate percentages, rendition aggregation, and ETA; byte progress, speed, and ETA remain visible.</li>
+          <li>The gallery picker no longer shows enumeration progress or item counters. Empty streamed JSONL results fall back to bounded document-mode enumeration so extractor failures are not silently reported as empty collections.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.10" type="development" date="2027-01-01">
       <description>
         <ul>

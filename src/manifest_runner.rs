@@ -3354,12 +3354,12 @@ async fn run_incremental_hls_vod(
     let video: Arc<HlsPlan> = Arc::from(video);
     let audio: Option<Arc<HlsPlan>> = audio.map(Arc::from);
     let mut subtitle: Option<Arc<HlsPlan>> = subtitle.map(Arc::from);
-    register_manifest_track_progress(&tx, TrackKind::Video, video.resources.len());
+    register_manifest_track_progress(tx, TrackKind::Video, video.resources.len());
     if let Some(audio_plan) = audio.as_deref() {
-        register_manifest_track_progress(&tx, TrackKind::Audio, audio_plan.resources.len());
+        register_manifest_track_progress(tx, TrackKind::Audio, audio_plan.resources.len());
     }
     if let Some(subtitle_plan) = subtitle.as_deref() {
-        register_manifest_track_progress(&tx, TrackKind::Subtitles, subtitle_plan.resources.len());
+        register_manifest_track_progress(tx, TrackKind::Subtitles, subtitle_plan.resources.len());
     }
     let video_playlist = video_dir.join("local.m3u8");
     let audio_playlist = audio.as_ref().map(|_| audio_dir.join("local.m3u8"));
@@ -3522,7 +3522,7 @@ async fn run_incremental_hls_vod(
                         );
                         complete_skipped_hls_subtitle_progress(
                             subtitle.as_deref(),
-                            &tx,
+                            tx,
                             downloaded.as_ref(),
                         );
                         subtitle = None;
@@ -3537,7 +3537,7 @@ async fn run_incremental_hls_vod(
                         );
                         complete_skipped_hls_subtitle_progress(
                             subtitle.as_deref(),
-                            &tx,
+                            tx,
                             downloaded.as_ref(),
                         );
                         subtitle = None;
@@ -3551,7 +3551,7 @@ async fn run_incremental_hls_vod(
                         );
                         complete_skipped_hls_subtitle_progress(
                             subtitle.as_deref(),
-                            &tx,
+                            tx,
                             downloaded.as_ref(),
                         );
                         subtitle = None;
@@ -5440,7 +5440,6 @@ async fn fetch_resources_with_stop_and_retry(
     let result = {
         let jobs = futures_util::stream::iter(resources.into_iter().map(|resource| {
             let directory = directory.to_path_buf();
-            let progress = progress;
             let completed = Arc::clone(&completed);
             async move {
                 let result = fetch_resource(

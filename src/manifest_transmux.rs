@@ -5,7 +5,7 @@
 //! writes them into a progressive MP4 without decoding subtitle payloads.
 
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 

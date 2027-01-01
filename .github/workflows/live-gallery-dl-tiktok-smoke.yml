@@ -1,0 +1,28 @@
+name: Live gallery-dl TikTok profile smoke
+
+on:
+  push:
+    branches:
+      - smoke/gallery-dl-tiktok-lolabunnyz
+
+permissions:
+  contents: read
+
+jobs:
+  live-profile:
+    runs-on: ubuntu-latest
+    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
+    timeout-minutes: 45
+    steps:
+      - name: Install system dependencies
+        run: dnf install -y git gcc pkg-config gtk4-devel libadwaita-devel libsecret-devel gettext meson ninja-build appstream desktop-file-utils python3 python3-pip python3-requests ffmpeg-free xorg-x11-server-Xvfb
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Fetch locked Rust dependencies
+        run: cargo fetch --locked
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Install latest stable gallery-dl and run Grab TikTok probe and full picker enumeration
+        run: cargo test --locked --bin grab live_tiktok_profile_smoke -- --ignored --nocapture --test-threads=1

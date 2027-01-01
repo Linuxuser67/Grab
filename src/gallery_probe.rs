@@ -2781,3 +2781,87 @@ mod collection_title_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod live_tiktok_profile_smoke {
+    use super::*;
+
+    const PROFILE_URL: &str = "https://www.tiktok.com/@lolabunnyz";
+
+    /// Exercises Grab's real latest-binary installer, probe, and complete
+    /// streamed picker enumeration against a public TikTok profile.
+    #[tokio::test]
+    #[ignore = "live external-network smoke test; run explicitly in CI"]
+    async fn latest_gallery_dl_probes_and_enumerates_lolabunnyz() {
+        let tool = crate::gallery_tools::install_gallerydl()
+            .await
+            .expect("Grab must install and checksum-verify the latest stable gallery-dl binary");
+        let version = crate::gallery_tools::gallerydl_display_version(&tool)
+            .await
+            .expect("the installed gallery-dl binary must report its version");
+        println!("gallery_dl_version={version}");
+
+        let preview = probe_gallery_with_proxy(&tool, PROFILE_URL, GalleryProbeOptions::default())
+            .await
+            .expect("Grab's gallery probe must complete")
+            .expect("latest gallery-dl must recognize the public TikTok profile");
+        assert!(!preview.is_empty(), "the gallery probe returned no media");
+        println!("probe_preview_items={}", preview.len());
+
+        let (items_tx, mut items_rx) =
+            tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let collector = tokio::spawn(async move {
+            let mut count = 0usize;
+            let mut videos = 0usize;
+            let mut images = 0usize;
+            let mut sample = Vec::new();
+
+            while let Some(item) = items_rx.recv().await {
+                count += 1;
+                match GalleryContent::from_extension(&item.extension) {
+                    GalleryContent::Video => videos += 1,
+                    GalleryContent::Image => images += 1,
+                    GalleryContent::Unknown => {}
+                }
+                if sample.len() < 10 {
+                    sample.push(item.filename);
+                }
+            }
+
+            (count, videos, images, sample)
+        });
+
+        let count = tokio::time::timeout(
+            std::time::Duration::from_secs(30 * 60),
+            enumerate_gallery_files_streamed(
+                &tool,
+                PROFILE_URL,
+                None,
+                None,
+                crate::gallery_argv::GalleryFilter::All,
+                items_tx,
+            ),
+        )
+        .await
+        .expect("full TikTok profile enumeration exceeded 30 minutes")
+        .expect("Grab's streamed picker enumeration must complete");
+
+        let (received, videos, images, sample) = collector
+            .await
+            .expect("the picker item collector must not panic");
+        assert_eq!(
+            count, received,
+            "Grab's reported enumeration count must match delivered picker items"
+        );
+        assert!(
+            count > 0,
+            "latest gallery-dl produced no selectable items for the TikTok profile"
+        );
+
+        let other = count - videos - images;
+        println!(
+            "picker_enumeration_items={count} videos={videos} images={images} other={other}"
+        );
+        println!("first_picker_filenames={sample:?}");
+    }
+}

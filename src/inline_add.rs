@@ -1635,7 +1635,7 @@ fn set_submit_action(step: &VideoStep) {
 /// The tick submits the URL; while looking up it morphs into a spinner in
 /// place (browser-address-bar style); once the URL-row actions appear beside
 /// the entry — or the preview block shows an error/tools recovery action —
-/// the entry carries no icon. Collections replace the circular button with
+/// the entry carries no icon. Collections replace the icon button with
 /// an arrow inside the entry that queues every item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryIcon {
@@ -2002,7 +2002,6 @@ fn show_manifest_ready(
     step.action_revealer.set_visible(true);
     step.action_revealer.set_reveal_child(true);
     step.add_btn.set_icon_name("");
-    step.add_btn.remove_css_class("circular");
     step.add_btn
         .set_tooltip_text(Some(&gettext("Add download")));
     step.add_btn
@@ -2112,7 +2111,6 @@ fn show_video_ready(v: &VideoStep) {
     v.action_revealer.set_reveal_child(true);
     v.select_files_btn.set_visible(false);
     v.add_btn.set_icon_name("");
-    v.add_btn.remove_css_class("circular");
     v.add_btn.set_tooltip_text(Some(&gettext("Add download")));
     v.add_btn
         .update_property(&[gtk4::accessible::Property::Label(&gettext("Add download"))]);
@@ -3499,7 +3497,6 @@ fn show_video_playlist(
     };
     v.add_btn.set_label("");
     v.add_btn.set_icon_name("object-select-symbolic");
-    v.add_btn.add_css_class("circular");
     v.add_btn.set_tooltip_text(Some(&queue_label));
     v.add_btn
         .update_property(&[gtk4::accessible::Property::Label(&queue_label)]);
@@ -3753,7 +3750,7 @@ fn build_url_controls() -> UrlControls {
     // the entry's own frame clock.
     let spinner_paintable = adw::SpinnerPaintable::new(Some(&url_entry));
     // Multi-file collections expose two actions: a text Select files button
-    // followed by the circular Queue all button. Single-media results hide
+    // followed by the Queue all button. Single-media results hide
     // Select files and turn the latter into the normal labeled Add action.
     let select_files_btn = gtk4::Button::builder()
         .label(gettext("Select files"))
@@ -3768,7 +3765,7 @@ fn build_url_controls() -> UrlControls {
     let add_btn = gtk4::Button::builder()
         .icon_name("object-select-symbolic")
         .tooltip_text(gettext("Queue all files"))
-        .css_classes(["suggested-action", "circular"])
+        .css_classes(["suggested-action"])
         .valign(gtk4::Align::Center)
         .build();
     add_btn.update_property(&[gtk4::accessible::Property::Label(&gettext(
@@ -5735,7 +5732,6 @@ fn wire_url_entry(
                 step2.select_files_btn.set_label(&gettext("Select files"));
                 step2.add_btn.set_label("");
                 step2.add_btn.set_icon_name("object-select-symbolic");
-                step2.add_btn.add_css_class("circular");
                 step2
                     .add_btn
                     .set_tooltip_text(Some(&gettext("Queue all files")));
@@ -6714,7 +6710,6 @@ fn show_gallery_ready(v: &VideoStep, card: crate::gallery_card::GalleryCard, tit
     v.select_files_btn.set_visible(true);
     v.add_btn.set_label("");
     v.add_btn.set_icon_name("object-select-symbolic");
-    v.add_btn.add_css_class("circular");
     v.add_btn
         .set_tooltip_text(Some(&gettext("Queue all files")));
     v.add_btn

@@ -3350,9 +3350,9 @@ async fn run_incremental_hls_vod(
         manifest_storage_error("Could not persist the empty HLS output part", error)
     })?;
 
-    let video = Arc::from(video);
-    let audio = audio.map(Arc::from);
-    let mut subtitle = subtitle.map(Arc::from);
+    let video: Arc<HlsPlan> = Arc::from(video);
+    let audio: Option<Arc<HlsPlan>> = audio.map(Arc::from);
+    let mut subtitle: Option<Arc<HlsPlan>> = subtitle.map(Arc::from);
     register_manifest_track_progress(&tx, TrackKind::Video, video.resources.len());
     if let Some(audio_plan) = audio.as_deref() {
         register_manifest_track_progress(&tx, TrackKind::Audio, audio_plan.resources.len());

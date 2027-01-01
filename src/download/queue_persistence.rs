@@ -44,20 +44,26 @@ pub(super) struct QueuePersistWarningState {
 
 impl QueuePersistWarningState {
     /// Returns true only when a failed write starts a new warning episode.
-    pub(super) fn record_result(&self, persisted: bool) -> bool {
+    pub(super) fn record_failure(&self) -> bool {
         let mut state = self
             .inner
             .lock()
             .expect("queue persistence warning mutex poisoned");
-        if persisted {
-            *state = QueuePersistWarningEpisode::Inactive;
-            false
-        } else if matches!(*state, QueuePersistWarningEpisode::Inactive) {
+        if matches!(*state, QueuePersistWarningEpisode::Inactive) {
             *state = QueuePersistWarningEpisode::AwaitingNotification;
             true
         } else {
             false
         }
+    }
+
+    /// A successful save ends the warning episode.
+    pub(super) fn record_success(&self) {
+        *self
+            .inner
+            .lock()
+            .expect("queue persistence warning mutex poisoned") =
+            QueuePersistWarningEpisode::Inactive;
     }
 
     /// Claim at most one notification for the current failure episode.
@@ -75,11 +81,6 @@ impl QueuePersistWarningState {
             false
         }
     }
-}
-
-/// Track the latest queue persistence warning state before the window callback exists.
-pub(super) fn set_pending_queue_persist_warning(pending: &std::cell::Cell<bool>, active: bool) {
-    pending.set(active);
 }
 
 pub(super) fn next_queue_write_seq() -> u64 {
@@ -869,7 +870,7 @@ mod queue_persist_warning_tests {
     fn queue_warning_state_coalesces_notifications_and_rejects_stale_events() {
         let state = super::QueuePersistWarningState::default();
         assert!(
-            state.record_result(false),
+            state.record_failure(),
             "the first failed save must start a warning episode"
         );
         assert!(
@@ -881,19 +882,16 @@ mod queue_persist_warning_tests {
             "callback setup and event delivery must not show duplicate toasts"
         );
         assert!(
-            !state.record_result(false),
+            !state.record_failure(),
             "repeated failures must remain coalesced"
         );
-        assert!(
-            !state.record_result(true),
-            "a successful save resets the warning episode without a toast"
-        );
+        state.record_success();
         assert!(
             !state.claim_notification(),
             "a queued failure event must not show a stale toast after recovery"
         );
         assert!(
-            state.record_result(false),
+            state.record_failure(),
             "a later failure must start a fresh warning episode"
         );
         assert!(
@@ -902,30 +900,13 @@ mod queue_persist_warning_tests {
         );
     }
     #[test]
-    fn pending_queue_warning_is_cleared_when_a_save_recovers_before_window_setup() {
-        let pending = std::cell::Cell::new(false);
-        super::set_pending_queue_persist_warning(&pending, true);
-        assert!(
-            pending.get(),
-            "a failure before window setup must be retained"
-        );
-        super::set_pending_queue_persist_warning(&pending, false);
-        assert!(
-            !pending.get(),
-            "a successful save must clear a warning that has not been displayed"
-        );
-    }
-    #[test]
     fn queued_failure_is_discarded_when_a_write_recovers_before_delivery() {
         let state = super::QueuePersistWarningState::default();
         assert!(
-            state.record_result(false),
+            state.record_failure(),
             "first failure starts an episode"
         );
-        assert!(
-            !state.record_result(true),
-            "successful persistence must reset the episode"
-        );
+        state.record_success();
         assert!(
             !state.claim_notification(),
             "a queued failure event must not notify after recovery"

@@ -829,7 +829,10 @@ mod queue_persist_warning_tests {
     fn pending_queue_warning_is_cleared_when_a_save_recovers_before_window_setup() {
         let pending = std::cell::Cell::new(false);
         super::set_pending_queue_persist_warning(&pending, true);
-        assert!(pending.get(), "a failure before window setup must be retained");
+        assert!(
+            pending.get(),
+            "a failure before window setup must be retained"
+        );
         super::set_pending_queue_persist_warning(&pending, false);
         assert!(
             !pending.get(),

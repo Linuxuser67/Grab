@@ -1503,6 +1503,7 @@ segment-2.ts
     let fetch_downloaded = Arc::clone(&downloaded);
     let fetch_task = tokio::spawn(async move {
         fetch_hls_resources_incrementally(IncrementalHlsFetch {
+            track: TrackKind::Video,
             client: &fetch_client,
             resource_retry_client: None,
             origin_context: None,

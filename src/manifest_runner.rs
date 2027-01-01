@@ -195,8 +195,8 @@ fn ensure_manifest_mux_spaces(
     ensure_manifest_mux_space(destination_dir, staged_bytes)
 }
 
-/// Repackage an assembled HLS fMP4 subtitle with the finalized MP4 using transmux.
-async fn merge_fmp4_subtitle_into_mp4(
+/// Repackage an assembled HLS fMP4 WVTT subtitle with the finalized MP4 using transmux.
+async fn merge_wvtt_subtitle_into_mp4(
     output: &Path,
     subtitle: &Path,
     owned_output: Option<std::fs::File>,
@@ -225,7 +225,7 @@ async fn merge_fmp4_subtitle_into_mp4(
         || subtitle_metadata.len() == 0
     {
         return Err(ManifestRunError::Failed(
-            "The assembled HLS fMP4 subtitle is not a regular, non-empty file".to_string(),
+            "The assembled HLS fMP4 WVTT subtitle is not a regular, non-empty file".to_string(),
         ));
     }
     let required_bytes = output_metadata
@@ -242,7 +242,7 @@ async fn merge_fmp4_subtitle_into_mp4(
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     ensure_manifest_mux_space(output_dir, required_bytes)?;
-    crate::manifest_transmux::merge_mp4_with_fmp4_subtitle(output, subtitle, output, owned_output)
+    crate::manifest_transmux::merge_mp4_with_wvtt_subtitle(output, subtitle, output, owned_output)
         .await
         .map_err(ManifestRunError::Failed)
 }
@@ -3726,10 +3726,27 @@ async fn run_incremental_hls_vod(
     );
     let embed_subtitles = subtitle_input.is_some()
         && embed_manifest_subtitles(job.embed_subs, output_container, output_subtitle_format);
-    let transmux_fmp4_subtitle = subtitle_input.is_some()
-        && output_container == ManifestContainer::Mp4
+    let transmux_fmp4_subtitle = if output_container == ManifestContainer::Mp4
         && output_subtitle_format == SubtitleFormat::Fmp4
-        && embed_subtitles;
+        && embed_subtitles
+    {
+        match subtitle_input.as_deref() {
+            Some(path) => match crate::manifest_transmux::is_wvtt_subtitle_input(path).await {
+                Ok(is_wvtt) => is_wvtt,
+                Err(error) => {
+                    tracing::warn!(
+                        item_id = job.item_id,
+                        error = %error,
+                        "could not identify HLS fMP4 subtitle entry; keeping FFmpeg as the muxer"
+                    );
+                    false
+                }
+            },
+            None => false,
+        }
+    } else {
+        false
+    };
     let mut subtitle_sidecar = subtitle_input
         .as_ref()
         .filter(|_| !embed_subtitles)
@@ -4126,7 +4143,7 @@ async fn run_incremental_hls_vod(
     if transmux_fmp4_subtitle {
         let subtitle_path = subtitle_input.as_deref().ok_or_else(|| {
             ManifestRunError::Failed(
-                "The assembled HLS fMP4 subtitle input disappeared".to_string(),
+                "The assembled HLS fMP4 WVTT subtitle input disappeared".to_string(),
             )
         })?;
         let owned_output = crate::manifest_destination::open_owned_part_async(
@@ -4139,7 +4156,7 @@ async fn run_incremental_hls_vod(
         .map_err(ManifestRunError::Failed)?
         .into_std()
         .await;
-        merge_fmp4_subtitle_into_mp4(&part_path, subtitle_path, Some(owned_output)).await?;
+        merge_wvtt_subtitle_into_mp4(&part_path, subtitle_path, Some(owned_output)).await?;
     }
 
     // End any complete-remux metadata/sidecar borrows before moving them
@@ -4616,10 +4633,27 @@ async fn finalize_manifest_download(
     // being decoded to SRT or converted to mov_text.
     let embed_subtitles =
         embed_manifest_subtitles(job.embed_subs, output_container, subtitle_format);
-    let transmux_fmp4_subtitle = subtitle_input.is_some()
-        && output_container == ManifestContainer::Mp4
+    let transmux_fmp4_subtitle = if output_container == ManifestContainer::Mp4
         && subtitle_format == SubtitleFormat::Fmp4
-        && embed_subtitles;
+        && embed_subtitles
+    {
+        match subtitle_input.as_deref() {
+            Some(path) => match crate::manifest_transmux::is_wvtt_subtitle_input(path).await {
+                Ok(is_wvtt) => is_wvtt,
+                Err(error) => {
+                    tracing::warn!(
+                        item_id = job.item_id,
+                        error = %error,
+                        "could not identify HLS fMP4 subtitle entry; keeping FFmpeg as the muxer"
+                    );
+                    false
+                }
+            },
+            None => false,
+        }
+    } else {
+        false
+    };
     let has_precreated_subtitle_sidecar = precreated_subtitle_sidecar.is_some();
     let mut subtitle_sidecar = precreated_subtitle_sidecar.or_else(|| {
         if subtitle_input.is_some() && !embed_subtitles {
@@ -4835,10 +4869,10 @@ async fn finalize_manifest_download(
     if transmux_fmp4_subtitle {
         let subtitle_path = subtitle_input.as_deref().ok_or_else(|| {
             ManifestRunError::Failed(
-                "The assembled HLS fMP4 subtitle input disappeared".to_string(),
+                "The assembled HLS fMP4 WVTT subtitle input disappeared".to_string(),
             )
         })?;
-        merge_fmp4_subtitle_into_mp4(&output_part, subtitle_path, None).await?;
+        merge_wvtt_subtitle_into_mp4(&output_part, subtitle_path, None).await?;
     }
 
     // Validate and size the muxed file before the delivery commit. After the

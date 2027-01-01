@@ -1123,13 +1123,11 @@ fn collection_progress_is_indeterminate(owner: &DownloadItem) -> bool {
         && owner.status() == DownloadStatus::Downloading
 }
 
-fn collection_file_progress_should_pulse(
-    _status: DownloadStatus,
-    _progress: f64,
-) -> bool {
+fn collection_file_progress_should_pulse(_status: DownloadStatus, _progress: f64) -> bool {
     false
 }
 
+#[cfg(test)]
 fn collection_file_progress_tick(status: DownloadStatus, _progress: f64) -> PulseTick {
     if status == DownloadStatus::Done {
         PulseTick::Stop

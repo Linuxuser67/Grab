@@ -623,6 +623,7 @@ fn clear_untrusted_optional_hls_subtitle(
 
 #[derive(Debug)]
 struct LiveHlsTrack {
+    track_kind: TrackKind,
     /// Effective post-redirect playlist URL used for resource resolution and polling.
     playlist_url: Url,
     inherited_variables: Box<[(String, String)]>,

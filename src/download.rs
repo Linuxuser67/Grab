@@ -3435,11 +3435,24 @@ impl DownloadManager {
             self.changed();
             return;
         }
+        // Gallery-dl may still be resolving tools or staging browser cookies.
+        // That worker owns a running slot even though its row remains Queued.
+        let gallery_was_preparing = self.find(id).is_some_and(|item| {
+            item.is_gallery()
+                && item.status() == DownloadStatus::Queued
+                && self.running.borrow().contains_key(&id)
+        });
         // Non-live downloads retain their existing preserve-partials behavior.
         if !self.stop_engine(id, crate::video::StopIntent::Finish) {
             return;
         }
         if let Some(item) = self.find(id) {
+            if gallery_was_preparing && item.status() == DownloadStatus::Queued {
+                // Do not leave the stopped preflight eligible for immediate restart.
+                item.set_status(DownloadStatus::Paused);
+                item.set_detail(gettext("Paused"));
+                self.finish_gallery_file_rows(id, DownloadStatus::Paused);
+            }
             if crate::torrent::is_torrent(&item.url()) {
                 crate::torrent::pause_download(id);
             }

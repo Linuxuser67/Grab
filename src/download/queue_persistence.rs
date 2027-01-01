@@ -45,7 +45,7 @@ impl QueuePersistWarningState {
         let mut state = self
             .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .expect("queue persistence warning mutex poisoned");
         if persisted {
             state.active = false;
             state.notification_claimed = false;
@@ -66,7 +66,7 @@ impl QueuePersistWarningState {
         let mut state = self
             .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .expect("queue persistence warning mutex poisoned");
         if state.active && !state.notification_claimed {
             state.notification_claimed = true;
             true

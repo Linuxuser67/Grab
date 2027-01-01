@@ -3621,14 +3621,40 @@ async fn run_incremental_hls_vod(
     };
 
     let output_container = manifest_output_container(&job.dest)?;
-    let subtitle_input = external_caption
-        .as_ref()
-        .map(|caption| caption.path.clone())
-        .or_else(|| {
-            subtitle
-                .as_ref()
-                .map(|_| hls_subtitle::playlist_path(staging))
-        });
+    let mut assembled_fmp4_subtitle_input = None;
+    if external_caption.is_none()
+        && subtitle_format == SubtitleFormat::Fmp4
+        && let Some(plan) = subtitle.as_deref()
+    {
+        match hls_subtitle::assemble_fmp4_input(&staging.join("subtitles"), plan).await {
+            Ok(Some(input)) => assembled_fmp4_subtitle_input = Some(input),
+            Ok(None) => {
+                tracing::warn!(
+                    item_id = job.item_id,
+                    "skipping an HLS fMP4 subtitle rendition whose layout cannot be assembled safely"
+                );
+                subtitle = None;
+                subtitle_language = None;
+                subtitle_metadata = None;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    item_id = job.item_id,
+                    error = %error,
+                    "skipping an HLS fMP4 subtitle rendition that could not be assembled"
+                );
+                subtitle = None;
+                subtitle_language = None;
+                subtitle_metadata = None;
+            }
+        }
+    }
+    let subtitle_input = match external_caption.as_ref() {
+        Some(caption) => Some(caption.path.clone()),
+        None if subtitle_format == SubtitleFormat::Fmp4 => assembled_fmp4_subtitle_input.clone(),
+        None if subtitle.is_some() => Some(hls_subtitle::playlist_path(staging)),
+        None => None,
+    };
     let output_subtitle_format = if external_caption.is_some() {
         SubtitleFormat::Text
     } else {
@@ -3901,7 +3927,11 @@ async fn run_incremental_hls_vod(
         subtitle_language = None;
         subtitle_metadata = None;
         external_caption = None;
-        subtitle_sidecar = None;
+        subtitle_sidecar = if output_subtitle_format == SubtitleFormat::Fmp4 {
+            ffmpeg_subtitle_input.clone()
+        } else {
+            None
+        };
     }
     if fetch_results
         .iter()
@@ -4276,6 +4306,16 @@ async fn finalize_manifest_download(
         Some(live_subtitle_sidecar)
     } else {
         match &tracks {
+            Tracks::Hls {
+                subtitle: Some(plan),
+                subtitle_format: SubtitleFormat::Fmp4,
+                ..
+            } if matches!(mode, ManifestFinalizationMode::PublishPreMuxedDestinationPart) => {
+                // Incremental HLS has already supplied the assembled MP4 to
+                // FFmpeg. The pre-muxed output must not assemble that input a
+                // second time; any preserved sidecar is passed separately.
+                None
+            }
             Tracks::Hls {
                 subtitle: Some(plan),
                 subtitle_format: SubtitleFormat::Fmp4,

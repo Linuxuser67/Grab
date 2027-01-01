@@ -394,7 +394,7 @@ pub(crate) fn selection_filter_config(
         "file-filter": [
             filter.to_filter_expr(),
             format!(
-                "std.hashlib.sha256(urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
+                "std.hashlib.sha256((urlsplit(_url).path + '\\0' + '&'.join(sorted(part for part in urlsplit(_url).query.split('&') if part and part.partition('=')[0].lower() not in ('access_token', 'auth', 'authorization', 'awsaccesskeyid', 'exp', 'expire', 'expires', 'expiry', 'googleaccessid', 'hdnea', 'hmac', 'jwt', 'key-pair-id', 'policy', 'se', 'sig', 'sign', 'signature', 'sp', 'sr', 'st', 'sv', 'token', 'x-expires', 'x-signature', 'x-tt-sig', 'x-tt-token') and not part.partition('=')[0].lower().startswith(('x-amz-', 'x-goog-', 'x-ms-')))) + '\\0' + filename + '\\0' + extension.lower()).encode()).hexdigest() in {{{hashes}}}"
             )
         ]
     })
@@ -1050,6 +1050,10 @@ mod tests {
             .as_str()
             .expect("identity predicate");
         assert!(expression.contains(&hash));
+        assert!(
+            expression.contains("std.hashlib.sha256(("),
+            "the complete identity string must be encoded before hashing"
+        );
         assert!(
             !expression.contains("urlsplit(_url).hostname"),
             "selection identity must not depend on which CDN serves the file"

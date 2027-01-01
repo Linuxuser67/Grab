@@ -8894,7 +8894,11 @@ fn manifest_live_progress_detail_hides_resource_counts_and_stays_indeterminate()
         "live progress must not invent a finite percentage or ETA, got: {detail}"
     );
     assert_eq!(item.progress(), 0.0, "live progress stays indeterminate");
-    assert_eq!(item.manifest_counts(), None, "live work has no finite block map");
+    assert_eq!(
+        item.manifest_counts(),
+        None,
+        "live work has no finite block map"
+    );
     assert!(
         manager.piece_bitmap(id).is_empty(),
         "live resources must not create a finite block map"

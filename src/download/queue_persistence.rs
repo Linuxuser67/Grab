@@ -25,6 +25,64 @@ static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(not(test))]
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
+/// One failure episode progresses from pending notification to notified,
+/// and a successful save returns it to inactive.
+#[derive(Clone, Copy, Default)]
+enum QueuePersistWarningEpisode {
+    #[default]
+    Inactive,
+    AwaitingNotification,
+    Notified,
+}
+
+/// Shared state makes recovery and notification claiming atomic, so a delayed
+/// main-context event cannot report a failure after a successful save.
+#[derive(Default)]
+pub(super) struct QueuePersistWarningState {
+    inner: std::sync::Mutex<QueuePersistWarningEpisode>,
+}
+
+impl QueuePersistWarningState {
+    /// Returns true only when a failed write starts a new warning episode.
+    pub(super) fn record_failure(&self) -> bool {
+        let mut state = self
+            .inner
+            .lock()
+            .expect("queue persistence warning mutex poisoned");
+        if matches!(*state, QueuePersistWarningEpisode::Inactive) {
+            *state = QueuePersistWarningEpisode::AwaitingNotification;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A successful save ends the warning episode.
+    pub(super) fn record_success(&self) {
+        *self
+            .inner
+            .lock()
+            .expect("queue persistence warning mutex poisoned") =
+            QueuePersistWarningEpisode::Inactive;
+    }
+
+    /// Claim at most one notification for the current failure episode.
+    /// A successful write invalidates any failure event not yet delivered
+    /// to the GLib main context.
+    pub(super) fn claim_notification(&self) -> bool {
+        let mut state = self
+            .inner
+            .lock()
+            .expect("queue persistence warning mutex poisoned");
+        if matches!(*state, QueuePersistWarningEpisode::AwaitingNotification) {
+            *state = QueuePersistWarningEpisode::Notified;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub(super) fn next_queue_write_seq() -> u64 {
     QUEUE_WRITE_SEQ.fetch_add(1, Ordering::Relaxed) + 1
 }
@@ -802,6 +860,53 @@ mod queue_size_budget_tests {
                 .done
                 .len(),
             65_536
+        );
+    }
+}
+
+#[cfg(test)]
+mod queue_persist_warning_tests {
+    #[test]
+    fn queue_warning_state_coalesces_notifications_and_rejects_stale_events() {
+        let state = super::QueuePersistWarningState::default();
+        assert!(
+            state.record_failure(),
+            "the first failed save must start a warning episode"
+        );
+        assert!(
+            state.claim_notification(),
+            "a current failure episode must be eligible for one toast"
+        );
+        assert!(
+            !state.claim_notification(),
+            "callback setup and event delivery must not show duplicate toasts"
+        );
+        assert!(
+            !state.record_failure(),
+            "repeated failures must remain coalesced"
+        );
+        state.record_success();
+        assert!(
+            !state.claim_notification(),
+            "a queued failure event must not show a stale toast after recovery"
+        );
+        assert!(
+            state.record_failure(),
+            "a later failure must start a fresh warning episode"
+        );
+        assert!(
+            state.claim_notification(),
+            "the fresh failure episode must notify again"
+        );
+    }
+    #[test]
+    fn queued_failure_is_discarded_when_a_write_recovers_before_delivery() {
+        let state = super::QueuePersistWarningState::default();
+        assert!(state.record_failure(), "first failure starts an episode");
+        state.record_success();
+        assert!(
+            !state.claim_notification(),
+            "a queued failure event must not notify after recovery"
         );
     }
 }

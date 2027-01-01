@@ -61,8 +61,9 @@ pub(crate) enum EngineMsg {
         track: crate::manifest_destination::TrackKind,
         planned: u64,
     },
-    /// Cumulative completion for one selected finite-manifest rendition.
-    /// Boxed so frequent progress events do not increase every engine message.
+    /// Finite manifests send cumulative per-track completion; live captures send
+    /// one completed-resource delta with a zero planned count. Boxed so frequent
+    /// events do not increase every engine message.
     ManifestResourceProgress(Box<ManifestResourceProgressEvent>),
     /// Restart-safe torrent accounting (sent on each poll tick; persistence is throttled by the pump).
     SeedProgress {

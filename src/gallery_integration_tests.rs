@@ -552,7 +552,7 @@ def selection_hash(url, filename):
         and not part.partition("=")[0].lower().startswith(("x-amz-", "x-goog-", "x-ms-"))
     )
     identity = (
-        (parsed.hostname or "") + "\0" + parsed.path + "\0" + "&".join(query)
+        parsed.path + "\0" + "&".join(query)
         + "\0" + stem + "\0" + extension.lstrip(".").lower()
     )
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()

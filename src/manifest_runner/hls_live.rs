@@ -513,8 +513,7 @@ async fn fetch_live_hls_resource_batch(
     resources: Vec<super::Resource>,
     directory: &Path,
     connections: usize,
-    tx: &tokio::sync::mpsc::UnboundedSender<super::EngineMsg>,
-    downloaded: &Arc<AtomicU64>,
+    progress: super::ManifestResourceProgressReporter<'_>,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<HashMap<String, Result<u64, super::ManifestRunError>>, crate::video::StopIntent> {
     use futures_util::StreamExt as _;
@@ -523,11 +522,18 @@ async fn fetch_live_hls_resource_batch(
         let jobs = futures_util::stream::iter(resources.into_iter().map(|resource| {
             let filename = resource.filename.clone();
             let directory = directory.to_path_buf();
-            let tx = tx.clone();
-            let downloaded = Arc::clone(downloaded);
             async move {
-                let result =
-                    super::fetch_resource(clients, resource, &directory, &tx, &downloaded).await;
+                let result = super::fetch_resource(
+                    clients,
+                    resource,
+                    &directory,
+                    progress.tx,
+                    progress.downloaded,
+                )
+                .await;
+                if result.is_ok() {
+                    progress.send_live_resource_completed();
+                }
                 (filename, result)
             }
         }))
@@ -540,7 +546,11 @@ async fn fetch_live_hls_resource_batch(
         }
     };
 
-    tx.send(super::progress_message(downloaded.load(Ordering::Relaxed)))
+    progress
+        .tx
+        .send(super::progress_message(
+            progress.downloaded.load(Ordering::Relaxed),
+        ))
         .ok();
     result
 }
@@ -1115,8 +1125,11 @@ async fn apply_live_hls_snapshot_step_inner(
                 unit_resources,
                 &track.directory,
                 connections,
-                tx,
-                downloaded,
+                super::ManifestResourceProgressReporter {
+                    track: track.track_kind,
+                    tx,
+                    downloaded,
+                },
                 abort,
             )
             .await

@@ -5395,6 +5395,20 @@ impl ManifestResourceProgressReporter<'_> {
             ))
             .ok();
     }
+
+    fn send_live_resource_completed(&self) {
+        self.tx
+            .send(EngineMsg::ManifestResourceProgress(Box::new(
+                crate::engine_msg::ManifestResourceProgressEvent {
+                    downloaded: self.downloaded.load(Ordering::Relaxed),
+                    track: self.track,
+                    completed: 1,
+                    planned: 0,
+                    counts_for_rate: false,
+                },
+            )))
+            .ok();
+    }
 }
 
 async fn fetch_resources_with_retry(
@@ -5450,11 +5464,13 @@ async fn fetch_resources_with_stop_and_retry(
                     progress.downloaded,
                 )
                 .await;
-                if result.is_ok()
-                    && let Some(total) = count_total
-                {
-                    let done = completed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-                    progress.send(done.min(total), total);
+                if result.is_ok() {
+                    if let Some(total) = count_total {
+                        let done = completed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+                        progress.send(done.min(total), total);
+                    } else {
+                        progress.send_live_resource_completed();
+                    }
                 }
                 result
             }

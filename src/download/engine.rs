@@ -123,6 +123,8 @@ struct PumpState {
     // Last byte total, retained across bytes-only messages so the fraction
     // does not blink; the flag marks a manifest estimate for the `~` prefix.
     last_total: Option<(u64, bool)>,
+    // Completed resources in an unbounded live capture; no final total exists.
+    live_manifest_resources: u64,
     // Independent cumulative resource totals for each selected manifest rendition.
     manifest_track_counts: [Option<(u64, u64)>; 3],
     // First worker progress sample per track is a resume baseline, not transfer velocity.
@@ -149,6 +151,7 @@ impl PumpState {
             last_seed_persist_at: Instant::now(),
             phase_owned: false,
             last_total: None,
+            live_manifest_resources: 0,
             manifest_track_counts: [None; 3],
             manifest_track_started: [false; 3],
             resource_rate: None,
@@ -233,6 +236,10 @@ fn record_manifest_resource_progress(
     counts_for_rate: bool,
 ) {
     if planned == 0 {
+        if st.live_manifest_resources == 0 {
+            item.set_progress(0.0);
+        }
+        st.live_manifest_resources = st.live_manifest_resources.saturating_add(completed);
         return;
     }
 
@@ -301,6 +308,16 @@ fn manifest_resource_label(completed: u64, planned: u64) -> String {
     )
     .replace("{completed}", &completed.to_string())
     .replace("{planned}", &planned.to_string())
+}
+
+/// Localized cumulative count for an unbounded live-manifest capture.
+fn manifest_live_resource_label(completed: u64) -> String {
+    ngettext(
+        "{count} resource fetched",
+        "{count} resources fetched",
+        u32::try_from(completed).unwrap_or(u32::MAX),
+    )
+    .replace("{count}", &completed.to_string())
 }
 
 /// Whether a pump iteration changed the row's visible state enough to
@@ -1327,6 +1344,20 @@ impl DownloadManager {
                 item.set_progress((downloaded as f64 / total as f64).clamp(0.0, 1.0));
             }
             item.set_detail(gettext("Seeding{up}").replace("{up}", &up_suffix));
+        } else if st.live_manifest_resources > 0 {
+            if !st.phase_owned {
+                item.set_detail(
+                    gettext("Live • {resources} • {done} • {speed}{filter}{up}")
+                        .replace(
+                            "{resources}",
+                            &manifest_live_resource_label(st.live_manifest_resources),
+                        )
+                        .replace("{done}", &fmt_bytes(downloaded))
+                        .replace("{speed}", &speed)
+                        .replace("{filter}", &st.sel_suffix)
+                        .replace("{up}", &up_suffix),
+                );
+            }
         } else {
             let counts = resources
                 .filter(|(_, planned)| *planned > 0)

@@ -5,7 +5,7 @@
 //! writes them into a progressive MP4 without decoding subtitle payloads.
 
 use std::collections::HashMap;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -334,18 +334,67 @@ fn drain_progressive(
     Ok(())
 }
 
-fn publish_remuxed_file(mut temporary: NamedTempFile, output: &Path) -> Result<(), String> {
+fn copy_remuxed_file_into(
+    mut temporary: NamedTempFile,
+    output: &Path,
+    mut destination: File,
+) -> Result<(), String> {
+    let opened = destination
+        .metadata()
+        .map_err(|error| format!("Could not inspect the opened MP4 output: {error}"))?;
+    if !opened.is_file() {
+        return Err("Opened MP4 output is not a regular file".to_string());
+    }
+    let current = std::fs::symlink_metadata(output)
+        .map_err(|error| format!("Could not recheck MP4 output identity: {error}"))?;
+    if current.file_type().is_symlink() || !current.is_file() {
+        return Err("MP4 output path is no longer a regular file".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if current.dev() != opened.dev() || current.ino() != opened.ino() {
+            return Err("MP4 output was replaced before remux publication".to_string());
+        }
+    }
+
+    let mut source = temporary
+        .reopen()
+        .map_err(|error| format!("Could not reopen remuxed MP4 bytes: {error}"))?;
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| format!("Could not seek remuxed MP4 bytes: {error}"))?;
+    destination
+        .set_len(0)
+        .and_then(|_| destination.seek(SeekFrom::Start(0)).map(|_| ()))
+        .map_err(|error| format!("Could not reset the owned MP4 output part: {error}"))?;
+    std::io::copy(&mut source, &mut destination)
+        .map_err(|error| format!("Could not replace owned MP4 output contents: {error}"))?;
+    destination
+        .sync_all()
+        .map_err(|error| format!("Could not flush the owned MP4 output part: {error}"))?;
+    Ok(())
+}
+
+fn publish_remuxed_file(
+    temporary: NamedTempFile,
+    output: &Path,
+    owned_output: Option<File>,
+) -> Result<(), String> {
     temporary
-        .as_file_mut()
+        .as_file()
         .sync_all()
         .map_err(|error| format!("Could not flush remuxed MP4: {error}"))?;
+
+    if let Some(destination) = owned_output {
+        return copy_remuxed_file_into(temporary, output, destination);
+    }
 
     match std::fs::symlink_metadata(output) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 return Err("MP4 remux output is not a regular, non-symlink file".to_string());
             }
-
             let mut options = OpenOptions::new();
             options.read(true).write(true);
             #[cfg(unix)]
@@ -353,49 +402,15 @@ fn publish_remuxed_file(mut temporary: NamedTempFile, output: &Path) -> Result<(
                 use std::os::unix::fs::OpenOptionsExt as _;
                 options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
             }
-            let mut destination = options
+            let destination = options
                 .open(output)
-                .map_err(|error| format!("Could not open the owned MP4 output part: {error}"))?;
-            let opened = destination
-                .metadata()
-                .map_err(|error| format!("Could not inspect the opened MP4 output: {error}"))?;
-            if !opened.is_file() {
-                return Err("Opened MP4 output is not a regular file".to_string());
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt as _;
-                let current = std::fs::symlink_metadata(output)
-                    .map_err(|error| format!("Could not recheck MP4 output identity: {error}"))?;
-                if current.file_type().is_symlink()
-                    || current.dev() != opened.dev()
-                    || current.ino() != opened.ino()
-                {
-                    return Err("MP4 output was replaced before remux publication".to_string());
-                }
-            }
-
-            let mut source = temporary
-                .reopen()
-                .map_err(|error| format!("Could not reopen remuxed MP4 bytes: {error}"))?;
-            source
-                .seek(SeekFrom::Start(0))
-                .map_err(|error| format!("Could not seek remuxed MP4 bytes: {error}"))?;
-            destination
-                .set_len(0)
-                .and_then(|_| destination.seek(SeekFrom::Start(0)).map(|_| ()))
-                .map_err(|error| format!("Could not reset the owned MP4 output part: {error}"))?;
-            std::io::copy(&mut source, &mut destination)
-                .map_err(|error| format!("Could not replace owned MP4 output contents: {error}"))?;
-            destination
-                .sync_all()
-                .map_err(|error| format!("Could not flush the owned MP4 output part: {error}"))?;
-            Ok(())
+                .map_err(|error| format!("Could not open MP4 remux output: {error}"))?;
+            copy_remuxed_file_into(temporary, output, destination)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => temporary
-            .persist(output)
+            .persist_noclobber(output)
             .map(|_| ())
-            .map_err(|error| format!("Could not publish remuxed MP4: {}", error.error)),
+            .map_err(|error| format!("Could not publish remuxed MP4 without overwriting: {}", error.error)),
         Err(error) => Err(format!("Could not inspect MP4 remux output: {error}")),
     }
 }
@@ -404,6 +419,7 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
     audio_video: &Path,
     subtitle: &Path,
     output: &Path,
+    owned_output: Option<File>,
 ) -> Result<(), String> {
     if audio_video == subtitle || subtitle == output {
         return Err(
@@ -534,7 +550,7 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
     mux.finish()
         .map_err(|error| format!("Could not finish progressive MP4 remux: {error}"))?;
     drain_progressive(&mut mux, &mut temporary, &mut append_offset)?;
-    publish_remuxed_file(temporary, output)
+    publish_remuxed_file(temporary, output, owned_output)
 }
 
 /// Merge an A/V MP4 and an assembled HLS fMP4 subtitle MP4 into one MP4.
@@ -542,12 +558,13 @@ pub(crate) async fn merge_mp4_with_fmp4_subtitle(
     audio_video: &Path,
     subtitle: &Path,
     output: &Path,
+    owned_output: Option<File>,
 ) -> Result<(), String> {
     let audio_video = audio_video.to_path_buf();
     let subtitle = subtitle.to_path_buf();
     let output = output.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        merge_mp4_with_fmp4_subtitle_blocking(&audio_video, &subtitle, &output)
+        merge_mp4_with_fmp4_subtitle_blocking(&audio_video, &subtitle, &output, owned_output)
     })
     .await
     .map_err(|error| format!("MP4 subtitle remux worker failed: {error}"))?
@@ -659,7 +676,7 @@ mod tests {
             .await
             .expect("write fragmented WVTT subtitle fixture");
 
-        super::merge_mp4_with_fmp4_subtitle(&av_path, &subtitle_path, &output_path)
+        super::merge_mp4_with_fmp4_subtitle(&av_path, &subtitle_path, &output_path, None)
             .await
             .expect("embed fMP4 subtitle in the MP4 output");
 

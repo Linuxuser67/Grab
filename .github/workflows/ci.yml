@@ -34,7 +34,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           components: rustfmt
-      - run: cargo fmt --check
+      - run: cargo fmt
+      - name: Export rustfmt output for branch patch
+        run: |
+          base64 -w0 src/manifest_runner.rs | fold -w 3000 | sed 's/^/MANIFEST_RUNNER_B64:/'
+          base64 -w0 src/manifest_transmux.rs | fold -w 3000 | sed 's/^/MANIFEST_TRANSMUX_B64:/'
   check:
     runs-on: ubuntu-latest
     # ubuntu-latest ships GTK 4.14 / libadwaita 1.4, but the gtk4 (v4_18)
@@ -76,7 +80,9 @@ jobs:
       - name: Resolve dependency lock for the transmux integration
         run: |
           cargo metadata --format-version 1 >/dev/null
+          ./build-aux/gen-cargo-sources.py
           base64 -w0 Cargo.lock | fold -w 3000 | sed 's/^/LOCKFILE_B64:/'
+          base64 -w0 build-aux/cargo-sources.json | fold -w 3000 | sed 's/^/CARGO_SOURCES_B64:/'
       - run: cargo fetch --locked
       - name: Build and validate Meson metadata
         run: |

@@ -202,9 +202,16 @@ pub async fn run_gallery_download_with_proxy(
         ),
         None => None,
     };
-    // Keep this guard alive until gallery-dl exits; its Drop removes the
-    // temporary filter file on success, failure, or cancellation.
-    let selection_config_guard = gallery_selection_config_file(job)?;
+    let selected_file_urls =
+        crate::gallery_argv::usable_selected_item_urls(job.selected_file_urls.as_deref());
+    // Direct item URLs need no identity filter. Keep this guard alive until
+    // gallery-dl exits; its Drop removes the temporary filter file on success,
+    // failure, or cancellation.
+    let selection_config_guard = if selected_file_urls.is_some() {
+        None
+    } else {
+        gallery_selection_config_file(job)?
+    };
     let mut argv = download_argv(
         tool,
         &job.page_url,
@@ -216,6 +223,7 @@ pub async fn run_gallery_download_with_proxy(
             speed_limit: job.speed_limit,
             range: job.range.as_deref(),
             selected_file_hashes: job.selected_file_hashes.as_deref(),
+            selected_file_urls,
             proxy,
             event_nonce: &event_nonce,
             login_config: login_config_guard.as_ref().map(|guard| guard.path()),
@@ -566,6 +574,7 @@ mod tests {
             speed_limit: None,
             range: None,
             selected_file_hashes: None,
+            selected_file_urls: None,
             file_rows: Vec::new(),
         };
         let result = run_gallery_download(&job, &tool, None, None, |_| {})
@@ -610,6 +619,7 @@ mod tests {
             speed_limit: None,
             range: None,
             selected_file_hashes: None,
+            selected_file_urls: None,
             file_rows: Vec::new(),
         };
         let updates = Arc::new(Mutex::new(Vec::<GalleryProgressUpdate>::new()));
@@ -713,6 +723,7 @@ mod tests {
             speed_limit: None,
             range: None,
             selected_file_hashes: None,
+            selected_file_urls: None,
             file_rows: Vec::new(),
         };
         let task =
@@ -772,6 +783,93 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runner_uses_selected_item_urls_without_re_enumerating_source() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("create selected-item fixture directory");
+        let tool = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("argv.log");
+        let script = r#"#!/bin/sh
+log="@LOG@"
+for arg in "$@"; do
+    printf '%s\n' "$arg" >> "$log"
+done
+dest=""
+previous=""
+after_separator=0
+for arg in "$@"; do
+    if [ "$previous" = "-D" ]; then dest="$arg"; fi
+    if [ "$after_separator" = "1" ]; then
+        name="${arg##*/}"
+        name="${name%%\?*}"
+        : > "$dest/$name"
+        printf '%s\n' "@GRAB:$GRAB_GALLERY_EVENT_NONCE:START:$dest/$name"
+        printf '%s\n' "@GRAB:$GRAB_GALLERY_EVENT_NONCE:DONE:$dest/$name"
+    fi
+    if [ "$arg" = "--" ]; then after_separator=1; fi
+    previous="$arg"
+done
+"#
+        .replace("@LOG@", &log.display().to_string());
+        std::fs::write(&tool, script).expect("write fake gallery-dl");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake gallery-dl executable");
+
+        let page_url = "http://127.0.0.1/profile";
+        let item_url = "http://127.0.0.1/media/selected.jpg?token=preview";
+        let selected_file_hashes = vec![crate::gallery_argv::file_selection_sha256(
+            item_url, "selected", "jpg",
+        )];
+        let job = GalleryJob {
+            item_id: 11,
+            page_url: page_url.to_string(),
+            referer: None,
+            title: "Selected".to_string(),
+            file_count: Some(1),
+            dest_dir: dir.path().to_path_buf(),
+            filter: GalleryFilter::All,
+            cookies_browser: "none".to_string(),
+            login: None,
+            speed_limit: None,
+            range: Some("2".to_string()),
+            selected_file_hashes: Some(selected_file_hashes),
+            selected_file_urls: Some(vec![item_url.to_string()]),
+            file_rows: Vec::new(),
+        };
+
+        let result = run_gallery_download(&job, &tool, None, None, |_| {})
+            .await
+            .expect("selected item download should complete");
+        assert_eq!(result.files_completed, 1);
+        assert!(dir.path().join("selected.jpg").is_file());
+
+        let argv = std::fs::read_to_string(&log).expect("read logged argv");
+        let argv: Vec<&str> = argv.lines().collect();
+        let separator = argv
+            .iter()
+            .position(|arg| *arg == "--")
+            .expect("argv must terminate options with --");
+        assert_eq!(
+            &argv[separator + 1..],
+            [item_url],
+            "download must submit the selected item URL, not the source page"
+        );
+        assert!(
+            !argv.contains(&"--range"),
+            "an exact item URL needs no positional range: {argv:?}"
+        );
+        assert!(
+            !argv.contains(&"--config-json"),
+            "an exact item URL must not re-enumerate with an identity filter: {argv:?}"
+        );
+        assert!(
+            !argv.contains(&page_url),
+            "the original source page must not be re-enumerated: {argv:?}"
+        );
+    }
+
     #[test]
     fn gallery_job_serializes() {
         // Queue store round-trip. item_id is #[serde(skip)]: restore assigns
@@ -789,6 +887,7 @@ mod tests {
             speed_limit: None,
             range: None,
             selected_file_hashes: None,
+            selected_file_urls: None,
             file_rows: Vec::new(),
         };
         let json = serde_json::to_string(&job).unwrap();

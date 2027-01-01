@@ -451,7 +451,19 @@ impl GalleryPickerStream {
                     })
             })
             .collect::<Vec<_>>();
-        self.grid.append_with_file_hashes(&titles, &file_hashes);
+        let file_urls = items
+            .iter()
+            .map(|item| {
+                item.extra
+                    .get("_gallery_dl_url")
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|url| crate::gallery_argv::usable_gallery_item_url(url))
+                    .map(str::to_string)
+            })
+            .collect::<Vec<_>>();
+        self.grid
+            .append_with_file_metadata(&titles, &file_hashes, &file_urls);
     }
 
     /// Stream finished: enable the action bar.
@@ -482,7 +494,9 @@ impl GalleryPickerStream {
 
 /// Gallery file picker as a right-sliding card page: one toggle cell per
 /// file (all on by default), mirroring the picker pages. The selection
-/// becomes a gallery-dl `--range` spec on the queued job.
+/// submits each row's own item URL when all selected rows carry usable direct
+/// HTTP(S) URLs, falling back to a gallery-dl `--range` spec on the original
+/// page otherwise.
 ///
 /// The grid arrives empty and fills from a streamed enumeration (see
 /// `GalleryPickerStream`); `None` means another picker page already owns
@@ -602,11 +616,10 @@ pub(crate) fn push_gallery_picker_page(
             if !add_btn.is_sensitive() {
                 return;
             }
-            // Selection is positional: the indices are computed against the
-            // enumeration snapshot and become a gallery-dl `--range` on the
-            // queued job. A gallery that gained files in between shifts that
-            // mapping. (Queueing the selected file URLs themselves would be
-            // the robust fix and needs a design decision.)
+            // Prefer the selected rows' own item URLs: they stay correct even
+            // if the gallery changed after enumeration. Any selected row
+            // without a usable direct URL falls back to the positional
+            // `--range` plus stable-identity path over the original page.
             let selected = grid.selected_indices();
             if selected.is_empty() {
                 error_caption.set_text(&gettext("Select at least one file"));
@@ -631,6 +644,7 @@ pub(crate) fn push_gallery_picker_page(
                 error_caption.set_visible(true);
                 return;
             }
+            let selected_file_urls = grid.selected_file_urls();
             // Disable while the enqueue runs: a second click would enqueue duplicates.
             add_btn.set_sensitive(false);
             let settings = manager.settings();
@@ -649,6 +663,7 @@ pub(crate) fn push_gallery_picker_page(
                 // fallback so restoring this entry cannot become full-gallery.
                 range: Some(range),
                 selected_file_hashes: Some(selected_file_hashes),
+                selected_file_urls,
                 file_rows: Vec::new(),
             };
             let manager = Rc::clone(&manager);

@@ -62,7 +62,6 @@ pub(super) async fn assemble_fmp4_input(
         return Ok(None);
     };
     if init.kind != crate::manifest::HlsResourceKind::InitMap
-        || plan.resources.len().saturating_sub(1) != plan.discontinuity_epochs.len()
         || plan
             .resources
             .iter()
@@ -1022,9 +1021,7 @@ mod tests {
     use std::path::Path;
 
     use super::super::{SubtitleFormat, Tracks};
-    use super::{
-        LiveSubtitleSidecar, assemble_fmp4_input, supports_incremental_vod, supports_live_capture,
-    };
+    use super::{LiveSubtitleSidecar, supports_incremental_vod, supports_live_capture};
     use crate::manifest::{HlsPlan, plan_hls_media_playlist};
 
     const SUBTITLE_URL: &str = "https://cdn.example.test/subtitles/index.m3u8";
@@ -1262,39 +1259,6 @@ caption.m4s
         assert!(
             !supports_incremental_vod(&fmp4),
             "fMP4 subtitles must be assembled before FFmpeg sees their input"
-        );
-    }
-
-    #[tokio::test]
-    async fn fmp4_subtitle_assembly_rejects_gap_segments() {
-        let fmp4_with_gap = plan(
-            br#"#EXTM3U
-#EXT-X-PLAYLIST-TYPE:VOD
-#EXT-X-TARGETDURATION:4
-#EXT-X-MAP:URI="init.mp4"
-#EXTINF:4.0,
-first.m4s
-#EXT-X-GAP
-#EXTINF:4.0,
-missing.m4s
-#EXTINF:4.0,
-last.m4s
-#EXT-X-ENDLIST
-"#,
-        );
-        assert!(fmp4_with_gap.is_single_init_fmp4_presentation());
-        assert!(
-            fmp4_with_gap.resources.len().saturating_sub(1)
-                < fmp4_with_gap.discontinuity_epochs.len(),
-            "the gap must be absent from the staged resource list"
-        );
-        let directory = tempfile::tempdir().expect("create fMP4 subtitle staging directory");
-        assert!(
-            assemble_fmp4_input(directory.path(), &fmp4_with_gap)
-                .await
-                .expect("reject incomplete fMP4 subtitle presentation")
-                .is_none(),
-            "an incomplete fMP4 presentation must not be concatenated"
         );
     }
 

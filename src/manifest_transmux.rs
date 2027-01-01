@@ -31,7 +31,7 @@ struct TrackSummary {
 
 enum Mp4Visit {
     MovieTimescale(broadcast_core::timescale::Timescale),
-    Event(DemuxEvent),
+    Event(Box<DemuxEvent>),
 }
 
 fn mp4_limits() -> isobmff::Limits {
@@ -169,7 +169,7 @@ fn visit_mp4(
             visit(Mp4Visit::MovieTimescale(timescale))?;
         }
         while let Some(event) = demux.poll() {
-            visit(Mp4Visit::Event(event))?;
+            visit(Mp4Visit::Event(Box::new(event)))?;
         }
     }
 
@@ -233,13 +233,13 @@ fn map_event(
             let is_subtitle = matches!(
                 &spec.config,
                 CodecConfig::Subtitle {
-                    sample_entry: Some(_),
+                    sample_entry: Some(SubtitleSampleEntry::WebVtt(_)),
                     ..
                 }
             );
             if is_subtitle_input && !is_subtitle {
                 return Err(format!(
-                    "The assembled HLS subtitle input contains a non-wvtt/stpp track: {}",
+                    "The assembled HLS subtitle input contains a non-wvtt track: {}",
                     spec.config.name()
                 ));
             }
@@ -278,7 +278,7 @@ fn map_event(
             let is_subtitle = matches!(
                 &spec.config,
                 CodecConfig::Subtitle {
-                    sample_entry: Some(_),
+                    sample_entry: Some(SubtitleSampleEntry::WebVtt(_)),
                     ..
                 }
             );
@@ -450,7 +450,7 @@ fn publish_remuxed_file(
     }
 }
 
-fn merge_mp4_with_fmp4_subtitle_blocking(
+fn merge_mp4_with_wvtt_subtitle_blocking(
     audio_video: &Path,
     subtitle: &Path,
     output: &Path,
@@ -489,7 +489,7 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
             Ok(())
         }
         Mp4Visit::Event(event) => {
-            if let Some(input) = map_event(event, false, 0, &mut av_tracks, &mut av_summary)? {
+            if let Some(input) = map_event(*event, false, 0, &mut av_tracks, &mut av_summary)? {
                 feed_plan(&mut plan, input)?;
             }
             Ok(())
@@ -505,7 +505,7 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
         Mp4Visit::MovieTimescale(_) => Ok(()),
         Mp4Visit::Event(event) => {
             if let Some(input) = map_event(
-                event,
+                *event,
                 true,
                 av_summary.max_id,
                 &mut subtitle_tracks,
@@ -518,7 +518,7 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
     })?;
     if subtitle_summary.subtitle_tracks == 0 {
         return Err(
-            "The assembled HLS fMP4 input contains no wvtt/stpp subtitle track".to_string(),
+            "The assembled HLS fMP4 input contains no wvtt subtitle track".to_string(),
         );
     }
 
@@ -552,7 +552,7 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
         Mp4Visit::MovieTimescale(_) => Ok(()),
         Mp4Visit::Event(event) => {
             if let Some(input) = map_event(
-                event,
+                *event,
                 false,
                 0,
                 &mut av_second_tracks,
@@ -572,7 +572,7 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
         Mp4Visit::MovieTimescale(_) => Ok(()),
         Mp4Visit::Event(event) => {
             if let Some(input) = map_event(
-                event,
+                *event,
                 true,
                 av_summary.max_id,
                 &mut subtitle_second_tracks,
@@ -592,8 +592,40 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
     publish_remuxed_file(temporary, output, owned_output)
 }
 
+/// Identify a pure WVTT subtitle MP4. TTML/stpp remains on FFmpeg's MOV path.
+pub(crate) async fn is_wvtt_subtitle_input(path: &Path) -> Result<bool, String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use transmux::pipeline::SubtitleSampleEntry;
+
+        let mut found_track = false;
+        let mut only_wvtt = true;
+        visit_mp4(&path, |visit| {
+            if let Mp4Visit::Event(event) = visit {
+                match *event {
+                    DemuxEvent::TrackAdded(spec) | DemuxEvent::TrackUpdated(spec) => {
+                        found_track = true;
+                        only_wvtt &= matches!(
+                            spec.config,
+                            CodecConfig::Subtitle {
+                                sample_entry: Some(SubtitleSampleEntry::WebVtt(_)),
+                                ..
+                            }
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })?;
+        Ok(found_track && only_wvtt)
+    })
+    .await
+    .map_err(|error| format!("WVTT subtitle probe worker failed: {error}"))?
+}
+
 /// Merge an A/V MP4 and an assembled HLS fMP4 subtitle MP4 into one MP4.
-pub(crate) async fn merge_mp4_with_fmp4_subtitle(
+pub(crate) async fn merge_mp4_with_wvtt_subtitle(
     audio_video: &Path,
     subtitle: &Path,
     output: &Path,
@@ -603,7 +635,7 @@ pub(crate) async fn merge_mp4_with_fmp4_subtitle(
     let subtitle = subtitle.to_path_buf();
     let output = output.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        merge_mp4_with_fmp4_subtitle_blocking(&audio_video, &subtitle, &output, owned_output)
+        merge_mp4_with_wvtt_subtitle_blocking(&audio_video, &subtitle, &output, owned_output)
     })
     .await
     .map_err(|error| format!("MP4 subtitle remux worker failed: {error}"))?
@@ -640,7 +672,7 @@ mod tests {
     use isobmff::WvttSampleEntry;
     use transmux::mux_stage::{MuxInput, MuxOutput};
     use transmux::pipeline::{CodecConfig, SubtitleFormat, SubtitleSampleEntry};
-    use transmux::{CmafMuxStage, FragmentCut, Sample, TrackSpec};
+    use transmux::{FragmentCut, Sample, TrackSpec};
 
     fn child(box_type: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut bytes = u32::try_from(8 + body.len())
@@ -743,7 +775,7 @@ mod tests {
             .await
             .expect("write fragmented WVTT subtitle fixture");
 
-        super::merge_mp4_with_fmp4_subtitle(&av_path, &subtitle_path, &output_path, None)
+        super::merge_mp4_with_wvtt_subtitle(&av_path, &subtitle_path, &output_path, None)
             .await
             .expect("embed fMP4 subtitle in the MP4 output");
 

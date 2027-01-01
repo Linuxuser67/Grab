@@ -1386,6 +1386,8 @@ pub(crate) struct VideoStep {
     /// URL-row Select files button: opens the relevant collection picker
     /// and is visible only when a result can resolve to multiple files.
     pub(crate) select_files_btn: gtk4::Button,
+    /// Delayed, inline feedback while gallery-dl enumerates before its first item.
+    pub(crate) select_files_spinner: gtk4::Spinner,
     /// Opener for the gallery picker, set at probe completion (where nav,
     /// manager, dest, etc. are in scope). The button invokes it if set.
     /// The nested Rc/RefCell/Option is the wiring cost of connecting the
@@ -1756,6 +1758,8 @@ pub(crate) fn hide_video_step(v: &VideoStep) {
     // lookup state (show_video_loading sets the spinner, the terminal
     // states clear it) and sync_entry_icon derives the icon from it.
     v.select_files_btn.set_sensitive(true);
+    v.select_files_spinner.stop();
+    v.select_files_spinner.set_visible(false);
     v.name.set_visible(false);
     v.revert.set_visible(false);
     v.format.set_visible(false);
@@ -3738,6 +3742,10 @@ fn build_url_controls() -> UrlControls {
         .build();
     select_files_btn
         .update_property(&[gtk4::accessible::Property::Label(&gettext("Select files"))]);
+    let select_files_spinner = gtk4::Spinner::new();
+    select_files_spinner.set_size_request(16, 16);
+    select_files_spinner.set_valign(gtk4::Align::Center);
+    select_files_spinner.set_visible(false);
     let add_btn = gtk4::Button::builder()
         .icon_name("object-select-symbolic")
         .tooltip_text(gettext("Queue all files"))
@@ -3751,6 +3759,7 @@ fn build_url_controls() -> UrlControls {
     // appear together, before the gear and close controls.
     let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     actions.append(&select_files_btn);
+    actions.append(&select_files_spinner);
     actions.append(&add_btn);
     let action_revealer = slide_revealer(gtk4::RevealerTransitionType::SlideRight);
     action_revealer.set_child(Some(&actions));
@@ -4018,6 +4027,7 @@ fn build_video_preview(
         gallery_queue_in_flight: Cell::new(false),
         gallery_queue_generation: Cell::new(0),
         select_files_btn: select_files_btn.clone(),
+        select_files_spinner: select_files_spinner.clone(),
         gallery_select_opener: Rc::new(RefCell::new(None)),
         enumerate_abort: Rc::new(RefCell::new(None)),
         enumerate_gen: Cell::new(0),
@@ -6408,7 +6418,20 @@ fn make_gallery_picker_opener(
         let orig_label = step2.select_files_btn.label().unwrap_or_default();
         step2.select_files_btn.set_sensitive(false);
         step2.select_files_btn.set_label(&loading_label);
+        step2.select_files_spinner.stop();
+        step2.select_files_spinner.set_visible(false);
         let step3 = step2.clone();
+        let spinner_step = Rc::downgrade(&step3);
+        glib::timeout_add_local_once(Duration::from_secs(3), move || {
+            if let Some(step) = spinner_step.upgrade()
+                && step.enumerate_gen.get() == my_gen
+                && !step.select_files_btn.is_sensitive()
+                && step.select_files_btn.is_visible()
+            {
+                step.select_files_spinner.set_visible(true);
+                step.select_files_spinner.start();
+            }
+        });
         let nav3 = nav2.clone();
         let manager3 = manager2.clone();
         let dest3 = dest2.clone();
@@ -6420,6 +6443,8 @@ fn make_gallery_picker_opener(
             crate::download::DownloadOptions::from_settings(&picker_settings).proxy_config();
         glib::spawn_future_local(async move {
             let restore_btn = || {
+                step3.select_files_spinner.stop();
+                step3.select_files_spinner.set_visible(false);
                 step3.select_files_btn.set_sensitive(true);
                 step3.select_files_btn.set_label(&orig_label);
             };
@@ -6668,6 +6693,8 @@ fn show_gallery_ready(v: &VideoStep, card: crate::gallery_card::GalleryCard, tit
     *v.gallery_card.borrow_mut() = Some(card);
     // A superseded enumeration can leave the button on "Loading…"; every
     // resolved gallery row gets a working opener.
+    v.select_files_spinner.stop();
+    v.select_files_spinner.set_visible(false);
     v.select_files_btn.set_sensitive(true);
     v.select_files_btn.set_label(&gettext("Select files"));
     v.select_files_btn.set_visible(true);

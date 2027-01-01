@@ -200,18 +200,29 @@ async fn merge_fmp4_subtitle_into_mp4(
     output: &Path,
     subtitle: &Path,
 ) -> Result<(), ManifestRunError> {
-    let output_metadata = tokio::fs::symlink_metadata(output)
-        .await
-        .map_err(|error| manifest_storage_error("Could not inspect the MP4 output before subtitle remux", error))?;
-    if output_metadata.file_type().is_symlink() || !output_metadata.is_file() || output_metadata.len() == 0 {
+    let output_metadata = tokio::fs::symlink_metadata(output).await.map_err(|error| {
+        manifest_storage_error(
+            "Could not inspect the MP4 output before subtitle remux",
+            error,
+        )
+    })?;
+    if output_metadata.file_type().is_symlink()
+        || !output_metadata.is_file()
+        || output_metadata.len() == 0
+    {
         return Err(ManifestRunError::Failed(
             "The A/V MP4 output is not a regular, non-empty file before subtitle remux".to_string(),
         ));
     }
     let subtitle_metadata = tokio::fs::symlink_metadata(subtitle)
         .await
-        .map_err(|error| manifest_storage_error("Could not inspect the assembled fMP4 subtitle", error))?;
-    if subtitle_metadata.file_type().is_symlink() || !subtitle_metadata.is_file() || subtitle_metadata.len() == 0 {
+        .map_err(|error| {
+            manifest_storage_error("Could not inspect the assembled fMP4 subtitle", error)
+        })?;
+    if subtitle_metadata.file_type().is_symlink()
+        || !subtitle_metadata.is_file()
+        || subtitle_metadata.len() == 0
+    {
         return Err(ManifestRunError::Failed(
             "The assembled HLS fMP4 subtitle is not a regular, non-empty file".to_string(),
         ));
@@ -219,8 +230,16 @@ async fn merge_fmp4_subtitle_into_mp4(
     let required_bytes = output_metadata
         .len()
         .saturating_add(subtitle_metadata.len())
-        .saturating_add(output_metadata.len().saturating_add(subtitle_metadata.len()).div_ceil(10));
-    let output_dir = output.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        .saturating_add(
+            output_metadata
+                .len()
+                .saturating_add(subtitle_metadata.len())
+                .div_ceil(10),
+        );
+    let output_dir = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     ensure_manifest_mux_space(output_dir, required_bytes)?;
     crate::manifest_transmux::merge_mp4_with_fmp4_subtitle(output, subtitle, output)
         .await
@@ -4095,7 +4114,9 @@ async fn run_incremental_hls_vod(
 
     if transmux_fmp4_subtitle {
         let subtitle_path = subtitle_input.as_deref().ok_or_else(|| {
-            ManifestRunError::Failed("The assembled HLS fMP4 subtitle input disappeared".to_string())
+            ManifestRunError::Failed(
+                "The assembled HLS fMP4 subtitle input disappeared".to_string(),
+            )
         })?;
         merge_fmp4_subtitle_into_mp4(&part_path, subtitle_path).await?;
     }
@@ -4778,7 +4799,9 @@ async fn finalize_manifest_download(
 
     if transmux_fmp4_subtitle {
         let subtitle_path = subtitle_input.as_deref().ok_or_else(|| {
-            ManifestRunError::Failed("The assembled HLS fMP4 subtitle input disappeared".to_string())
+            ManifestRunError::Failed(
+                "The assembled HLS fMP4 subtitle input disappeared".to_string(),
+            )
         })?;
         merge_fmp4_subtitle_into_mp4(&output_part, subtitle_path).await?;
     }

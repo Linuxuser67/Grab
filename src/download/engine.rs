@@ -3128,7 +3128,7 @@ impl DownloadManager {
     ///
     /// Pause, cancel, removal and shutdown invalidate or drain the attempt before
     /// closing its channel, so only an unexpected exit of the current worker can
-    /// transition a still-downloading owner to Failed.
+    /// transition a queued preparation or active download owner to Failed.
     pub(super) fn finish_gallery_worker_without_result(
         self: &Rc<Self>,
         item: &DownloadItem,
@@ -3140,7 +3140,10 @@ impl DownloadManager {
         }
 
         self.running.borrow_mut().remove(&id);
-        if matches!(item.status(), DownloadStatus::Queued | DownloadStatus::Downloading) {
+        if matches!(
+            item.status(),
+            DownloadStatus::Queued | DownloadStatus::Downloading
+        ) {
             let detail = gettext("Download interrupted");
             item.set_detail(detail.clone());
             item.set_error_log(detail.clone());

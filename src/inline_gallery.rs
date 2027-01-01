@@ -490,6 +490,7 @@ impl GalleryPickerStream {
 pub(crate) fn push_gallery_picker_page(
     context: PickerContext<'_>,
     scheduled_at: Option<i64>,
+    loading_delay: Duration,
     source: GalleryPickerSource,
     grid: GalleryGrid,
 ) -> Option<GalleryPickerStream> {
@@ -546,12 +547,7 @@ pub(crate) fn push_gallery_picker_page(
     let loading_widget_for_header: gtk4::Widget = loading_widget.clone().upcast();
 
     let toolbar = adw::ToolbarView::new();
-    let (header, _) = picker_header(
-        nav,
-        &title,
-        "",
-        Some(&loading_widget_for_header),
-    );
+    let (header, _) = picker_header(nav, &title, "", Some(&loading_widget_for_header));
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&list_box));
     let (action_bar, select_all_btn, select_none_btn, add_btn) = selection_action_bar();
@@ -565,17 +561,22 @@ pub(crate) fn push_gallery_picker_page(
 
     let loading = Rc::new(Cell::new(true));
     let loading_state = Rc::clone(&loading);
-    let spinner_weak = loading_spinner.downgrade();
-    let loading_widget_weak = loading_widget.downgrade();
-    glib::timeout_add_local_once(Duration::from_secs(3), move || {
-        if loading_state.get()
-            && let (Some(spinner), Some(widget)) =
-                (spinner_weak.upgrade(), loading_widget_weak.upgrade())
-        {
-            widget.set_visible(true);
-            spinner.start();
-        }
-    });
+    if loading_delay.is_zero() {
+        loading_widget.set_visible(true);
+        loading_spinner.start();
+    } else {
+        let spinner_weak = loading_spinner.downgrade();
+        let loading_widget_weak = loading_widget.downgrade();
+        glib::timeout_add_local_once(loading_delay, move || {
+            if loading_state.get()
+                && let (Some(spinner), Some(widget)) =
+                    (spinner_weak.upgrade(), loading_widget_weak.upgrade())
+            {
+                widget.set_visible(true);
+                spinner.start();
+            }
+        });
+    }
 
     // Items are still streaming in: nothing may be queued until the stream
     // ends (`mark_loaded`/`show_error` enable the bar), so a partial list

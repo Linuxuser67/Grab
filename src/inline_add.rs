@@ -6412,12 +6412,15 @@ fn make_gallery_picker_opener(
         // gallery-dl) instead of letting it probe on.
         abort_enumeration(&step2);
         let my_gen = step2.enumerate_gen.get();
+        let enumeration_started = std::time::Instant::now();
         // Disable the button and show a loading label while enumerating;
         // the picker replaces it on success.
         let loading_label = gettext("Loading…");
         let orig_label = step2.select_files_btn.label().unwrap_or_default();
         step2.select_files_btn.set_sensitive(false);
         step2.select_files_btn.set_label(&loading_label);
+        step2.select_files_btn
+            .update_property(&[gtk4::accessible::Property::Label(&loading_label)]);
         step2.select_files_spinner.stop();
         step2.select_files_spinner.set_visible(false);
         let step3 = step2.clone();
@@ -6447,6 +6450,8 @@ fn make_gallery_picker_opener(
                 step3.select_files_spinner.set_visible(false);
                 step3.select_files_btn.set_sensitive(true);
                 step3.select_files_btn.set_label(&orig_label);
+                step3.select_files_btn
+                    .update_property(&[gtk4::accessible::Property::Label(&orig_label)]);
             };
             // The collection row is normally visible; an enumeration
             // failure replaces its count subtitle with the error.
@@ -6594,6 +6599,7 @@ fn make_gallery_picker_opener(
                             close_card: close3.clone(),
                         },
                         scheduled3.get(),
+                        Duration::from_secs(3).saturating_sub(enumeration_started.elapsed()),
                         crate::inline_gallery::GalleryPickerSource {
                             title: title.clone(),
                             url: url.clone(),

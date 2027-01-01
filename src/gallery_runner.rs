@@ -142,6 +142,8 @@ pub struct GalleryProgressUpdate {
 /// - `job`: the gallery job (URL, dest, filter, cookies)
 /// - `on_progress`: called for file completion, skips, and gallery-dl's
 ///   per-file percentage updates (not for log noise)
+/// - `on_started`: called immediately after the gallery-dl child process
+///   successfully spawns, before its output is consumed
 /// - Returns the downloaded files on success, or a GalleryError.
 ///
 /// Cancellation: drop the future; the child and its whole process group are
@@ -154,7 +156,16 @@ pub async fn run_gallery_download(
     user_agent: Option<&str>,
     on_progress: impl Fn(GalleryProgressUpdate),
 ) -> Result<GalleryResult, GalleryError> {
-    run_gallery_download_with_proxy(job, tool, cookies_file, user_agent, None, on_progress, || {}).await
+    run_gallery_download_with_proxy(
+        job,
+        tool,
+        cookies_file,
+        user_agent,
+        None,
+        on_progress,
+        || {},
+    )
+    .await
 }
 
 pub async fn run_gallery_download_with_proxy(

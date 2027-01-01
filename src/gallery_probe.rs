@@ -2780,4 +2780,70 @@ mod collection_title_tests {
             "summer trip"
         );
     }
+
+    /// A long quiet interval belongs to gallery-dl's own network/retry policy,
+    /// not Grab's line reader. A profile can legitimately spend time paging
+    /// or waiting through upstream rate limits before it emits the next item.
+    #[tokio::test(start_paused = true)]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_does_not_abort_during_a_long_silent_interval() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create long-silence fixture directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let started = dir.path().join("started");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n: > '{}'\nsleep 1\nprintf '%s\\n' '[3, \"https://example.com/1.jpg\", {{\"filename\": \"1.jpg\"}}]'\n",
+                started.display()
+            ),
+        )
+        .expect("write fake tool with a silent interval");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let (tx, mut rx) =
+            tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let tool = script.clone();
+        let enumeration = tokio::spawn(async move {
+            enumerate_gallery_files_streamed(
+                &tool,
+                "https://example.com/long-silent-gallery",
+                None,
+                None,
+                crate::gallery_argv::GalleryFilter::All,
+                tx,
+            )
+            .await
+        });
+
+        let marker = started.clone();
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !marker.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "fake gallery-dl did not start"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+        .await
+        .expect("wait for fake gallery-dl to start");
+
+        // Advance beyond the old 60-second idle watchdog while the extractor
+        // is still silent. The actual subprocess is intentionally short-lived.
+        tokio::time::advance(Duration::from_secs(61)).await;
+
+        let count = enumeration
+            .await
+            .expect("enumeration task must not panic")
+            .expect("a quiet interval must not be treated as a stalled extractor");
+        assert_eq!(count, 1);
+        assert_eq!(
+            rx.recv().await.expect("the delayed item reaches the picker").filename,
+            "1.jpg"
+        );
+    }
 }

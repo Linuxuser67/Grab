@@ -63,7 +63,11 @@ pub(super) async fn assemble_fmp4_input(
     };
     if init.kind != crate::manifest::HlsResourceKind::InitMap
         || plan.resources.len().saturating_sub(1) != plan.discontinuity_epochs.len()
-        || plan.resources.iter().skip(1).any(|resource| resource.kind != crate::manifest::HlsResourceKind::Segment)
+        || plan
+            .resources
+            .iter()
+            .skip(1)
+            .any(|resource| resource.kind != crate::manifest::HlsResourceKind::Segment)
     {
         return Ok(None);
     }

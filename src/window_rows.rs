@@ -418,6 +418,22 @@ mod progress_feedback_tests {
         assert_eq!(accessibility.value_text, None);
         assert!(!should_show_spinner(DownloadStatus::Done, true, 1.0));
     }
+ 
+    #[test]
+    fn collection_file_rows_use_indeterminate_activity_without_a_file_percentage() {
+        assert!(collection_file_progress_should_pulse(
+            DownloadStatus::Downloading,
+            0.0
+        ));
+        assert!(!collection_file_progress_should_pulse(
+            DownloadStatus::Downloading,
+            0.25
+        ));
+        assert!(!collection_file_progress_should_pulse(
+            DownloadStatus::Paused,
+            0.0
+        ));
+    }
 }
 
 /// Whether the row's media icon takes the error tint: red is reserved for
@@ -1087,6 +1103,13 @@ fn collection_progress_is_indeterminate(owner: &DownloadItem) -> bool {
         && owner.status() == DownloadStatus::Downloading
 }
 
+fn collection_file_progress_should_pulse(
+    _status: DownloadStatus,
+    _progress: f64,
+) -> bool {
+    false
+}
+
 /// Keep collection-header pulsing on the same timer cadence as download rows.
 /// Only Done is terminal; paused, failed and cancelled galleries can be retried.
 fn collection_progress_pulse_tick(owner: &DownloadItem) -> PulseTick {
@@ -1430,7 +1453,10 @@ fn build_collection_file_row(item: &crate::download::DownloadItem) -> gtk4::List
 
     let progress = gtk4::ProgressBar::new();
     progress.set_show_text(false);
-    progress.set_fraction(item.progress().clamp(0.0, 1.0));
+    let fraction = item.progress().clamp(0.0, 1.0);
+    if !collection_file_progress_should_pulse(item.status(), fraction) {
+        progress.set_fraction(fraction);
+    }
     let detail = gtk4::Label::builder()
         .label(item.detail())
         .halign(gtk4::Align::Start)
@@ -1458,7 +1484,10 @@ fn build_collection_file_row(item: &crate::download::DownloadItem) -> gtk4::List
             status.set_text(&item.status().label());
         }
         if let Some(progress) = progress_weak.upgrade() {
-            progress.set_fraction(item.progress().clamp(0.0, 1.0));
+            let fraction = item.progress().clamp(0.0, 1.0);
+            if !collection_file_progress_should_pulse(item.status(), fraction) {
+                progress.set_fraction(fraction);
+            }
         }
         if let Some(detail) = detail_weak.upgrade() {
             detail.set_text(&item.detail());
@@ -2208,7 +2237,7 @@ mod group_row_tests {
     }
 
     #[test]
-    fn unknown_gallery_totals_use_indeterminate_progress_only_while_downloading() {
+    fn unknown_collection_totals_use_indeterminate_progress_only_while_downloading() {
         let gallery = DownloadItem::new(1, "https://example.com/gallery", "Gallery", "/tmp");
         gallery.set_is_gallery(true);
         gallery.set_status(DownloadStatus::Downloading);
@@ -2230,8 +2259,8 @@ mod group_row_tests {
         let playlist = DownloadItem::new(2, "https://example.com/list", "Playlist", "/tmp");
         playlist.set_is_collection_owner(true);
         playlist.set_status(DownloadStatus::Downloading);
-        assert!(!collection_progress_is_indeterminate(&playlist));
-        assert_eq!(collection_progress_pulse_tick(&playlist), PulseTick::Idle);
+        assert!(collection_progress_is_indeterminate(&playlist));
+        assert_eq!(collection_progress_pulse_tick(&playlist), PulseTick::Pulse);
     }
 
     #[test]

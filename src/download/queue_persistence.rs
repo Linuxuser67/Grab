@@ -8,7 +8,7 @@ use super::{
 #[cfg(not(test))]
 use crate::runtime::tokio_rt;
 use gtk4::{gio, glib};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(test))]
 use std::time::Duration;
 
@@ -25,33 +25,60 @@ static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(not(test))]
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
-#[cfg(test)]
+/// Shared state for one queue-persistence warning episode. The mutex makes
+/// recovery and notification claiming atomic with respect to one another, so
+/// a delayed main-context event cannot report a failure after a successful save.
 #[derive(Default)]
-pub(super) struct QueuePersistWarningState;
+pub(super) struct QueuePersistWarningState {
+    inner: std::sync::Mutex<QueuePersistWarningInner>,
+}
 
-#[cfg(test)]
+#[derive(Default)]
+struct QueuePersistWarningInner {
+    active: bool,
+    notification_claimed: bool,
+}
+
 impl QueuePersistWarningState {
-    pub(super) fn record_result(&self, _persisted: bool) -> bool {
-        false
+    /// Returns true only when a failed write starts a new warning episode.
+    pub(super) fn record_result(&self, persisted: bool) -> bool {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if persisted {
+            state.active = false;
+            state.notification_claimed = false;
+            false
+        } else if state.active {
+            false
+        } else {
+            state.active = true;
+            state.notification_claimed = false;
+            true
+        }
     }
 
+    /// Claim at most one notification for the current active failure episode.
+    /// A successful write invalidates any failure event that has not reached
+    /// the GLib main context yet.
     pub(super) fn claim_notification(&self) -> bool {
-        false
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.active && !state.notification_claimed {
+            state.notification_claimed = true;
+            true
+        } else {
+            false
+        }
     }
 }
+
 /// Track the latest queue persistence warning state before the window callback exists.
 pub(super) fn set_pending_queue_persist_warning(pending: &std::cell::Cell<bool>, active: bool) {
     pending.set(active);
-}
-/// Report the first consecutive failed queue write, then suppress repeats
-/// until a later snapshot is durably written.
-pub(super) fn queue_persist_warning_due(persisted: bool, warning_latched: &AtomicBool) -> bool {
-    if persisted {
-        warning_latched.store(false, Ordering::Release);
-        false
-    } else {
-        !warning_latched.swap(true, Ordering::AcqRel)
-    }
 }
 
 pub(super) fn next_queue_write_seq() -> u64 {
@@ -837,8 +864,6 @@ mod queue_size_budget_tests {
 
 #[cfg(test)]
 mod queue_persist_warning_tests {
-    use std::sync::atomic::AtomicBool;
-
     #[test]
     fn queue_warning_state_coalesces_notifications_and_rejects_stale_events() {
         let state = super::QueuePersistWarningState;
@@ -890,23 +915,16 @@ mod queue_persist_warning_tests {
         );
     }
     #[test]
-    fn queue_persist_warning_is_reported_once_until_a_write_succeeds() {
-        let warning_latched = AtomicBool::new(false);
+    fn queued_failure_is_discarded_when_a_write_recovers_before_delivery() {
+        let state = super::QueuePersistWarningState::default();
+        assert!(state.record_result(false), "first failure starts an episode");
         assert!(
-            super::queue_persist_warning_due(false, &warning_latched),
-            "the first failed queue persist must notify the user"
+            !state.record_result(true),
+            "successful persistence must reset the episode"
         );
         assert!(
-            !super::queue_persist_warning_due(false, &warning_latched),
-            "repeated failures must not flood the toast overlay"
-        );
-        assert!(
-            !super::queue_persist_warning_due(true, &warning_latched),
-            "a successful persist resets the latch without warning"
-        );
-        assert!(
-            super::queue_persist_warning_due(false, &warning_latched),
-            "a new failure after recovery must notify again"
+            !state.claim_notification(),
+            "a queued failure event must not notify after recovery"
         );
     }
 }

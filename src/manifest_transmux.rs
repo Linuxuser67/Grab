@@ -22,7 +22,8 @@ mod tests {
     use broadcast_core::stage::{Instant, Stage};
     use isobmff::WvttSampleEntry;
     use transmux::mux_stage::{MuxInput, MuxOutput};
-    use transmux::{CmafMuxStage, CodecConfig, FragmentCut, Sample, SubtitleFormat, SubtitleSampleEntry, TrackSpec};
+    use transmux::pipeline::{CodecConfig, SubtitleFormat, SubtitleSampleEntry};
+    use transmux::{CmafMuxStage, FragmentCut, Sample, TrackSpec};
 
     fn child(box_type: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut bytes = u32::try_from(8 + body.len())
@@ -87,9 +88,25 @@ mod tests {
         let output_path = root.path().join("with-subtitle.mp4");
         let generated = Command::new(ffmpeg())
             .args([
-                "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                "testsrc2=size=96x64:rate=12", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
-                "-t", "1", "-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac", "-movflags", "+faststart",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:sample_rate=48000",
+                "-t",
+                "1",
+                "-c:v",
+                "mpeg2video",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
             ])
             .arg(&av_path)
             .output()
@@ -103,14 +120,19 @@ mod tests {
             .await
             .expect("write fragmented WVTT subtitle fixture");
 
-        merge_mp4_with_fmp4_subtitle(&av_path, &subtitle_path, &output_path)
+        super::merge_mp4_with_fmp4_subtitle(&av_path, &subtitle_path, &output_path)
             .await
             .expect("embed fMP4 subtitle in the MP4 output");
 
         let output = tokio::fs::read(&output_path)
             .await
             .expect("read remuxed MP4");
-        for marker in [b"wvtt".as_slice(), b"vttc", b"payl", b"Grab WVTT embedded subtitle fixture"] {
+        for marker in [
+            b"wvtt".as_slice(),
+            b"vttc",
+            b"payl",
+            b"Grab WVTT embedded subtitle fixture",
+        ] {
             assert!(
                 output.windows(marker.len()).any(|window| window == marker),
                 "remuxed MP4 must retain {:?}",

@@ -3312,7 +3312,7 @@ async fn run_incremental_hls_vod(
     let Tracks::Hls {
         video,
         audio,
-        mut subtitle,
+        subtitle,
         mut subtitle_language,
         mut subtitle_metadata,
         subtitle_format,
@@ -3678,14 +3678,14 @@ async fn run_incremental_hls_vod(
             Some(caption) => !caption.timestamp_map_applied,
             None => subtitle.is_some() && !subtitle_timestamp_map_applied,
         };
-    let remux_subtitles = SubtitleOutput {
+    let mut remux_subtitles = Some(SubtitleOutput {
         input: subtitle_input.as_deref(),
         embed: embed_subtitles,
         sidecar: subtitle_sidecar.as_deref(),
         format: output_subtitle_format,
         metadata: selected_subtitle_metadata,
         align_to_video_start: align_subtitles_to_video_start,
-    };
+    });
     let ffmpeg_subtitle_input = subtitle_input.clone();
     let ffmpeg_subtitle_sidecar = subtitle_sidecar.clone();
     let ffmpeg_embed_subtitles = embed_subtitles;
@@ -3894,6 +3894,9 @@ async fn run_incremental_hls_vod(
         result => completed_incremental_hls_mux(result)?,
     };
     if subtitle_mux_recovered {
+        // Drop the borrowed metadata and sidecar references before clearing
+        // subtitle state and moving it into the finalizer.
+        remux_subtitles = None;
         subtitle = None;
         subtitle_language = None;
         subtitle_metadata = None;
@@ -3954,7 +3957,14 @@ async fn run_incremental_hls_vod(
                     part_path: &part_path,
                     container: output_container,
                     timestamp_policy,
-                    subtitles: remux_subtitles,
+                    subtitles: remux_subtitles.take().unwrap_or(SubtitleOutput {
+                        input: None,
+                        embed: false,
+                        sidecar: None,
+                        format: output_subtitle_format,
+                        metadata: None,
+                        align_to_video_start: false,
+                    }),
                     abort: &mut finish_abort,
                 })
                 .await?
@@ -3969,7 +3979,14 @@ async fn run_incremental_hls_vod(
                     part_path: &part_path,
                     container: output_container,
                     timestamp_policy,
-                    subtitles: remux_subtitles,
+                    subtitles: remux_subtitles.take().unwrap_or(SubtitleOutput {
+                        input: None,
+                        embed: false,
+                        sidecar: None,
+                        format: output_subtitle_format,
+                        metadata: None,
+                        align_to_video_start: false,
+                    }),
                     abort: &mut abort,
                 })
                 .await?
@@ -3985,6 +4002,11 @@ async fn run_incremental_hls_vod(
         ManifestMuxOutcome::Aborted => return Ok(ManifestOutcome::Aborted),
     }
 
+    // End any complete-remux metadata/sidecar borrows before moving them
+    // into the finalizer on the normal non-recovery path too.
+    {
+        let _subtitle_options = remux_subtitles.take();
+    }
     let video = Arc::try_unwrap(video).map_err(|_| {
         ManifestRunError::Failed("incremental HLS video plan still has active readers".to_string())
     })?;
@@ -4563,7 +4585,6 @@ async fn finalize_manifest_download(
                         .await
                         .map_err(ManifestRunError::Failed)?;
                 }
-                subtitle_sidecar = None;
                 remove_regular_file_if_present(&output_part)
                     .await
                     .map_err(ManifestRunError::Failed)?;

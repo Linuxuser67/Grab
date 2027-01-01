@@ -2803,8 +2803,7 @@ mod collection_title_tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .expect("make fake tool executable");
 
-        let (tx, mut rx) =
-            tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
         let tool = script.clone();
         let enumeration = tokio::spawn(async move {
             enumerate_gallery_files_streamed(
@@ -2842,7 +2841,10 @@ mod collection_title_tests {
             .expect("a quiet interval must not be treated as a stalled extractor");
         assert_eq!(count, 1);
         assert_eq!(
-            rx.recv().await.expect("the delayed item reaches the picker").filename,
+            rx.recv()
+                .await
+                .expect("the delayed item reaches the picker")
+                .filename,
             "1.jpg"
         );
     }

@@ -321,6 +321,74 @@ fn another_queued(manager: &DownloadManager, item: &crate::download::DownloadIte
 pub(crate) fn should_pulse(status: DownloadStatus, is_live: bool, progress: f64) -> bool {
     status == DownloadStatus::Downloading && (is_live || progress <= 0.0)
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProgressAccessibility {
+    label: String,
+    value_text: Option<String>,
+}
+
+fn progress_accessibility(
+    _status: DownloadStatus,
+    _is_live: bool,
+    progress: f64,
+) -> ProgressAccessibility {
+    ProgressAccessibility {
+        label: format!(
+            "{}: {}%",
+            gettext("Download progress"),
+            (progress.clamp(0.0, 1.0) * 100.0).round() as i32
+        ),
+        value_text: None,
+    }
+}
+
+fn should_show_spinner(status: DownloadStatus, _is_live: bool, _progress: f64) -> bool {
+    status == DownloadStatus::Downloading
+}
+
+#[cfg(test)]
+mod progress_feedback_tests {
+    use super::*;
+
+    #[test]
+    fn live_rows_expose_a_textual_accessibility_value_instead_of_zero_percent() {
+        let accessibility =
+            progress_accessibility(DownloadStatus::Downloading, true, 0.0);
+        assert_eq!(accessibility.label, "Live recording");
+        assert_eq!(accessibility.value_text.as_deref(), Some("In progress"));
+    }
+
+    #[test]
+    fn live_rows_hide_the_duplicate_spinner_when_the_bar_is_indeterminate() {
+        assert!(!should_show_spinner(DownloadStatus::Downloading, true, 0.0));
+    }
+
+    #[test]
+    fn unknown_total_rows_expose_a_textual_accessibility_value_instead_of_zero_percent() {
+        let accessibility =
+            progress_accessibility(DownloadStatus::Downloading, false, 0.0);
+        assert_eq!(accessibility.label, "Download progress");
+        assert_eq!(accessibility.value_text.as_deref(), Some("In progress"));
+        assert!(!should_show_spinner(DownloadStatus::Downloading, false, 0.0));
+    }
+
+    #[test]
+    fn measured_rows_keep_their_numeric_percentage_and_spinner() {
+        let accessibility =
+            progress_accessibility(DownloadStatus::Downloading, false, 0.42);
+        assert_eq!(accessibility.label, "Download progress: 42%");
+        assert_eq!(accessibility.value_text, None);
+        assert!(should_show_spinner(DownloadStatus::Downloading, false, 0.42));
+    }
+
+    #[test]
+    fn completed_live_rows_restore_the_numeric_completion_value() {
+        let accessibility = progress_accessibility(DownloadStatus::Done, true, 1.0);
+        assert_eq!(accessibility.label, "Download progress: 100%");
+        assert_eq!(accessibility.value_text, None);
+        assert!(!should_show_spinner(DownloadStatus::Done, true, 1.0));
+    }
+}
 
 /// Whether the row's media icon takes the error tint: red is reserved for
 /// failure, so every other status — live capture included — stays neutral.
@@ -672,14 +740,19 @@ fn refresh_row(
     if !should_pulse(item.status(), is_live, frac) {
         w.progress.set_fraction(frac);
     }
-    // Keep the screen-reader label in step with the bar.
+    // Keep the screen-reader label and value text in step with the bar.
+    let accessibility = progress_accessibility(item.status(), is_live, frac);
     w.progress
-        .update_property(&[gtk4::accessible::Property::Label(&format!(
-            "{}: {}%",
-            gettext("Download progress"),
-            (frac * 100.0).round() as i32
-        ))]);
-    w.spinner.set_visible(active);
+        .update_property(&[gtk4::accessible::Property::Label(&accessibility.label)]);
+    if let Some(value_text) = accessibility.value_text.as_deref() {
+        w.progress
+            .update_property(&[gtk4::accessible::Property::ValueText(value_text)]);
+    } else {
+        w.progress
+            .reset_property(gtk4::AccessibleProperty::ValueText);
+    }
+    w.spinner
+        .set_visible(should_show_spinner(item.status(), is_live, frac));
     w.detail.set_text(&item.detail());
     // Red is the failure signal and nothing else: tint the identity icon
     // while failed, back to neutral on retry or any other state.

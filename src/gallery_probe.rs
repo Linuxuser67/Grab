@@ -2587,7 +2587,10 @@ esac
         .await
         .expect("streamed enumeration must follow the queue handoff");
         assert_eq!(count, 1, "the child's file line must be forwarded");
-        assert!(rx.try_recv().is_ok(), "the followed file must reach the picker");
+        assert!(
+            rx.try_recv().is_ok(),
+            "the followed file must reach the picker"
+        );
         let calls = std::fs::read_to_string(&log).expect("read argv log");
         assert!(
             calls.contains("example:https://cdn.example.test/profile-child"),

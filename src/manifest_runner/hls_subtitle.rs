@@ -40,7 +40,6 @@ pub(super) fn supports_incremental_vod(plan: &HlsPlan) -> bool {
         && !plan.resources.is_empty()
 }
 
-
 /// Materialize a clear, single-init fMP4 subtitle rendition as a standalone MP4.
 ///
 /// FFmpeg's HLS subtitle demuxer assumes WebVTT segments. Feeding it this
@@ -1259,7 +1258,7 @@ caption.m4s
         );
     }
 
-#[tokio::test]
+    #[tokio::test]
     async fn fmp4_subtitle_assembly_rejects_gap_segments() {
         let fmp4_with_gap = plan(
             br#"#EXTM3U

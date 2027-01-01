@@ -418,7 +418,7 @@ mod progress_feedback_tests {
         assert_eq!(accessibility.value_text, None);
         assert!(!should_show_spinner(DownloadStatus::Done, true, 1.0));
     }
- 
+
     #[test]
     fn collection_file_rows_use_indeterminate_activity_without_a_file_percentage() {
         assert!(collection_file_progress_should_pulse(

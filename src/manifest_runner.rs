@@ -4137,7 +4137,8 @@ async fn run_incremental_hls_vod(
         )
         .await
         .map_err(ManifestRunError::Failed)?
-        .into_std();
+        .into_std()
+        .await;
         merge_fmp4_subtitle_into_mp4(&part_path, subtitle_path, Some(owned_output)).await?;
     }
 
@@ -4338,7 +4339,16 @@ async fn finalize_manifest_download(
     // Separate HLS renditions and already-mapped WebVTT cues share the source PTS clock.
     let timestamp_policy = if has_separate_hls_audio
         || mapped_webvtt_timestamp_map_applied
-        || subtitle_format == SubtitleFormat::Fmp4
+        || (external_caption.is_none()
+            && !has_live_subtitle_sidecar
+            && matches!(
+                &tracks,
+                Tracks::Hls {
+                    subtitle_format: SubtitleFormat::Fmp4,
+                    subtitle: Some(_),
+                    ..
+                }
+            ))
     {
         // fMP4 subtitle samples keep their source PTS/DTS. FFmpeg must retain
         // the same A/V clock so the progressive remux can interleave the

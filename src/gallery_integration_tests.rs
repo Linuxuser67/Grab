@@ -517,7 +517,7 @@ selection_hashes = None
 if "--config-json" in args:
     config_path = Path(args[args.index("--config-json") + 1])
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    expression = config["extractor"]["file-filter"]
+    expression = config["file-filter"]
     if isinstance(expression, list):
         expression = expression[-1]
     selection_hashes = set(re.findall(r"\b[0-9a-f]{64}\b", expression))

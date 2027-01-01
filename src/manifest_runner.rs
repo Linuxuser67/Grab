@@ -199,6 +199,7 @@ fn ensure_manifest_mux_spaces(
 async fn merge_fmp4_subtitle_into_mp4(
     output: &Path,
     subtitle: &Path,
+    owned_output: Option<std::fs::File>,
 ) -> Result<(), ManifestRunError> {
     let output_metadata = tokio::fs::symlink_metadata(output).await.map_err(|error| {
         manifest_storage_error(
@@ -241,7 +242,7 @@ async fn merge_fmp4_subtitle_into_mp4(
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     ensure_manifest_mux_space(output_dir, required_bytes)?;
-    crate::manifest_transmux::merge_mp4_with_fmp4_subtitle(output, subtitle, output)
+    crate::manifest_transmux::merge_mp4_with_fmp4_subtitle(output, subtitle, output, owned_output)
         .await
         .map_err(ManifestRunError::Failed)
 }
@@ -4122,7 +4123,16 @@ async fn run_incremental_hls_vod(
                 "The assembled HLS fMP4 subtitle input disappeared".to_string(),
             )
         })?;
-        merge_fmp4_subtitle_into_mp4(&part_path, subtitle_path).await?;
+        let owned_output = crate::manifest_destination::open_owned_part_async(
+            staging.to_path_buf(),
+            job.dest.clone(),
+            job.item_id,
+            TrackKind::Video,
+        )
+        .await
+        .map_err(ManifestRunError::Failed)?
+        .into_std();
+        merge_fmp4_subtitle_into_mp4(&part_path, subtitle_path, Some(owned_output)).await?;
     }
 
     // End any complete-remux metadata/sidecar borrows before moving them
@@ -4807,7 +4817,7 @@ async fn finalize_manifest_download(
                 "The assembled HLS fMP4 subtitle input disappeared".to_string(),
             )
         })?;
-        merge_fmp4_subtitle_into_mp4(&output_part, subtitle_path).await?;
+        merge_fmp4_subtitle_into_mp4(&output_part, subtitle_path, None).await?;
     }
 
     // Validate and size the muxed file before the delivery commit. After the

@@ -3735,14 +3735,12 @@ async fn run_incremental_hls_vod(
     } else {
         false
     };
-    let timestamp_policy = if audio.is_some()
-        || mapped_webvtt_timestamp_map_applied
-        || transmux_fmp4_subtitle
-    {
-        InputTimestampPolicy::Preserve
-    } else {
-        InputTimestampPolicy::Normalize
-    };
+    let timestamp_policy =
+        if audio.is_some() || mapped_webvtt_timestamp_map_applied || transmux_fmp4_subtitle {
+            InputTimestampPolicy::Preserve
+        } else {
+            InputTimestampPolicy::Normalize
+        };
     let mut subtitle_sidecar = subtitle_input
         .as_ref()
         .filter(|_| !embed_subtitles)

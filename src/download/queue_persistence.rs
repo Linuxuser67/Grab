@@ -866,7 +866,7 @@ mod queue_size_budget_tests {
 mod queue_persist_warning_tests {
     #[test]
     fn queue_warning_state_coalesces_notifications_and_rejects_stale_events() {
-        let state = super::QueuePersistWarningState;
+        let state = super::QueuePersistWarningState::default();
         assert!(
             state.record_result(false),
             "the first failed save must start a warning episode"

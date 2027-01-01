@@ -1148,8 +1148,23 @@ pub(super) async fn apply_dash_live_snapshot(
             dash_resources_from(&resources_to_fetch),
             &track.directory,
             if plan.low_latency { 1 } else { connections },
-            tx,
-            downloaded,
+            super::ManifestResourceProgressReporter {
+                track: track
+                    .destination_part
+                    .as_ref()
+                    .map_or_else(
+                        || {
+                            if track.track_filename == "audio-track.mp4" {
+                                crate::manifest_destination::TrackKind::Audio
+                            } else {
+                                crate::manifest_destination::TrackKind::Video
+                            }
+                        },
+                        |destination| destination.track,
+                    ),
+                tx,
+                downloaded,
+            },
             abort,
             None,
         )

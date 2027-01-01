@@ -43,7 +43,10 @@ fn open_regular_mp4(path: &Path, purpose: &str) -> Result<File, String> {
     let before = std::fs::symlink_metadata(path)
         .map_err(|error| format!("Could not inspect {purpose} {}: {error}", path.display()))?;
     if before.file_type().is_symlink() || !before.is_file() {
-        return Err(format!("{purpose} is not a regular file: {}", path.display()));
+        return Err(format!(
+            "{purpose} is not a regular file: {}",
+            path.display()
+        ));
     }
     let mut options = OpenOptions::new();
     options.read(true);
@@ -87,7 +90,9 @@ fn read_source_mp4_plan(path: &Path) -> Result<OwnedPlan, String> {
                 return Err("A/V MP4 contains no progressive movie track table".to_string());
             }
             Ok(DriverStep::Damage(damage)) => {
-                return Err(format!("A/V MP4 metadata contains damaged BMFF data: {damage:?}"));
+                return Err(format!(
+                    "A/V MP4 metadata contains damaged BMFF data: {damage:?}"
+                ));
             }
             Ok(_) => {}
             Err(error) => {
@@ -102,13 +107,13 @@ fn read_source_mp4_plan(path: &Path) -> Result<OwnedPlan, String> {
         .map_err(|error| format!("Could not retain A/V MP4 track metadata: {error}"))
 }
 
-fn graft_source_metadata(
-    generated: OwnedPlan,
-    source: &OwnedPlan,
-) -> Result<OwnedPlan, String> {
+fn graft_source_metadata(generated: OwnedPlan, source: &OwnedPlan) -> Result<OwnedPlan, String> {
     let mut tracks = generated.tracks().to_vec();
     for original in source.tracks() {
-        if !tracks.iter().any(|track| track.setup.track_id == original.setup.track_id) {
+        if !tracks
+            .iter()
+            .any(|track| track.setup.track_id == original.setup.track_id)
+        {
             return Err(format!(
                 "The transmux pass did not preserve source MP4 track {}",
                 original.setup.track_id.value()
@@ -466,8 +471,13 @@ fn collect_mp4_tracks(
     let mut summary = TrackSummary::default();
     let timescale = visit_mp4(path, |visit| {
         if let Mp4Visit::Event(event) = visit
-            && let Some(MuxInput::Track(spec)) =
-                map_event(*event, is_subtitle_input, track_offset, &mut track_map, &mut summary)?
+            && let Some(MuxInput::Track(spec)) = map_event(
+                *event,
+                is_subtitle_input,
+                track_offset,
+                &mut track_map,
+                &mut summary,
+            )?
         {
             announced.push(MuxInput::Track(spec));
         }
@@ -486,8 +496,13 @@ fn feed_mp4_samples_to_plan(
     let mut summary = TrackSummary::default();
     visit_mp4(path, |visit| {
         if let Mp4Visit::Event(event) = visit
-            && let Some(input) =
-                map_event(*event, is_subtitle_input, track_offset, &mut track_map, &mut summary)?
+            && let Some(input) = map_event(
+                *event,
+                is_subtitle_input,
+                track_offset,
+                &mut track_map,
+                &mut summary,
+            )?
         {
             if matches!(&input, MuxInput::Track(_)) {
                 return Ok(());
@@ -634,8 +649,7 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
     // track metadata first and announce every track before either sample pass.
     // The scan retains only TrackSpec values; media samples are replayed from
     // disk below and never accumulated in memory.
-    let (movie_timescale, av_track_inputs, av_summary) =
-        collect_mp4_tracks(audio_video, false, 0)?;
+    let (movie_timescale, av_track_inputs, av_summary) = collect_mp4_tracks(audio_video, false, 0)?;
     if av_summary.tracks == 0 || av_summary.max_id == 0 {
         return Err("The A/V MP4 contains no muxable tracks".to_string());
     }

@@ -8676,11 +8676,16 @@ fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
 
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("5 of 15 resources") && std::time::Instant::now() < deadline {
+    while item.manifest_counts() != Some((5, 15)) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(item.manifest_counts(), Some((5, 15)));
     let skipped_detail = item.detail();
+    assert!(
+        !skipped_detail.contains("resource"),
+        "progress detail must not expose rendition resource counts, got: {skipped_detail}"
+    );
     assert!(
         skipped_detail.contains("About — left"),
         "skipped resources must not create transfer velocity, got: {skipped_detail}"
@@ -8698,10 +8703,11 @@ fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
     )))
     .expect("advance a transferred video resource");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("6 of 15 resources") && std::time::Instant::now() < deadline {
+    while item.manifest_counts() != Some((6, 15)) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(item.manifest_counts(), Some((6, 15)));
     let transferred_detail = item.detail();
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -8711,7 +8717,7 @@ fn skipped_subtitle_resources_do_not_inflate_transfer_eta() {
     }
 
     assert!(
-        transferred_detail.contains("6 of 15 resources")
+        !transferred_detail.contains("resource")
             && !transferred_detail.contains("About — left"),
         "ETA should become available from transferred resources only, got: {transferred_detail}"
     );
@@ -8753,16 +8759,9 @@ fn manifest_resource_counts_drive_bar_and_block_map_without_bytes() {
         "count pair must move the bar without bytes, got {}",
         item.progress()
     );
-    let resource_total = gettextrs::ngettext(
-        "{completed} of {planned} resource",
-        "{completed} of {planned} resources",
-        10,
-    )
-    .replace("{completed}", "3")
-    .replace("{planned}", "10");
     assert!(
-        item.detail().contains(&resource_total),
-        "count-based progress must expose its resource denominator, got: {}",
+        !item.detail().contains("resource"),
+        "resource counts must not appear in progress detail: {}",
         item.detail()
     );
     let blocks = manager.piece_bitmap(id);
@@ -8840,7 +8839,7 @@ fn manifest_live_progress_without_counts_stays_indeterminate() {
 }
 
 #[test]
-fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
+fn manifest_live_progress_detail_hides_resource_counts_and_stays_indeterminate() {
     let (_queue_lock, _main_loop_lock) = test_locks();
     let _queue_file = test_queue_file("manifest-live-resource-count");
     let manager = DownloadManager::new(gio::ListStore::new::<DownloadItem>(), test_settings());
@@ -8866,21 +8865,20 @@ fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
     }
 
     let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("2 resources fetched") && std::time::Instant::now() < deadline {
-        context.iteration(false);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let detail = item.detail();
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(
+        !manager.pump_handles.borrow().contains_key(&id),
+        "the live progress pump must drain before inspecting its detail"
+    );
+    let detail = item.detail();
 
     assert!(
-        detail.contains(&gettextrs::gettext("Live")) && detail.contains("2 resources fetched"),
+        !detail.contains("Live") && !detail.contains("resource"),
         "live progress should show fetched resources, got: {detail}"
     );
     assert!(

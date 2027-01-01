@@ -1663,10 +1663,39 @@ async fn assert_aes128_hls_vod_output(
     fail_native_subtitle: bool,
     implicit_iv: bool,
 ) {
+    assert_aes128_hls_vod_output_case(
+        extension,
+        force_early_exit,
+        with_browser_caption,
+        native_subtitle_format,
+        fail_native_subtitle,
+        implicit_iv,
+        false,
+    )
+    .await;
+}
+
+async fn assert_aes128_hls_vod_output_case(
+    extension: &str,
+    force_early_exit: bool,
+    with_browser_caption: bool,
+    native_subtitle_format: Option<SubtitleFormat>,
+    fail_native_subtitle: bool,
+    implicit_iv: bool,
+    fail_native_subtitle_mux: bool,
+) {
     let with_native_subtitle = native_subtitle_format.is_some();
     assert!(
         !fail_native_subtitle || with_native_subtitle,
         "the failing resource must belong to a native subtitle track"
+    );
+    assert!(
+        !fail_native_subtitle_mux || with_native_subtitle,
+        "the failing mux must include a native subtitle input"
+    );
+    assert!(
+        !fail_native_subtitle_mux || !fail_native_subtitle,
+        "the mux failure fixture requires the subtitle resource to be fetched successfully"
     );
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -1846,6 +1875,36 @@ async fn assert_aes128_hls_vod_output(
         std::fs::write(&wrapper, script).expect("write early-exit FFmpeg wrapper");
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700))
             .expect("make early-exit FFmpeg wrapper executable");
+        Some((wrapper, counter))
+    } else {
+        None
+    };
+    let subtitle_mux_failure = if fail_native_subtitle_mux {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let counter = fixture.path().join("subtitle-mux-invocations");
+        let wrapper = fixture.path().join("ffmpeg-subtitle-mux-wrapper");
+        let real_ffmpeg = ffmpeg.display().to_string().replace('\'', "'\\''");
+        let counter_path = counter.display().to_string().replace('\'', "'\\''");
+        let script = format!(
+            "#!/bin/sh\n\
+             COUNTER='{counter_path}'\n\
+             case \"$*\" in *\"-h demuxer=hls\"*) exec '{real_ffmpeg}' \"$@\";; esac\n\
+             subtitle=0\n\
+             for arg in \"$@\"; do\n\
+             \x20 case \"$arg\" in */subtitles/local.m3u8) subtitle=1;; esac\n\
+             done\n\
+             if [ \"$subtitle\" = 1 ]; then\n\
+             \x20 printf 'subtitle\\n' >> \"$COUNTER\"\n\
+             \x20 printf '%s\\n' 'Stream specifier matches no streams' >&2\n\
+             \x20 exit 1\n\
+             fi\n\
+             printf 'without-subtitle\\n' >> \"$COUNTER\"\n\
+             exec '{real_ffmpeg}' \"$@\"\n"
+        );
+        std::fs::write(&wrapper, script).expect("write subtitle-mux FFmpeg wrapper");
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700))
+            .expect("make subtitle-mux FFmpeg wrapper executable");
         Some((wrapper, counter))
     } else {
         None
@@ -2234,9 +2293,11 @@ async fn assert_aes128_hls_vod_output(
     let task_video_dir = video_dir;
     let task_audio_dir = audio_dir;
     let task_client = client;
-    let task_ffmpeg = forced_exit_counter
+    let task_ffmpeg = subtitle_mux_failure
         .as_ref()
-        .map_or_else(|| ffmpeg.clone(), |(wrapper, _)| wrapper.clone());
+        .map(|(wrapper, _)| wrapper.clone())
+        .or_else(|| forced_exit_counter.as_ref().map(|(wrapper, _)| wrapper.clone()))
+        .unwrap_or_else(|| ffmpeg.clone());
     let task_downloaded = Arc::clone(&downloaded);
     let download_task = tokio::spawn(async move {
         run_incremental_hls_vod(ManifestIncrementalHlsVod {
@@ -2356,6 +2417,15 @@ async fn assert_aes128_hls_vod_output(
             "the completed-playlist recovery must run FFmpeg a second time"
         );
     }
+    if let Some((_, counter)) = subtitle_mux_failure.as_ref() {
+        assert_eq!(
+            tokio::fs::read_to_string(counter)
+                .await
+                .expect("read subtitle-mux invocation counter"),
+            "subtitle\nwithout-subtitle\n",
+            "a subtitle-only mux failure must retry completed native media without subtitles"
+        );
+    }
     drop(stop_sender);
     server.await.expect("AES-128 fixture server task");
 
@@ -2390,7 +2460,11 @@ async fn assert_aes128_hls_vod_output(
     verification_command
         .args(["-hide_banner", "-loglevel", "error", "-i"])
         .arg(&destination);
-    if with_native_subtitle && extension == "mp4" && !fail_native_subtitle {
+    if with_native_subtitle
+        && extension == "mp4"
+        && !fail_native_subtitle
+        && !fail_native_subtitle_mux
+    {
         // mov_text is supported by MP4, not Matroska. Keep the verification
         // output in MP4 while stream-copying both tracks from the destination.
         verification_command.args(["-map", "0:v:0", "-map", "0:s:0", "-c", "copy"]);
@@ -2453,7 +2527,7 @@ async fn assert_aes128_hls_vod_output(
             "the MPEG-TS video output must rebase its first PTS to zero, got {first_output_video_pts}s"
         );
         verification_command.args(["-map", "0:v:0", "-f", "null", "-"]);
-    } else if fail_native_subtitle {
+    } else if fail_native_subtitle || fail_native_subtitle_mux {
         verification_command.args(["-map", "0:v:0", "-f", "null", "-"]);
     } else if with_browser_caption || with_native_subtitle {
         // The CI FFmpeg build may not include a subtitle encoder for the
@@ -2477,6 +2551,7 @@ async fn assert_aes128_hls_vod_output(
         && extension == "mp4"
         && native_subtitle_format == Some(SubtitleFormat::Text)
         && !fail_native_subtitle
+        && !fail_native_subtitle_mux
     {
         let probe = tokio::process::Command::new("ffprobe")
             .args([
@@ -2651,7 +2726,7 @@ async fn assert_aes128_hls_vod_output(
             "an MP4 with an embedded native HLS subtitle must not publish an SRT sidecar"
         );
     }
-    if fail_native_subtitle {
+    if fail_native_subtitle || fail_native_subtitle_mux {
         let subtitle_probe = tokio::process::Command::new(&ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-i"])
             .arg(&destination)
@@ -2740,6 +2815,21 @@ async fn native_hls_fmp4_subtitle_is_stream_copied_into_mp4_output() {
 async fn native_hls_subtitle_uses_srt_sidecar_for_ts_output() {
     assert_aes128_hls_vod_output("ts", false, false, Some(SubtitleFormat::Text), false, false)
         .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_hls_subtitle_mux_failure_retries_incremental_media_without_subtitles() {
+    assert_aes128_hls_vod_output_case(
+        "mp4",
+        false,
+        false,
+        Some(SubtitleFormat::Text),
+        false,
+        false,
+        true,
+    )
+    .await;
 }
 
 #[tokio::test]

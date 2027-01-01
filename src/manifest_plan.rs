@@ -128,7 +128,7 @@ fn hls_mp4_codec_kind(codec: &str) -> Option<HlsMp4CodecKind> {
         return Some(HlsMp4CodecKind::Audio);
     }
 
-    if ["stpp"]
+    if ["stpp", "wvtt"]
         .iter()
         .any(|supported| sample_entry.eq_ignore_ascii_case(supported))
     {
@@ -1623,7 +1623,7 @@ video/1080p.m3u8
 "##;
         let unsupported = br##"#EXTM3U
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="subs/en.m3u8"
-#EXT-X-STREAM-INF:BANDWIDTH=2000000,SUBTITLES="subs",CODECS="avc1.640028,wvtt"
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,SUBTITLES="subs",CODECS="avc1.640028,foo.bar"
 video/1080p.m3u8
 "##;
 
@@ -1707,13 +1707,14 @@ video/1080p.m3u8
                 "{codec}"
             );
         }
-        let codec = "stpp.ttml.im1t";
-        assert_eq!(
-            hls_mp4_codec_kind(codec),
-            Some(HlsMp4CodecKind::Subtitle),
-            "{codec}"
-        );
-        for codec in ["vp8", "vorbis", "theora", "mp4a", "wvtt", ""] {
+        for codec in ["stpp.ttml.im1t", "wvtt"] {
+            assert_eq!(
+                hls_mp4_codec_kind(codec),
+                Some(HlsMp4CodecKind::Subtitle),
+                "{codec}"
+            );
+        }
+        for codec in ["vp8", "vorbis", "theora", "mp4a", ""] {
             assert_eq!(hls_mp4_codec_kind(codec), None, "{codec}");
         }
     }

@@ -287,6 +287,7 @@ fn subtitle_mux_unsupported(log: &str) -> bool {
     ]
     .iter()
     .any(|needle| log.contains(needle))
+        || (log.contains("could not write header") && log.contains("invalid argument"))
 }
 
 /// Whether FFmpeg rejected the input presentation rather than its output destination.

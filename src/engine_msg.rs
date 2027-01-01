@@ -33,7 +33,9 @@ pub(crate) enum PlaylistFileEvent {
     },
 }
 
-/// Per-rendition progress payload. Boxed to preserve the hot EngineMsg enum footprint.
+/// Progress payload for one manifest resource completion. Boxed to preserve the hot
+/// EngineMsg enum footprint. A zero `planned` marks an unbounded live capture;
+/// `completed` is then a delta for this event, not a cumulative track total.
 pub(crate) struct ManifestResourceProgressEvent {
     pub(crate) downloaded: u64,
     pub(crate) track: crate::manifest_destination::TrackKind,

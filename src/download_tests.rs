@@ -8839,7 +8839,6 @@ fn manifest_live_progress_without_counts_stays_indeterminate() {
     assert!(manager.piece_bitmap(id).is_empty());
 }
 
-
 #[test]
 fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
     let (_queue_lock, _main_loop_lock) = test_locks();
@@ -8868,7 +8867,9 @@ fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
 
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("2 resources fetched") && std::time::Instant::now() < deadline {
+    while !item.detail().contains("2 resources fetched")
+        && std::time::Instant::now() < deadline
+    {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -8881,7 +8882,8 @@ fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
     }
 
     assert!(
-        detail.contains("Live") && detail.contains("2 resources fetched"),
+        detail.contains(&gettextrs::gettext("Live"))
+            && detail.contains("2 resources fetched"),
         "live progress should show fetched resources, got: {detail}"
     );
     assert!(

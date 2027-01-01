@@ -481,7 +481,7 @@ fn feed_mp4_samples_to_plan(
             && let Some(input) =
                 map_event(*event, is_subtitle_input, track_offset, &mut track_map, &mut summary)?
         {
-            if matches!(input, MuxInput::Track(_)) {
+            if matches!(&input, MuxInput::Track(_)) {
                 return Ok(());
             }
             plan.feed(input, Instant::ZERO)

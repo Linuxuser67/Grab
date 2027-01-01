@@ -9872,14 +9872,14 @@ async fn live_manifest_resource_fetch_reports_each_completion_without_a_total() 
         "each live resource completion should produce one progress event"
     );
     assert!(
-        reports.iter().all(
-            |(track, completed, planned, counts_for_rate)| {
+        reports
+            .iter()
+            .all(|(track, completed, planned, counts_for_rate)| {
                 *track == crate::manifest_destination::TrackKind::Video
                     && *completed == 1
                     && *planned == 0
                     && !counts_for_rate
-            }
-        ),
+            }),
         "live resource events must be indeterminate deltas, got: {reports:?}"
     );
 }

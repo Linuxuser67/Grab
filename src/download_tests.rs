@@ -8867,9 +8867,7 @@ fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
 
     let context = glib::MainContext::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !item.detail().contains("2 resources fetched")
-        && std::time::Instant::now() < deadline
-    {
+    while !item.detail().contains("2 resources fetched") && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -8882,8 +8880,7 @@ fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
     }
 
     assert!(
-        detail.contains(&gettextrs::gettext("Live"))
-            && detail.contains("2 resources fetched"),
+        detail.contains(&gettextrs::gettext("Live")) && detail.contains("2 resources fetched"),
         "live progress should show fetched resources, got: {detail}"
     );
     assert!(
@@ -8891,7 +8888,11 @@ fn manifest_live_progress_counts_completed_resources_without_a_fraction() {
         "live progress must not invent a total percentage or ETA, got: {detail}"
     );
     assert_eq!(item.progress(), 0.0, "live progress stays indeterminate");
-    assert_eq!(item.manifest_counts(), None, "live work has no finite block map");
+    assert_eq!(
+        item.manifest_counts(),
+        None,
+        "live work has no finite block map"
+    );
 }
 
 #[test]

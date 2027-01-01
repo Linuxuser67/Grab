@@ -1149,19 +1149,16 @@ pub(super) async fn apply_dash_live_snapshot(
             &track.directory,
             if plan.low_latency { 1 } else { connections },
             super::ManifestResourceProgressReporter {
-                track: track
-                    .destination_part
-                    .as_ref()
-                    .map_or_else(
-                        || {
-                            if track.track_filename == "audio-track.mp4" {
-                                crate::manifest_destination::TrackKind::Audio
-                            } else {
-                                crate::manifest_destination::TrackKind::Video
-                            }
-                        },
-                        |destination| destination.track,
-                    ),
+                track: track.destination_part.as_ref().map_or_else(
+                    || {
+                        if track.track_filename == "audio-track.mp4" {
+                            crate::manifest_destination::TrackKind::Audio
+                        } else {
+                            crate::manifest_destination::TrackKind::Video
+                        }
+                    },
+                    |destination| destination.track,
+                ),
                 tx,
                 downloaded,
             },

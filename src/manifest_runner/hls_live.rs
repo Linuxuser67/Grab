@@ -2913,7 +2913,7 @@ async fn run_live_hls_tracks_with_loaded_tracks(
             Ok(mut track) => {
                 track.track_kind = TrackKind::Subtitles;
                 Some(track)
-            },
+            }
             Err(error) => {
                 tracing::warn!(
                     playlist = %diagnostic_url(&plan.playlist_url),

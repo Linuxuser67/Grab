@@ -356,7 +356,6 @@ dependencies = [
  "broadcast-core",
  "isobmff",
  "memchr",
- "serde",
  "thiserror 2.0.24",
 ]
 
@@ -370,7 +369,6 @@ dependencies = [
  "broadcast-core",
  "erased-serde",
  "hex",
- "iso-639",
  "jiff 1.1.1",
  "quick-xml 0.42.0",
  "serde",
@@ -409,29 +407,6 @@ dependencies = [
  "broadcast-core",
  "jiff 1.1.1",
  "serde",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "broadcast-matroska"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab03d2f5846677800b50b885f48b72ea976088529e0ce9045360485fc7868a56"
-dependencies = [
- "broadcast-core",
- "bytes",
- "serde",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "broadcast-smooth"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c44c86985a290bbca7a3497f4ce8c208395d7ef5affab62a9afd17979d588dc"
-dependencies = [
- "broadcast-common",
- "broadcast-core",
  "thiserror 2.0.24",
 ]
 
@@ -527,17 +502,6 @@ dependencies = [
  "jobserver",
  "libc",
  "shlex",
-]
-
-[[package]]
-name = "cc-data"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efeb04af2411663a8457efe42220500005181ba6435e1894c20fb017c545fe5d"
-dependencies = [
- "broadcast-core",
- "serde",
- "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -955,10 +919,7 @@ checksum = "b581958a5d15386166d0a685042464d18695f507aa5f76f3e1ab9e7a392ea92f"
 dependencies = [
  "broadcast-common",
  "broadcast-core",
- "bytes",
- "jiff 1.1.1",
  "mpeg-ts",
- "serde",
  "thiserror 2.0.24",
 ]
 
@@ -1980,12 +1941,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
-name = "iso-639"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad7d3f647f560b2e5c7d7da6d9326223893247feb3e086a388a14654683aa2f2"
-
-[[package]]
 name = "isobmff"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2818,22 +2773,6 @@ dependencies = [
  "broadcast-common",
  "broadcast-core",
  "mpeg-ts",
- "serde",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "mpeg-ps"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb6288f999bd9e20481dcfd4db7cc60bbe3217816748c5169f714d3ebb9a253e"
-dependencies = [
- "broadcast-common",
- "broadcast-core",
- "memchr",
- "mpeg-pes",
- "mpeg-ts",
- "serde",
  "thiserror 2.0.24",
 ]
 
@@ -2847,7 +2786,6 @@ dependencies = [
  "broadcast-core",
  "bytes",
  "memchr",
- "serde",
  "thiserror 2.0.24",
 ]
 
@@ -3727,19 +3665,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rtp-packet"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "346e71b96c12d5e617c332a48128d3f9f1d4844581d0d504485445b7988c2802"
-dependencies = [
- "broadcast-common",
- "broadcast-core",
- "mpeg-ts",
- "serde",
- "thiserror 2.0.24",
-]
-
-[[package]]
 name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4169,8 +4094,6 @@ dependencies = [
  "broadcast-common",
  "broadcast-core",
  "mpeg-pes",
- "rtp-packet",
- "serde",
  "thiserror 2.0.24",
 ]
 
@@ -4670,21 +4593,11 @@ dependencies = [
  "broadcast-bitstream",
  "broadcast-common",
  "broadcast-core",
- "broadcast-dash",
- "broadcast-hls",
- "broadcast-matroska",
- "broadcast-smooth",
  "bytes",
- "cc-data",
  "dvb-si",
  "isobmff",
- "jiff 1.1.1",
  "mpeg-pes",
- "mpeg-ps",
  "mpeg-ts",
- "quick-xml 0.42.0",
- "rtp-packet",
- "serde",
  "st291",
  "thiserror 2.0.24",
 ]

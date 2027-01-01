@@ -1,8 +1,7 @@
-//! Lossless MP4 remuxing for selected HLS fMP4 subtitle tracks.
+//! Lossless MP4 remuxing for HLS fMP4 WebVTT subtitle tracks.
 //!
-//! FFmpeg does not expose every HLS fMP4 subtitle sample entry through its
-//! HLS demuxer. transmux carries wvtt/stpp entries through its sample IR and
-//! writes them into a progressive MP4 without decoding subtitle payloads.
+//! FFmpeg 9.1's MOV muxer has no WVTT sample-entry mapping. This adapter
+//! uses transmux only for WVTT; TTML/stpp and ordinary A/V remain on FFmpeg.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -11,12 +10,14 @@ use std::path::Path;
 
 use broadcast_core::ids::TrackId;
 use broadcast_core::stage::{Instant, Stage};
+use isobmff::driver::{DriverStep, FileReader};
 use isobmff::writer::{Interleave, Layout, MovieHeader, Sink};
+use isobmff::{ReaderConfig, plan::OwnedPlan};
 use tempfile::NamedTempFile;
 use transmux::ir::DemuxEvent;
 use transmux::mp4_demux::{Mp4Demux, Mp4DemuxConfig, Mp4Input};
 use transmux::mux_stage::{MuxInput, MuxOutput};
-use transmux::pipeline::CodecConfig;
+use transmux::pipeline::{CodecConfig, SubtitleSampleEntry};
 use transmux::{PlanPass, ProgressiveMuxStage};
 
 const MP4_READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -36,6 +37,108 @@ enum Mp4Visit {
 
 fn mp4_limits() -> isobmff::Limits {
     isobmff::Limits::for_profile(broadcast_core::Profile::Server)
+}
+
+fn open_regular_mp4(path: &Path, purpose: &str) -> Result<File, String> {
+    let before = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("Could not inspect {purpose} {}: {error}", path.display()))?;
+    if before.file_type().is_symlink() || !before.is_file() {
+        return Err(format!("{purpose} is not a regular file: {}", path.display()));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = options
+        .open(path)
+        .map_err(|error| format!("Could not open {purpose} {}: {error}", path.display()))?;
+    let opened = file
+        .metadata()
+        .map_err(|error| format!("Could not inspect opened {purpose}: {error}"))?;
+    let after = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("Could not recheck {purpose} {}: {error}", path.display()))?;
+    if after.file_type().is_symlink() || !after.is_file() {
+        return Err(format!("{purpose} changed while it was opened"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if opened.dev() != after.dev() || opened.ino() != after.ino() {
+            return Err(format!("{purpose} changed while it was opened"));
+        }
+    }
+    if !opened.is_file() {
+        return Err(format!("Opened {purpose} is not a regular file"));
+    }
+    Ok(file)
+}
+
+fn read_source_mp4_plan(path: &Path) -> Result<OwnedPlan, String> {
+    let file = open_regular_mp4(path, "A/V MP4 metadata source")?;
+    let mut reader = FileReader::new(file, ReaderConfig::new(mp4_limits()))
+        .map_err(|error| format!("Could not initialize A/V MP4 metadata reader: {error}"))?;
+    loop {
+        match reader.step() {
+            Ok(DriverStep::Tracks(_)) => break,
+            Ok(DriverStep::Done) => {
+                return Err("A/V MP4 contains no progressive movie track table".to_string());
+            }
+            Ok(DriverStep::Damage(damage)) => {
+                return Err(format!("A/V MP4 metadata contains damaged BMFF data: {damage:?}"));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                return Err(format!("Could not parse A/V MP4 track metadata: {error}"));
+            }
+        }
+    }
+    reader
+        .plan()
+        .ok_or_else(|| "A/V MP4 did not expose its progressive sample plan".to_string())?
+        .to_owned_plan(&mp4_limits())
+        .map_err(|error| format!("Could not retain A/V MP4 track metadata: {error}"))
+}
+
+fn graft_source_metadata(
+    generated: OwnedPlan,
+    source: &OwnedPlan,
+) -> Result<OwnedPlan, String> {
+    let mut tracks = generated.tracks().to_vec();
+    for track in &mut tracks {
+        let Some(original) = source.track(track.setup.track_id) else {
+            // New tracks are the WVTT subtitle tracks. Their metadata is
+            // intentionally generated from their own fMP4 sample entry.
+            continue;
+        };
+        track.setup = original.setup.clone();
+        track.entries = original.entries.clone();
+        track.edts_after_mdia = original.edts_after_mdia;
+        track.shell = original.shell.clone();
+    }
+
+    let mut shell = source
+        .shell()
+        .cloned()
+        .ok_or_else(|| "A/V MP4 metadata source did not provide a movie shell".to_string())?;
+    // The old sample offsets and top-level indexes no longer describe the
+    // newly interleaved file. Preserve the movie's typed header and opaque
+    // metadata, but discard offset-bearing layout/index boxes.
+    shell.top_level.clear();
+    shell.media_lead = None;
+    shell.leading_mdats = None;
+    shell.mdats.clear();
+    let next_track_id = tracks
+        .iter()
+        .map(|track| track.setup.track_id.value())
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    shell.mvhd.next_track_id = next_track_id;
+
+    Ok(OwnedPlan::new(tracks).with_shell(shell))
 }
 
 /// Retain the existing output inode before any remux work. The path is checked
@@ -183,7 +286,7 @@ fn visit_mp4(
         visit(Mp4Visit::MovieTimescale(timescale))?;
     }
     while let Some(event) = demux.poll() {
-        visit(Mp4Visit::Event(event))?;
+        visit(Mp4Visit::Event(Box::new(event)))?;
     }
 
     movie_timescale.ok_or_else(|| {
@@ -528,6 +631,8 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
     let owned_plan = plan
         .poll()
         .ok_or_else(|| "The MP4 remux sample plan was not produced".to_string())?;
+    let source_plan = read_source_mp4_plan(audio_video)?;
+    let owned_plan = graft_source_metadata(owned_plan, &source_plan)?;
 
     let layout = Layout::new(
         true,

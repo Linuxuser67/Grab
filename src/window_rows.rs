@@ -1460,9 +1460,6 @@ impl DownloadGroupRow {
     }
 }
 
-/// A collection file is a read-only projection of one shared downloader
-/// process. It intentionally has no per-file process controls: pause/cancel
-/// semantics belong to the parent collection job.
 /// Pulse only while a collection file has no percentage; finite child rows
 /// do not create idle timers in large collections.
 fn start_collection_file_pulse(
@@ -1494,6 +1491,9 @@ fn start_collection_file_pulse(
     });
 }
 
+/// A collection file is a read-only projection of one shared downloader
+/// process. It intentionally has no per-file process controls: pause/cancel
+/// semantics belong to the parent collection job.
 fn build_collection_file_row(item: &crate::download::DownloadItem) -> gtk4::ListBoxRow {
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     outer.set_margin_top(5);

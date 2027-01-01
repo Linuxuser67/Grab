@@ -1720,6 +1720,31 @@ video/1080p.m3u8
     }
 
     #[test]
+    fn hls_mp4_codec_classifier_accepts_extended_mp4_sample_entries() {
+        for codec in ["vvc1", "vvi1", "vp08"] {
+            assert_eq!(
+                hls_mp4_codec_kind(codec),
+                Some(HlsMp4CodecKind::Video),
+                "{codec}"
+            );
+        }
+        for codec in ["ac-4", "dtsc", "dtsh", "dtsl", "dtse", "mhm1"] {
+            assert_eq!(
+                hls_mp4_codec_kind(codec),
+                Some(HlsMp4CodecKind::Audio),
+                "{codec}"
+            );
+        }
+    }
+
+    #[test]
+    fn hls_mp4_codec_classifier_keeps_unknown_sample_entries_unsupported() {
+        for codec in ["opus", "vvc2", "ac-5", "dtsx", "mhm2", "vp10"] {
+            assert_eq!(hls_mp4_codec_kind(codec), None, "{codec}");
+        }
+    }
+
+    #[test]
     fn media_playlist_choice_uses_declared_bitrate_without_a_probe() {
         let plan = crate::manifest::plan_hls_media_playlist(
             "https://cdn.example.test/media.m3u8",

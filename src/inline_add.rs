@@ -2570,6 +2570,7 @@ fn submit_gallery_all(
         speed_limit: crate::gallery_runner::gallery_speed_limit(settings),
         range: None,
         selected_file_hashes: None,
+        selected_file_urls: None,
         file_rows: Vec::new(),
     };
     let enqueue_manager = Rc::clone(manager);

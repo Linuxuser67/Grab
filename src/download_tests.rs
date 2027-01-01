@@ -12779,6 +12779,7 @@ fn gallery_job_fixture() -> crate::gallery_argv::GalleryJob {
         speed_limit: None,
         range: None,
         selected_file_hashes: None,
+        selected_file_urls: None,
         file_rows: Vec::new(),
     }
 }
@@ -13677,6 +13678,7 @@ fn test_gallery_job(dest_dir: std::path::PathBuf) -> crate::gallery_argv::Galler
         speed_limit: None,
         range: None,
         selected_file_hashes: None,
+        selected_file_urls: None,
         file_rows: Vec::new(),
     }
 }

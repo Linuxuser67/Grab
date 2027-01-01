@@ -173,6 +173,7 @@ async fn gallery_integration_probe_download_resume() {
         speed_limit: None,
         range: None,
         selected_file_hashes: None,
+        selected_file_urls: None,
         file_rows: Vec::new(),
     };
     let completed = std::cell::Cell::new(0u32);
@@ -268,6 +269,7 @@ async fn gallery_integration_filtered_download() {
         speed_limit: None,
         range: None,
         selected_file_hashes: None,
+        selected_file_urls: None,
         file_rows: Vec::new(),
     };
     let result =
@@ -352,6 +354,7 @@ async fn gallery_integration_selected_download_uses_global_file_filter() {
         speed_limit: None,
         range: Some("1".to_string()),
         selected_file_hashes: Some(selected_file_hashes),
+        selected_file_urls: None,
         file_rows: Vec::new(),
     };
     let expected_stem = selected
@@ -466,6 +469,7 @@ async fn gallery_integration_range_indexes_filtered_files() {
         speed_limit: None,
         range: Some(range),
         selected_file_hashes: None,
+        selected_file_urls: None,
         file_rows: Vec::new(),
     };
     let result =
@@ -616,6 +620,7 @@ for child_name, files in children:
         speed_limit: None,
         range: Some("3-4".to_string()),
         selected_file_hashes: Some(selected_file_hashes),
+        selected_file_urls: None,
         file_rows: Vec::new(),
     };
 

@@ -524,6 +524,11 @@ pub struct GalleryJob {
         deserialize_with = "selected_file_hashes_serde::deserialize"
     )]
     pub selected_file_hashes: Option<Vec<String>>,
+    /// Exact media URLs for picker-selected rows; session-only so signed URLs
+    /// never reach the persisted queue file.
+    #[allow(dead_code)]
+    #[serde(skip, default)]
+    pub selected_file_urls: Option<Vec<String>>,
     /// File rows are projected into the collection UI and persist with the
     /// single gallery owner, not as independently scheduled queue entries.
     #[serde(default)]
@@ -741,6 +746,7 @@ mod tests {
             speed_limit: None,
             range: None,
             selected_file_hashes: None,
+            selected_file_urls: None,
             file_rows: Vec::new(),
         };
         let mut payload = serde_json::to_value(job).expect("serialize gallery job");

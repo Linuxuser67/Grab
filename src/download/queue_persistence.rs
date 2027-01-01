@@ -699,6 +699,7 @@ mod referrer_persistence_tests {
                 speed_limit: None,
                 range: Some("3-4".to_string()),
                 selected_file_hashes: Some(vec![selected_hash.clone()]),
+                selected_file_urls: None,
                 file_rows: Vec::new(),
             },
         );

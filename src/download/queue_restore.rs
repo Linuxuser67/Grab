@@ -230,6 +230,7 @@ impl DownloadManager {
                         speed_limit: None,
                         range: None,
                         selected_file_hashes: None,
+                        selected_file_urls: None,
                         file_rows: Vec::new(),
                     })
                 } else {
@@ -1180,6 +1181,7 @@ mod referrer_restore_tests {
             speed_limit: None,
             range: None,
             selected_file_hashes: None,
+            selected_file_urls: None,
             file_rows: rows,
         };
         let mut item: StoredItem = serde_json::from_value(serde_json::json!({
@@ -1227,6 +1229,7 @@ mod referrer_restore_tests {
             speed_limit: None,
             range: None,
             selected_file_hashes: None,
+            selected_file_urls: None,
             file_rows: Vec::new(),
         };
         let item: StoredItem = serde_json::from_value(serde_json::json!({

@@ -649,6 +649,7 @@ pub(crate) fn push_gallery_picker_page(
                 // fallback so restoring this entry cannot become full-gallery.
                 range: Some(range),
                 selected_file_hashes: Some(selected_file_hashes),
+                selected_file_urls: None,
                 file_rows: Vec::new(),
             };
             let manager = Rc::clone(&manager);

@@ -517,9 +517,7 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
         }
     })?;
     if subtitle_summary.subtitle_tracks == 0 {
-        return Err(
-            "The assembled HLS fMP4 input contains no wvtt subtitle track".to_string(),
-        );
+        return Err("The assembled HLS fMP4 input contains no wvtt subtitle track".to_string());
     }
 
     let movie_timescale = movie_timescale

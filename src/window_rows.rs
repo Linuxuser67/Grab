@@ -329,22 +329,37 @@ struct ProgressAccessibility {
 }
 
 fn progress_accessibility(
-    _status: DownloadStatus,
-    _is_live: bool,
+    status: DownloadStatus,
+    is_live: bool,
     progress: f64,
 ) -> ProgressAccessibility {
-    ProgressAccessibility {
-        label: format!(
-            "{}: {}%",
-            gettext("Download progress"),
-            (progress.clamp(0.0, 1.0) * 100.0).round() as i32
-        ),
-        value_text: None,
+    let indeterminate_label = if is_live && status != DownloadStatus::Done {
+        Some(gettext("Live recording"))
+    } else if status != DownloadStatus::Done && progress <= 0.0 {
+        Some(gettext("Download progress"))
+    } else {
+        None
+    };
+
+    if let Some(label) = indeterminate_label {
+        ProgressAccessibility {
+            label,
+            value_text: Some(gettext("In progress")),
+        }
+    } else {
+        ProgressAccessibility {
+            label: format!(
+                "{}: {}%",
+                gettext("Download progress"),
+                (progress.clamp(0.0, 1.0) * 100.0).round() as i32
+            ),
+            value_text: None,
+        }
     }
 }
 
-fn should_show_spinner(status: DownloadStatus, _is_live: bool, _progress: f64) -> bool {
-    status == DownloadStatus::Downloading
+fn should_show_spinner(status: DownloadStatus, is_live: bool, progress: f64) -> bool {
+    status == DownloadStatus::Downloading && !should_pulse(status, is_live, progress)
 }
 
 #[cfg(test)]
@@ -353,14 +368,19 @@ mod progress_feedback_tests {
 
     #[test]
     fn live_rows_expose_a_textual_accessibility_value_instead_of_zero_percent() {
-        let accessibility = progress_accessibility(DownloadStatus::Downloading, true, 0.0);
-        assert_eq!(accessibility.label, "Live recording");
-        assert_eq!(accessibility.value_text.as_deref(), Some("In progress"));
+        for accessibility in [
+            progress_accessibility(DownloadStatus::Downloading, true, 0.0),
+            progress_accessibility(DownloadStatus::Downloading, true, 0.42),
+        ] {
+            assert_eq!(accessibility.label, "Live recording");
+            assert_eq!(accessibility.value_text.as_deref(), Some("In progress"));
+        }
     }
 
     #[test]
     fn live_rows_hide_the_duplicate_spinner_when_the_bar_is_indeterminate() {
         assert!(!should_show_spinner(DownloadStatus::Downloading, true, 0.0));
+        assert!(!should_show_spinner(DownloadStatus::Downloading, true, 0.42));
     }
 
     #[test]
@@ -368,7 +388,11 @@ mod progress_feedback_tests {
         let accessibility = progress_accessibility(DownloadStatus::Downloading, false, 0.0);
         assert_eq!(accessibility.label, "Download progress");
         assert_eq!(accessibility.value_text.as_deref(), Some("In progress"));
-        assert!(!should_show_spinner(DownloadStatus::Downloading, false, 0.0));
+        assert!(!should_show_spinner(
+            DownloadStatus::Downloading,
+            false,
+            0.0
+        ));
     }
 
     #[test]
@@ -376,7 +400,11 @@ mod progress_feedback_tests {
         let accessibility = progress_accessibility(DownloadStatus::Downloading, false, 0.42);
         assert_eq!(accessibility.label, "Download progress: 42%");
         assert_eq!(accessibility.value_text, None);
-        assert!(should_show_spinner(DownloadStatus::Downloading, false, 0.42));
+        assert!(should_show_spinner(
+            DownloadStatus::Downloading,
+            false,
+            0.42
+        ));
     }
 
     #[test]

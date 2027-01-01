@@ -26,11 +26,18 @@ static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
 #[cfg(test)]
-pub(super) fn queue_persist_warning_is_current(
-    _event_active: bool,
-    _warning_latched: &AtomicBool,
-) -> bool {
-    false
+#[derive(Default)]
+pub(super) struct QueuePersistWarningState;
+
+#[cfg(test)]
+impl QueuePersistWarningState {
+    pub(super) fn record_result(&self, _persisted: bool) -> bool {
+        false
+    }
+
+    pub(super) fn claim_notification(&self) -> bool {
+        false
+    }
 }
 /// Track the latest queue persistence warning state before the window callback exists.
 pub(super) fn set_pending_queue_persist_warning(pending: &std::cell::Cell<bool>, active: bool) {
@@ -833,20 +840,39 @@ mod queue_persist_warning_tests {
     use std::sync::atomic::AtomicBool;
 
     #[test]
-    fn queued_warning_event_is_ignored_after_a_successful_save() {
-        let warning_latched = AtomicBool::new(true);
+    fn queue_warning_state_coalesces_notifications_and_rejects_stale_events() {
+        let state = super::QueuePersistWarningState::default();
         assert!(
-            super::queue_persist_warning_is_current(true, &warning_latched),
-            "a current failure should be eligible to notify the user"
-        );
-        warning_latched.store(false, std::sync::atomic::Ordering::Release);
-        assert!(
-            !super::queue_persist_warning_is_current(true, &warning_latched),
-            "a queued failure event must not show a stale warning after recovery"
+            state.record_result(false),
+            "the first failed save must start a warning episode"
         );
         assert!(
-            !super::queue_persist_warning_is_current(false, &warning_latched),
-            "a recovery event must never show a warning"
+            state.claim_notification(),
+            "a current failure episode must be eligible for one toast"
+        );
+        assert!(
+            !state.claim_notification(),
+            "callback setup and event delivery must not show duplicate toasts"
+        );
+        assert!(
+            !state.record_result(false),
+            "repeated failures must remain coalesced"
+        );
+        assert!(
+            !state.record_result(true),
+            "a successful save resets the warning episode without a toast"
+        );
+        assert!(
+            !state.claim_notification(),
+            "a queued failure event must not show a stale toast after recovery"
+        );
+        assert!(
+            state.record_result(false),
+            "a later failure must start a fresh warning episode"
+        );
+        assert!(
+            state.claim_notification(),
+            "the fresh failure episode must notify again"
         );
     }
     #[test]

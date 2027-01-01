@@ -113,7 +113,6 @@ pub(super) async fn assemble_fmp4_input(
     output_options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
         output_options.mode(0o600);
     }
     let mut output = output_options.open(&temporary).await.map_err(|error| {
@@ -128,7 +127,6 @@ pub(super) async fn assemble_fmp4_input(
             input_options.read(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::OpenOptionsExt as _;
                 input_options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
             }
             let mut input = input_options.open(path).await.map_err(|error| {

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use broadcast_core::ids::TrackId;
 use broadcast_core::stage::{Instant, Stage};
@@ -18,9 +18,12 @@ use transmux::ir::DemuxEvent;
 use transmux::mp4_demux::{Mp4Demux, Mp4DemuxConfig, Mp4Input};
 use transmux::mux_stage::{MuxInput, MuxOutput};
 use transmux::pipeline::{CodecConfig, SubtitleSampleEntry};
+use transmux::ts_demux::{StreamingTsDemux, TsDemuxLimits};
 use transmux::{PlanPass, ProgressiveMuxStage};
 
 const MP4_READ_CHUNK_BYTES: usize = 64 * 1024;
+const TS_READ_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_LOCAL_TS_PLAYLIST_BYTES: u64 = 16 * 1024 * 1024;
 const MP4_INTERLEAVE_MILLIS: u32 = 500;
 
 #[derive(Default)]
@@ -39,7 +42,7 @@ fn mp4_limits() -> isobmff::Limits {
     isobmff::Limits::for_profile(broadcast_core::Profile::Server)
 }
 
-fn open_regular_mp4(path: &Path, purpose: &str) -> Result<File, String> {
+fn open_regular_input(path: &Path, purpose: &str) -> Result<File, String> {
     let before = std::fs::symlink_metadata(path)
         .map_err(|error| format!("Could not inspect {purpose} {}: {error}", path.display()))?;
     if before.file_type().is_symlink() || !before.is_file() {
@@ -80,7 +83,7 @@ fn open_regular_mp4(path: &Path, purpose: &str) -> Result<File, String> {
 }
 
 fn read_source_mp4_plan(path: &Path) -> Result<OwnedPlan, String> {
-    let file = open_regular_mp4(path, "A/V MP4 metadata source")?;
+    let file = open_regular_input(path, "A/V MP4 metadata source")?;
     let mut reader = FileReader::new(file, ReaderConfig::new(mp4_limits()))
         .map_err(|error| format!("Could not initialize A/V MP4 metadata reader: {error}"))?;
     loop {
@@ -737,6 +740,249 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
     publish_remuxed_file(temporary, output, owned_output)
 }
 
+enum TsAudioInput {
+    Stream,
+    PlaylistSegments(Vec<PathBuf>),
+}
+
+fn is_safe_playlist_segment_name(name: &str) -> bool {
+    crate::file_names::is_single_component(name) && !name.contains('\\')
+}
+
+/// Recognize a concatenated clear MPEG-TS track or a localized clear HLS
+/// media playlist whose segments are staged files beside it.
+fn open_ts_audio_input(path: &Path) -> Result<Option<TsAudioInput>, String> {
+    let mut file = open_regular_input(path, "MPEG-TS audio input")?;
+    let mut prefix = [0_u8; 7];
+    let prefix_read = file.read(&mut prefix).map_err(|error| {
+        format!(
+            "Could not read MPEG-TS audio input {}: {error}",
+            path.display()
+        )
+    })?;
+    if prefix_read != prefix.len() || &prefix != b"#EXTM3U" {
+        return Ok(Some(TsAudioInput::Stream));
+    }
+    let metadata = file.metadata().map_err(|error| {
+        format!(
+            "Could not inspect MPEG-TS audio playlist {}: {error}",
+            path.display()
+        )
+    })?;
+    if metadata.len() > MAX_LOCAL_TS_PLAYLIST_BYTES {
+        return Err(format!(
+            "The local MPEG-TS audio playlist exceeds its size limit: {}",
+            path.display()
+        ));
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|error| {
+        format!(
+            "Could not rewind MPEG-TS audio playlist {}: {error}",
+            path.display()
+        )
+    })?;
+    let mut playlist = String::new();
+    file.read_to_string(&mut playlist).map_err(|error| {
+        format!(
+            "Could not read MPEG-TS audio playlist {}: {error}",
+            path.display()
+        )
+    })?;
+    if playlist.lines().any(|line| {
+        line.starts_with("#EXT-X-MAP:")
+            || line.starts_with("#EXT-X-KEY:")
+            || line.starts_with("#EXT-X-BYTERANGE:")
+            || line.trim() == "#EXT-X-GAP"
+    }) {
+        // Only clear, plain MPEG-TS playlists are in scope; init maps, keys,
+        // byte ranges and gaps stay on FFmpeg's HLS demuxer.
+        return Ok(None);
+    }
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut segments = Vec::new();
+    for line in playlist.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !is_safe_playlist_segment_name(line) {
+            return Err(format!(
+                "The local MPEG-TS audio playlist contains an unsafe segment name: {line}"
+            ));
+        }
+        segments.push(directory.join(line));
+    }
+    if segments.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(TsAudioInput::PlaylistSegments(segments)))
+}
+
+fn feed_ts_audio(
+    demux: &mut StreamingTsDemux,
+    reader: &mut impl Read,
+    buffer: &mut [u8],
+    path: &Path,
+    visit: &mut impl FnMut(DemuxEvent) -> Result<(), String>,
+) -> Result<(), String> {
+    loop {
+        let read = reader.read(buffer).map_err(|error| {
+            format!(
+                "Could not read MPEG-TS audio input {}: {error}",
+                path.display()
+            )
+        })?;
+        if read == 0 {
+            break;
+        }
+        demux.feed(&buffer[..read]).map_err(|error| {
+            format!(
+                "Could not demux MPEG-TS audio input {}: {error}",
+                path.display()
+            )
+        })?;
+        while let Some(event) = demux.poll_event() {
+            visit(event)?;
+        }
+    }
+    Ok(())
+}
+
+/// Stream a clear MPEG-TS audio track or localized TS playlist through transmux.
+/// Returns `Ok(false)` when the path is not a supported clear TS input.
+fn visit_ts_audio(
+    path: &Path,
+    mut visit: impl FnMut(DemuxEvent) -> Result<(), String>,
+) -> Result<bool, String> {
+    let Some(input) = open_ts_audio_input(path)? else {
+        return Ok(false);
+    };
+    let mut demux =
+        StreamingTsDemux::new(TsDemuxLimits::for_profile(broadcast_core::Profile::Server))
+            .with_strict_pmt_order();
+    let mut buffer = vec![0_u8; TS_READ_CHUNK_BYTES];
+    match input {
+        TsAudioInput::Stream => {
+            let mut file = open_regular_input(path, "MPEG-TS audio input")?;
+            feed_ts_audio(&mut demux, &mut file, &mut buffer, path, &mut visit)?;
+        }
+        TsAudioInput::PlaylistSegments(segments) => {
+            for segment in segments {
+                let mut file = open_regular_input(&segment, "MPEG-TS audio segment")?;
+                feed_ts_audio(&mut demux, &mut file, &mut buffer, &segment, &mut visit)?;
+            }
+        }
+    }
+    demux.finish().map_err(|error| {
+        format!(
+            "Could not finish MPEG-TS demux for {}: {error}",
+            path.display()
+        )
+    })?;
+    while let Some(event) = demux.poll_event() {
+        visit(event)?;
+    }
+    Ok(true)
+}
+
+fn map_ts_mpeg_h_event(
+    event: DemuxEvent,
+    mpeg_h_track: &mut Option<TrackId>,
+) -> Result<Option<MuxInput>, String> {
+    match event {
+        DemuxEvent::TrackAdded(mut spec) => {
+            if !matches!(&spec.config, CodecConfig::MpegH { .. }) {
+                return Ok(None);
+            }
+            if mpeg_h_track.is_some() {
+                return Err(
+                    "The MPEG-TS input contains more than one MPEG-H main stream".to_string(),
+                );
+            }
+            if !spec.config.is_muxable_in_bmff() {
+                return Err(format!(
+                    "The MPEG-H TS remuxer cannot carry the {} track",
+                    spec.config.name()
+                ));
+            }
+            *mpeg_h_track = Some(spec.track_id);
+            Ok(Some(MuxInput::Track(Box::new(spec))))
+        }
+        DemuxEvent::TrackUpdated(spec) => {
+            if Some(spec.track_id) != *mpeg_h_track {
+                if matches!(&spec.config, CodecConfig::MpegH { .. }) {
+                    return Err(
+                        "The MPEG-TS input announced an additional MPEG-H main stream".to_string(),
+                    );
+                }
+                return Ok(None);
+            }
+            if !matches!(&spec.config, CodecConfig::MpegH { .. })
+                || !spec.config.is_muxable_in_bmff()
+            {
+                return Err(format!(
+                    "The MPEG-H TS track update is not representable: {}",
+                    spec.config.name()
+                ));
+            }
+            Ok(Some(MuxInput::Track(Box::new(spec))))
+        }
+        DemuxEvent::Sample {
+            track_id, sample, ..
+        } => {
+            if Some(track_id) != *mpeg_h_track {
+                return Ok(None);
+            }
+            Ok(Some(MuxInput::Sample {
+                track: track_id,
+                sample,
+            }))
+        }
+        DemuxEvent::Discontinuity { track, .. } => {
+            let Some(mpeg_h_track) = *mpeg_h_track else {
+                return Ok(None);
+            };
+            if track.is_some_and(|track| track != mpeg_h_track) {
+                return Ok(None);
+            }
+            Ok(Some(MuxInput::Discontinuity {
+                track: Some(mpeg_h_track),
+            }))
+        }
+        DemuxEvent::TrackRemoved { track_id, .. } => {
+            if Some(track_id) == *mpeg_h_track {
+                return Err(format!(
+                    "The MPEG-H TS input changes its track set after initialization (track {})",
+                    track_id.value()
+                ));
+            }
+            Ok(None)
+        }
+        // Other tracks stay on FFmpeg: their abandonment or transport damage
+        // must not block extracting the MPEG-H main track.
+        DemuxEvent::TrackAbandoned { track_id, .. } => {
+            if track_id.is_some() && track_id == *mpeg_h_track {
+                return Err("The MPEG-H TS track was abandoned before muxing".to_string());
+            }
+            Ok(None)
+        }
+        DemuxEvent::InputDegraded { track, kind, .. } => {
+            if track.is_some() && track == *mpeg_h_track {
+                return Err(format!(
+                    "The MPEG-H TS input degraded while demuxing: {kind:?}"
+                ));
+            }
+            Ok(None)
+        }
+        DemuxEvent::DamagedSpan { .. } => Ok(None),
+        DemuxEvent::Damage(_) => Ok(None),
+        _ => Ok(None),
+    }
+}
+
 /// Extract only the MPEG-H 3D Audio main stream (`stream_type` 0x2D) from a
 /// clear MPEG-TS HLS audio rendition into an MP4 audio input.
 ///
@@ -745,8 +991,89 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
 /// input is not a clear MPEG-TS track/playlist or carries no MPEG-H main
 /// stream, leaving the original input on FFmpeg.
 pub(crate) async fn extract_mpeg_h_audio(input: &Path, output: &Path) -> Result<bool, String> {
-    let _ = (input, output);
-    Ok(false)
+    let input = input.to_path_buf();
+    let output = output.to_path_buf();
+    tokio::task::spawn_blocking(move || extract_mpeg_h_audio_blocking(&input, &output))
+        .await
+        .map_err(|error| format!("MPEG-H audio remux worker failed: {error}"))?
+}
+
+fn plan_mpeg_h_audio(input: &Path) -> Result<Option<OwnedPlan>, String> {
+    let mut plan = PlanPass::new(transmux::VIDEO_CLOCK_TIMESCALE, mp4_limits());
+    let mut mpeg_h_track = None;
+    let mut samples = 0_u64;
+    let recognized = visit_ts_audio(input, |event| {
+        if let Some(input) = map_ts_mpeg_h_event(event, &mut mpeg_h_track)? {
+            if matches!(&input, MuxInput::Sample { .. }) {
+                samples = samples.saturating_add(1);
+            }
+            plan.feed(input, Instant::ZERO)
+                .map_err(|error| format!("Could not plan MPEG-H audio samples: {error}"))?;
+        }
+        Ok(())
+    })?;
+    if !recognized || mpeg_h_track.is_none() {
+        return Ok(None);
+    }
+    if samples == 0 {
+        return Err("The MPEG-H TS input contains no MPEG-H audio samples".to_string());
+    }
+    plan.finish()
+        .map_err(|error| format!("Could not finish the MPEG-H audio sample plan: {error}"))?;
+    let owned = plan
+        .poll()
+        .ok_or_else(|| "The MPEG-H audio sample plan was not produced".to_string())?;
+    Ok(Some(owned))
+}
+
+fn extract_mpeg_h_audio_blocking(input: &Path, output: &Path) -> Result<bool, String> {
+    if input == output {
+        return Err("The MPEG-H TS input must be separate from the MP4 output".to_string());
+    }
+    let Some(plan) = plan_mpeg_h_audio(input)? else {
+        return Ok(false);
+    };
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".grab-mpegh-")
+        .suffix(".mp4")
+        .tempfile_in(parent)
+        .map_err(|error| format!("Could not create a temporary MPEG-H MP4 output: {error}"))?;
+    let owned_output = open_existing_output(output)?;
+    let layout = Layout::new(
+        true,
+        Interleave::ByDuration {
+            millis: MP4_INTERLEAVE_MILLIS,
+        },
+        Sink::Seekable,
+    );
+    let mut mux = ProgressiveMuxStage::new(
+        plan,
+        layout,
+        MovieHeader::new(transmux::VIDEO_CLOCK_TIMESCALE),
+        mp4_limits(),
+    );
+    let mut append_offset = 0_u64;
+    let mut mpeg_h_track = None;
+    let recognized = visit_ts_audio(input, |event| {
+        if let Some(input) = map_ts_mpeg_h_event(event, &mut mpeg_h_track)? {
+            mux.feed(input, Instant::ZERO)
+                .map_err(|error| format!("Could not mux MPEG-H audio samples: {error}"))?;
+            drain_progressive(&mut mux, &mut temporary, &mut append_offset)?;
+        }
+        Ok(())
+    })?;
+    if !recognized {
+        return Err("The MPEG-H TS audio input disappeared before remuxing".to_string());
+    }
+    mux.finish()
+        .map_err(|error| format!("Could not finish the MPEG-H MP4 output: {error}"))?;
+    drain_progressive(&mut mux, &mut temporary, &mut append_offset)?;
+    publish_remuxed_file(temporary, output, owned_output)?;
+    Ok(true)
 }
 
 /// Identify a pure WVTT subtitle MP4. TTML/stpp remains on FFmpeg's MOV path.

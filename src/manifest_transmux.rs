@@ -107,6 +107,14 @@ fn graft_source_metadata(
     source: &OwnedPlan,
 ) -> Result<OwnedPlan, String> {
     let mut tracks = generated.tracks().to_vec();
+    for original in source.tracks() {
+        if !tracks.iter().any(|track| track.setup.track_id == original.setup.track_id) {
+            return Err(format!(
+                "The transmux pass did not preserve source MP4 track {}",
+                original.setup.track_id.value()
+            ));
+        }
+    }
     for track in &mut tracks {
         let Some(original) = source.track(track.setup.track_id) else {
             // New tracks are the WVTT subtitle tracks. Their metadata is
@@ -136,7 +144,7 @@ fn graft_source_metadata(
         .max()
         .unwrap_or(0)
         .saturating_add(1);
-    shell.mvhd.next_track_id = next_track_id;
+    shell.mvhd.next_track_id = TrackId::new(next_track_id);
 
     Ok(OwnedPlan::new(tracks).with_shell(shell))
 }

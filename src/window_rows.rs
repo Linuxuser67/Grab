@@ -400,6 +400,14 @@ mod progress_feedback_tests {
     }
 
     #[test]
+    fn paused_rows_do_not_announce_active_indeterminate_progress() {
+        let accessibility = progress_accessibility(DownloadStatus::Paused, false, 0.0);
+        assert_eq!(accessibility.label, "Download progress: 0%");
+        assert_eq!(accessibility.value_text, None);
+        assert!(!should_show_spinner(DownloadStatus::Paused, false, 0.0));
+    }
+
+    #[test]
     fn measured_rows_keep_their_numeric_percentage_and_spinner() {
         let accessibility = progress_accessibility(DownloadStatus::Downloading, false, 0.42);
         assert_eq!(accessibility.label, "Download progress: 42%");
@@ -433,6 +441,18 @@ mod progress_feedback_tests {
             DownloadStatus::Paused,
             0.0
         ));
+        assert_eq!(
+            collection_file_progress_tick(DownloadStatus::Downloading, 0.0),
+            PulseTick::Pulse
+        );
+        assert_eq!(
+            collection_file_progress_tick(DownloadStatus::Paused, 0.0),
+            PulseTick::Idle
+        );
+        assert_eq!(
+            collection_file_progress_tick(DownloadStatus::Done, 0.0),
+            PulseTick::Stop
+        );
     }
 }
 
@@ -1108,6 +1128,14 @@ fn collection_file_progress_should_pulse(
     _progress: f64,
 ) -> bool {
     false
+}
+
+fn collection_file_progress_tick(status: DownloadStatus, _progress: f64) -> PulseTick {
+    if status == DownloadStatus::Done {
+        PulseTick::Stop
+    } else {
+        PulseTick::Idle
+    }
 }
 
 /// Keep collection-header pulsing on the same timer cadence as download rows.

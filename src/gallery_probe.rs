@@ -1070,6 +1070,36 @@ struct ProbeReader {
 }
 
 /// One message from the gallery-dl stream that needs orchestration by Grab.
+/// Replay URL for a queue message: gallery-dl lets a caller force one
+/// extractor by prefixing the URL (`name:https://…`). A queue message's
+/// metadata may carry `_extractor`, which pins the child extractor the parent
+/// chose; without that prefix the child URL is re-resolved from scratch and
+/// can dispatch back to the parent. The prefix is taken only from the
+/// extractor's own module name and must be a plain identifier, so nothing
+/// arbitrary reaches the argv.
+fn queue_replay_url(url: &str, metadata: Option<&serde_json::Value>) -> String {
+    let Some(extractor) = metadata
+        .and_then(|value| value.get("_extractor"))
+        .and_then(|value| value.as_str())
+    else {
+        return url.to_string();
+    };
+    // Serialized Python classes look like `<class 'gallery_dl.extractor.<name>.<Class>'>`.
+    let module = extractor
+        .split("gallery_dl.extractor.")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .unwrap_or(extractor);
+    let valid = !module.is_empty()
+        && module
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !valid {
+        return url.to_string();
+    }
+    format!("{module}:{url}")
+}
+
 enum ProbeEvent {
     File(GalleryItem),
     Queue(String),
@@ -1172,7 +1202,7 @@ impl ProbeReader {
                 .get(1)
                 .and_then(|value| value.as_str())
                 .filter(|url| url.starts_with("https://"))
-                .map(|url| ProbeEvent::Queue(url.to_string())),
+                .map(|url| ProbeEvent::Queue(queue_replay_url(url, m.get(2)))),
             Some(msg_type::DIRECTORY) => {
                 if let Some(obj) = m.get(1).and_then(|v| v.as_object()) {
                     self.dir_ctx = Some(obj.clone());
@@ -2499,6 +2529,75 @@ fi
     /// A queue-dispatched URL is followed with the *same streamed* pass, so
     /// the child extractor's file lines reach the picker as they are paged
     /// instead of waiting for a document-mode blob at the end.
+    /// A queue message's `_extractor` pins the child extractor, which
+    /// gallery-dl selects by the `name:url` prefix. Only the extractor's own
+    /// module name is taken, and only when it is a plain identifier.
+    #[test]
+    fn queue_replay_url_pins_the_queued_extractor() {
+        let class = serde_json::json!({"_extractor": "<class 'gallery_dl.extractor.example.ExampleUserExtractor'>"});
+        assert_eq!(
+            queue_replay_url("https://cdn.example.test/posts", Some(&class)),
+            "example:https://cdn.example.test/posts"
+        );
+        assert_eq!(
+            queue_replay_url("https://cdn.example.test/posts", None),
+            "https://cdn.example.test/posts"
+        );
+        let hostile = serde_json::json!({"_extractor": "self; rm -rf /"});
+        assert_eq!(
+            queue_replay_url("https://cdn.example.test/posts", Some(&hostile)),
+            "https://cdn.example.test/posts",
+            "anything but a plain identifier must be dropped"
+        );
+    }
+
+    /// The queue follow-up runs gallery-dl with the pinned extractor prefix,
+    /// so the child URL cannot dispatch back to the parent extractor.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_pins_the_queued_extractor() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let log = dir.path().join("argv.log");
+        let body = r#"#!/bin/sh
+log="@LOG@"
+printf 'CALL\n' >> "$log"
+for arg in "$@"; do printf '%s\n' "$arg" >> "$log"; done
+case "$*" in
+  *profile-child*) printf '%s\n' '[3,"https://cdn.example.test/file.jpg",{}]' ;;
+  *) printf '%s\n' '[6,"https://cdn.example.test/profile-child",{"_extractor":"<class '"'"'gallery_dl.extractor.example.ExampleUserExtractor'"'"'>"}]' ;;
+esac
+"#
+        .replace("@LOG@", &log.display().to_string());
+        std::fs::write(&script, body).expect("write fake tool");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let count = enumerate_gallery_files_streamed(
+            &script,
+            "https://cdn.example.test/profile",
+            None,
+            None,
+            crate::gallery_argv::GalleryFilter::All,
+            tx,
+        )
+        .await
+        .expect("streamed enumeration must follow the queue handoff");
+        assert_eq!(count, 1, "the child's file line must be forwarded");
+        assert!(
+            rx.try_recv().is_ok(),
+            "the followed file must reach the picker"
+        );
+        let calls = std::fs::read_to_string(&log).expect("read argv log");
+        assert!(
+            calls.contains("example:https://cdn.example.test/profile-child"),
+            "the child run must pin the queued extractor: {calls}"
+        );
+    }
+
     #[tokio::test]
     #[cfg(target_os = "linux")]
     async fn streamed_enumerate_follows_a_queue_dispatch() {

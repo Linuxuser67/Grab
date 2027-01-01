@@ -3758,9 +3758,7 @@ fn build_url_controls() -> UrlControls {
     let select_files_btn = gtk4::Button::builder()
         .label(gettext("Select files"))
         .tooltip_text(gettext("Choose which files to download"))
-        // The collection's primary action, so it carries the accent; Queue
-        // all sits beside it as the flat bulk shortcut (one suggested action
-        // per view, per the HIG).
+        // Keep the collection selection action visually prominent.
         .css_classes(["suggested-action"])
         .valign(gtk4::Align::Center)
         .visible(false)
@@ -3770,7 +3768,7 @@ fn build_url_controls() -> UrlControls {
     let add_btn = gtk4::Button::builder()
         .icon_name("object-select-symbolic")
         .tooltip_text(gettext("Queue all files"))
-        .css_classes(["circular"])
+        .css_classes(["suggested-action", "circular"])
         .valign(gtk4::Align::Center)
         .build();
     add_btn.update_property(&[gtk4::accessible::Property::Label(&gettext(

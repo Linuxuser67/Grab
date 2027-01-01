@@ -224,14 +224,10 @@ pub(crate) fn collection_title(items: &[GalleryItem], url: &str) -> String {
     crate::file_names::title_from_url(url)
 }
 
-/// Apply DNS-filtering proxying when this page came from an untrusted
-/// browser handoff. The proxy filters every destination reached by the
-/// extractor, not just the initial page hostname.
-fn apply_guarded_proxy(
-    cmd: &mut tokio::process::Command,
-    url: &str,
-    configured_proxy: bool,
-) -> Result<bool, GalleryError> {
+/// Decide the network policy once from the original URL. Queued
+/// gallery-dl URLs are extractor-controlled and must not be allowed to
+/// downgrade a guarded browser handoff by changing hostname.
+fn guarded_handoff_for_url(url: &str, configured_proxy: bool) -> Result<bool, GalleryError> {
     let Some(host) = url::Url::parse(url)
         .ok()
         .and_then(|parsed| parsed.host_str().map(str::to_string))
@@ -248,8 +244,18 @@ fn apply_guarded_proxy(
         }
         return Ok(false);
     };
-    if !crate::download_net::is_untrusted_handoff_host(&host) {
-        return Ok(false);
+    Ok(crate::download_net::is_untrusted_handoff_host(&host))
+}
+
+/// Apply the root handoff's DNS-filtering proxy policy to every extractor
+/// process, including queue-dispatched child URLs on different hosts.
+fn apply_guarded_proxy(
+    cmd: &mut tokio::process::Command,
+    guarded_handoff: bool,
+    configured_proxy: bool,
+) -> Result<(), GalleryError> {
+    if !guarded_handoff {
+        return Ok(());
     }
     if configured_proxy {
         return Err(GalleryError::probe(
@@ -258,7 +264,7 @@ fn apply_guarded_proxy(
     }
     let proxy = crate::subprocess_proxy::ensure_started().map_err(GalleryError::probe)?;
     crate::video_spawn::apply_guarded_proxy_env(cmd, Some(&proxy));
-    Ok(true)
+    Ok(())
 }
 
 /// Run the gallery-dl probe: `gallery-dl --config-ignore -J --no-download
@@ -339,7 +345,8 @@ pub(crate) async fn probe_gallery_with_proxy(
     }
     // Always strip ambient proxy env (direct path must not inherit it).
     crate::video_spawn::apply_configured_proxy_env(&mut cmd, proxy);
-    apply_guarded_proxy(&mut cmd, url, proxy.is_some())?;
+    let guarded_handoff = guarded_handoff_for_url(url, proxy.is_some())?;
+    apply_guarded_proxy(&mut cmd, guarded_handoff, proxy.is_some())?;
     cmd.args(crate::download_auth::gallery_config_args(login_config));
     // `--` last: guards against URLs starting with `-` being parsed as options.
     cmd.arg("--").arg(url);
@@ -589,6 +596,8 @@ pub(crate) struct GalleryEnumerationOptions<'a> {
     pub(crate) filter: crate::gallery_argv::GalleryFilter,
     pub(crate) proxy: Option<&'a crate::net_types::ResolvedProxy>,
     pub(crate) login_config: Option<&'a Path>,
+    /// Inherited from the original URL; never recomputed from child URLs.
+    pub(crate) guarded_handoff: bool,
 }
 
 /// The enumeration command: base argv, auth, filter, throttle. `jsonl` picks
@@ -630,7 +639,7 @@ fn enumerate_command(
     }
     // Always strip ambient proxy env (direct path must not inherit it).
     crate::video_spawn::apply_configured_proxy_env(&mut cmd, options.proxy);
-    apply_guarded_proxy(&mut cmd, url, options.proxy.is_some())?;
+    apply_guarded_proxy(&mut cmd, options.guarded_handoff, options.proxy.is_some())?;
     cmd.args(crate::download_auth::gallery_config_args(
         options.login_config,
     ));
@@ -673,6 +682,7 @@ pub(crate) async fn enumerate_gallery_files_streamed(
             filter,
             proxy: None,
             login_config: None,
+            guarded_handoff: false,
         },
         items_tx,
     )
@@ -852,6 +862,11 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
     options: GalleryEnumerationOptions<'_>,
     items_tx: tokio::sync::mpsc::Sender<GalleryItem>,
 ) -> Result<usize, GalleryError> {
+    let guarded_handoff = guarded_handoff_for_url(url, options.proxy.is_some())?;
+    let options = GalleryEnumerationOptions {
+        guarded_handoff,
+        ..options
+    };
     let mut active_urls = HashSet::new();
     active_urls.insert(url.to_string());
     let mut dispatch_count = 0;
@@ -1310,17 +1325,108 @@ mod tests {
 
     #[test]
     fn guarded_proxy_unparseable_url_fails_closed_only_with_configured_proxy() {
-        let mut cmd = tokio::process::Command::new("true");
-        let result = apply_guarded_proxy(&mut cmd, "not a url", true);
+        let result = guarded_handoff_for_url("not a url", true);
         assert!(
             result.is_err(),
             "a configured proxy must not be silently bypassed: {result:?}"
         );
-        let mut cmd = tokio::process::Command::new("true");
         assert!(
-            !apply_guarded_proxy(&mut cmd, "not a url", false).unwrap(),
+            !guarded_handoff_for_url("not a url", false).unwrap(),
             "hostless forms without a proxy keep the existing unguarded path"
         );
+    }
+
+    /// The public-only decision belongs to the original browser handoff, not
+    /// to each extractor URL. A child may use a different host (including a
+    /// private literal), but every gallery-dl process in the queue graph must
+    /// still be routed through the guarded proxy.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_child_gallery_keeps_the_root_handoff_guard_on_another_host() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root_host = "gallery-origin.example";
+        let _root_lease = {
+            let _policy_lock = crate::download_net::lock_untrusted_handoff_policy_for_test();
+            crate::download_net::acquire_public_resolution(root_host)
+                .expect("register original browser handoff host")
+        };
+        assert!(crate::download_net::is_untrusted_handoff_host(root_host));
+
+        let directory = tempfile::tempdir().expect("create gallery guard fixture");
+        let script = directory.path().join("fake-gallery-dl");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+target=""
+previous=""
+for arg do
+    if [ "$previous" = "--" ]; then target="$arg"; fi
+    previous="$arg"
+done
+printf '%s|%s|%s\n' "$target" "${HTTP_PROXY:-}" "${HTTPS_PROXY:-}" >> "$0.proxy-log"
+case "$target" in
+  *gallery-origin.example*) printf '%s\n' '[6, "https://127.0.0.1:8443/private", {}]' ;;
+  *) printf '%s\n' '[3, "https://cdn.example/item.jpg", {"filename": "item.jpg", "extension": "jpg"}]' ;;
+esac
+"#
+        )
+        .expect("write fake gallery-dl");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake gallery-dl executable");
+
+        let (items_tx, mut items_rx) =
+            tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let count = enumerate_gallery_files_streamed_with_proxy(
+            &script,
+            "https://gallery-origin.example/",
+            GalleryEnumerationOptions {
+                cookies_file: None,
+                cookies_browser: None,
+                user_agent: None,
+                referer_context: None,
+                filter: crate::gallery_argv::GalleryFilter::All,
+                proxy: None,
+                login_config: None,
+                guarded_handoff: false,
+            },
+            items_tx,
+        )
+        .await
+        .expect("enumerate root and child gallery URLs");
+
+        let diagnostic_log = std::fs::read_to_string(script.with_extension("proxy-log"))
+            .unwrap_or_else(|error| format!("could not read proxy log: {error}"));
+        assert_eq!(
+            count, 1,
+            "expected the queued child file to be delivered; invocation log: {diagnostic_log}"
+        );
+        let item = items_rx.recv().await.expect("receive child file");
+        assert_eq!(item.filename, "item.jpg");
+
+        let log = std::fs::read_to_string(script.with_extension("proxy-log"))
+            .expect("read root/child proxy log");
+        let invocations: Vec<Vec<&str>> =
+            log.lines().map(|line| line.split('|').collect()).collect();
+        assert_eq!(invocations.len(), 2, "root and child must both run: {log}");
+        assert_eq!(invocations[0][0], "https://gallery-origin.example/");
+        assert_eq!(invocations[1][0], "https://127.0.0.1:8443/private");
+        for invocation in &invocations {
+            assert_eq!(invocation.len(), 3, "proxy log fields: {invocation:?}");
+            assert!(
+                !invocation[1].is_empty(),
+                "HTTP proxy missing: {invocation:?}"
+            );
+            assert!(
+                !invocation[2].is_empty(),
+                "HTTPS proxy missing: {invocation:?}"
+            );
+        }
+        assert_eq!(
+            invocations[0][1], invocations[1][1],
+            "queued child must inherit the root handoff HTTP proxy"
+        );
+        assert_eq!(invocations[0][2], invocations[1][2]);
     }
 
     #[cfg(unix)]
@@ -2110,6 +2216,7 @@ done
                 filter: crate::gallery_argv::GalleryFilter::All,
                 proxy: None,
                 login_config: Some(config),
+                guarded_handoff: false,
             },
             true,
         )
@@ -2272,6 +2379,7 @@ fi
                 filter: crate::gallery_argv::GalleryFilter::All,
                 proxy: None,
                 login_config: None,
+                guarded_handoff: false,
             },
             false,
         )

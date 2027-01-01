@@ -7142,7 +7142,7 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         crate::manifest_destination::TrackFileFormat::Ts,
     );
     let client = fixture_client();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
     let mut track = load_live_hls_track(&plan, &video_dir)
@@ -7187,6 +7187,32 @@ async fn live_llhls_parts_grow_visible_destination_before_full_fetch_completes()
         expected
     );
     assert_eq!(track.accumulator.segment_count(), 3);
+
+    let reports: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|message| match message {
+            crate::engine_msg::EngineMsg::ManifestResourceProgress(progress) => Some((
+                progress.track,
+                progress.completed,
+                progress.planned,
+                progress.counts_for_rate,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reports.len(),
+        3,
+        "each LL-HLS partial-part resource must report live progress"
+    );
+    assert!(
+        reports.iter().all(|(track, completed, planned, counts_for_rate)| {
+            *track == crate::manifest_destination::TrackKind::Video
+                && *completed == 1
+                && *planned == 0
+                && !counts_for_rate
+        }),
+        "LL-HLS part updates must stay indeterminate, got: {reports:?}"
+    );
 }
 
 #[tokio::test]

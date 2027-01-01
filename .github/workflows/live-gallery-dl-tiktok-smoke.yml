@@ -26,5 +26,9 @@ jobs:
         run: cargo fetch --locked
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
+      - name: Compile application GSettings schema
+        run: glib-compile-schemas data
       - name: Install latest stable gallery-dl and run Grab TikTok probe and full picker enumeration
+        env:
+          GSETTINGS_SCHEMA_DIR: ${{ github.workspace }}/data
         run: cargo test --locked --bin grab live_tiktok_profile_smoke -- --ignored --nocapture --test-threads=1

@@ -38,6 +38,48 @@ fn mp4_limits() -> isobmff::Limits {
     isobmff::Limits::for_profile(broadcast_core::Profile::Server)
 }
 
+/// Retain the existing output inode before any remux work. The path is checked
+/// again against this descriptor immediately before its contents are replaced.
+fn open_existing_output(path: &Path) -> Result<Option<File>, String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not inspect MP4 remux output: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("MP4 remux output is not a regular, non-symlink file".to_string());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = options
+        .open(path)
+        .map_err(|error| format!("Could not open MP4 remux output: {error}"))?;
+    let opened = file
+        .metadata()
+        .map_err(|error| format!("Could not inspect opened MP4 remux output: {error}"))?;
+    if !opened.is_file() {
+        return Err("Opened MP4 remux output is not a regular file".to_string());
+    }
+    let current = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("Could not recheck MP4 remux output: {error}"))?;
+    if current.file_type().is_symlink() || !current.is_file() {
+        return Err("MP4 remux output changed while it was opened".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if current.dev() != opened.dev() || current.ino() != opened.ino() {
+            return Err("MP4 remux output changed while it was opened".to_string());
+        }
+    }
+    Ok(Some(file))
+}
+
 /// Walk a bounded, sequential MP4 demux and deliver its movie header and events.
 fn visit_mp4(
     path: &Path,
@@ -391,27 +433,19 @@ fn publish_remuxed_file(
     }
 
     match std::fs::symlink_metadata(output) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err("MP4 remux output is not a regular, non-symlink file".to_string());
-            }
-            let mut options = OpenOptions::new();
-            options.read(true).write(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-            }
-            let destination = options
-                .open(output)
-                .map_err(|error| format!("Could not open MP4 remux output: {error}"))?;
-            copy_remuxed_file_into(temporary, output, destination)
-        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => temporary
             .persist_noclobber(output)
             .map(|_| ())
-            .map_err(|error| format!("Could not publish remuxed MP4 without overwriting: {}", error.error)),
+            .map_err(|error| {
+                format!(
+                    "Could not publish remuxed MP4 without overwriting: {}",
+                    error.error
+                )
+            }),
         Err(error) => Err(format!("Could not inspect MP4 remux output: {error}")),
+        Ok(_) => Err(
+            "MP4 remux output appeared after remux started; refusing to overwrite it".to_string(),
+        ),
     }
 }
 
@@ -426,6 +460,10 @@ fn merge_mp4_with_fmp4_subtitle_blocking(
             "The HLS subtitle input must be separate from the A/V and output files".to_string(),
         );
     }
+    let owned_output = match owned_output {
+        Some(file) => Some(file),
+        None => open_existing_output(output)?,
+    };
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())

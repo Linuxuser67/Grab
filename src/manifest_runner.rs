@@ -4564,11 +4564,7 @@ async fn finalize_manifest_download(
         )
         .await;
         let mux_result = match mux_result {
-            Err(error)
-                if subtitle_input.is_some()
-                    && (subtitle_format == SubtitleFormat::Fmp4
-                        || is_unsupported_subtitle_mux(&error)) =>
-            {
+            Err(error) if subtitle_input.is_some() && is_unsupported_subtitle_mux(&error) => {
                 tracing::warn!(
                     item_id = job.item_id,
                     error = %error,

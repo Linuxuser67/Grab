@@ -15,11 +15,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-PINNED_VERSION = "v1.32.17"
+PINNED_VERSION = "v1.32.23"
 PINNED_VERSION_NUMBER = PINNED_VERSION.removeprefix("v")
 # Preferred standalone binary from the Codeberg release.
 PINNED_BIN_SHA256 = (
-    "ccf4d304408a0d57ef78d4ad9221aaad964e36b57466109b48595a52377dcdcc"
+    "17ce7be7a4a2d203cba100eb90bfae3b6f30d19fd6a69fee086554d7abdc21c0"
 )
 API = (
     "https://codeberg.org/api/v1/repos/mikf/gallery-dl/"
@@ -33,7 +33,7 @@ BASE = "https://codeberg.org/mikf/gallery-dl/releases/download"
 PYPI_API = f"https://pypi.org/pypi/gallery-dl/{PINNED_VERSION_NUMBER}/json"
 PINNED_PYPI_WHEEL = f"gallery_dl-{PINNED_VERSION_NUMBER}-py3-none-any.whl"
 PINNED_PYPI_WHEEL_SHA256 = (
-    "f88ddeb788506f33385e541dbbfba57376ed04bbf6f3f635249a9dd3a78930ed"
+    "f21e8e5f821e631f5c0e4a38fb33603ce5c00a7cb7ff16866327296133eeac8c"
 )
 
 MAX_METADATA = 2 * 1024 * 1024

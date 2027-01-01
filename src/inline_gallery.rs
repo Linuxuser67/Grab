@@ -15,6 +15,7 @@ use crate::window_rows::{
 use gettextrs::{gettext, ngettext};
 use gtk4::prelude::*;
 use libadwaita as adw;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{LazyLock, Mutex};
@@ -407,12 +408,21 @@ pub(crate) struct GalleryPickerStream {
     grid: GalleryGrid,
     page_url: String,
     error_caption: gtk4::Label,
+    loading_widget: gtk4::Box,
+    loading_spinner: gtk4::Spinner,
+    loading: Rc<Cell<bool>>,
     add_btn: gtk4::Button,
     select_all_btn: gtk4::Button,
     select_none_btn: gtk4::Button,
 }
 
 impl GalleryPickerStream {
+    fn stop_loading(&self) {
+        self.loading.set(false);
+        self.loading_spinner.stop();
+        self.loading_widget.set_visible(false);
+    }
+
     /// Append one burst of streamed items to the picker grid.
     pub(crate) fn append(&self, items: &[crate::gallery_probe::GalleryItem]) {
         let titles = items
@@ -446,19 +456,27 @@ impl GalleryPickerStream {
 
     /// Stream finished: enable the action bar.
     pub(crate) fn mark_loaded(&self) {
-        self.add_btn.set_sensitive(true);
-        self.select_all_btn.set_sensitive(true);
-        self.select_none_btn.set_sensitive(true);
+        self.stop_loading();
+        let has_items = self.grid.len() > 0;
+        self.add_btn.set_sensitive(has_items);
+        self.select_all_btn.set_sensitive(has_items);
+        self.select_none_btn.set_sensitive(has_items);
+        if !has_items {
+            self.error_caption.set_label(&gettext("No files found"));
+            self.error_caption.set_visible(true);
+        }
     }
 
     /// Stream failed after items arrived: keep the partial list selectable
     /// and surface the message.
     pub(crate) fn show_error(&self, message: &str) {
+        self.stop_loading();
         self.error_caption.set_label(message);
         self.error_caption.set_visible(true);
-        self.add_btn.set_sensitive(true);
-        self.select_all_btn.set_sensitive(true);
-        self.select_none_btn.set_sensitive(true);
+        let has_items = self.grid.len() > 0;
+        self.add_btn.set_sensitive(has_items);
+        self.select_all_btn.set_sensitive(has_items);
+        self.select_none_btn.set_sensitive(has_items);
     }
 }
 
@@ -472,6 +490,7 @@ impl GalleryPickerStream {
 pub(crate) fn push_gallery_picker_page(
     context: PickerContext<'_>,
     scheduled_at: Option<i64>,
+    loading_delay: Duration,
     source: GalleryPickerSource,
     grid: GalleryGrid,
 ) -> Option<GalleryPickerStream> {
@@ -514,8 +533,21 @@ pub(crate) fn push_gallery_picker_page(
         .build();
     list_box.append(&error_caption);
 
+    let loading_widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    loading_widget.set_valign(gtk4::Align::Center);
+    let loading_spinner = gtk4::Spinner::new();
+    loading_spinner.set_size_request(16, 16);
+    let loading_label = gtk4::Label::builder()
+        .label(gettext("Finding files…"))
+        .css_classes(["dimmed", "caption"])
+        .build();
+    loading_widget.append(&loading_spinner);
+    loading_widget.append(&loading_label);
+    loading_widget.set_visible(false);
+    let loading_widget_for_header: gtk4::Widget = loading_widget.clone().upcast();
+
     let toolbar = adw::ToolbarView::new();
-    let (header, _) = picker_header(nav, &title, "", None);
+    let (header, _) = picker_header(nav, &title, "", Some(&loading_widget_for_header));
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&list_box));
     let (action_bar, select_all_btn, select_none_btn, add_btn) = selection_action_bar();
@@ -526,6 +558,25 @@ pub(crate) fn push_gallery_picker_page(
         .child(&toolbar)
         .build();
     picker_enter_confirms(&picker_page, &add_btn);
+
+    let loading = Rc::new(Cell::new(true));
+    let loading_state = Rc::clone(&loading);
+    if loading_delay.is_zero() {
+        loading_widget.set_visible(true);
+        loading_spinner.start();
+    } else {
+        let spinner_weak = loading_spinner.downgrade();
+        let loading_widget_weak = loading_widget.downgrade();
+        glib::timeout_add_local_once(loading_delay, move || {
+            if loading_state.get()
+                && let (Some(spinner), Some(widget)) =
+                    (spinner_weak.upgrade(), loading_widget_weak.upgrade())
+            {
+                widget.set_visible(true);
+                spinner.start();
+            }
+        });
+    }
 
     // Items are still streaming in: nothing may be queued until the stream
     // ends (`mark_loaded`/`show_error` enable the bar), so a partial list
@@ -633,6 +684,9 @@ pub(crate) fn push_gallery_picker_page(
         grid,
         page_url,
         error_caption,
+        loading_widget,
+        loading_spinner,
+        loading,
         add_btn,
         select_all_btn,
         select_none_btn,

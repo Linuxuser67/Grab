@@ -370,6 +370,9 @@ impl DownloadManager {
                 .find(|it| {
                     it.status() == DownloadStatus::Queued
                         && !stopping.contains(&it.id())
+                        // A gallery worker can own a slot while its row remains Queued
+                        // during tool/authentication preparation. Do not dispatch it twice.
+                        && !self.running.borrow().contains_key(&it.id())
                         && !self.dest_reserved(&it.file_path())
                 });
             match next {
@@ -3125,7 +3128,7 @@ impl DownloadManager {
     ///
     /// Pause, cancel, removal and shutdown invalidate or drain the attempt before
     /// closing its channel, so only an unexpected exit of the current worker can
-    /// transition a still-downloading owner to Failed.
+    /// transition a queued preparation or active download owner to Failed.
     pub(super) fn finish_gallery_worker_without_result(
         self: &Rc<Self>,
         item: &DownloadItem,
@@ -3137,7 +3140,10 @@ impl DownloadManager {
         }
 
         self.running.borrow_mut().remove(&id);
-        if item.status() == DownloadStatus::Downloading {
+        if matches!(
+            item.status(),
+            DownloadStatus::Queued | DownloadStatus::Downloading
+        ) {
             let detail = gettext("Download interrupted");
             item.set_detail(detail.clone());
             item.set_error_log(detail.clone());
@@ -3156,7 +3162,9 @@ impl DownloadManager {
     /// the handle owns collection-wide pause, cancel and concurrency control.
     fn spawn_gallery(self: &Rc<Self>, item: DownloadItem) {
         self.prepare_gallery_file_rows_for_attempt(item.id());
-        item.set_status(DownloadStatus::Downloading);
+        // Tool resolution and optional browser-cookie staging happen before the
+        // gallery-dl process exists. Keep the queue status truthful until spawn.
+        item.set_detail(gettext("Preparing…"));
         // Clear previous error log on (re)start.
         item.set_error_log(String::new());
         self.changed();
@@ -3187,6 +3195,7 @@ impl DownloadManager {
         // Channel for progress/finished messages (tokio -> glib).
         #[derive(Debug)]
         enum GalleryMsg {
+            Started,
             Progress(crate::gallery_runner::GalleryProgressUpdate),
             Finished(Result<crate::gallery_runner::GalleryResult, String>),
         }
@@ -3285,6 +3294,9 @@ impl DownloadManager {
                 |update| {
                     let _ = tx.send(GalleryMsg::Progress(update));
                 },
+                || {
+                    let _ = tx.send(GalleryMsg::Started);
+                },
             )
             .await;
             // `cookies_file` (StagedCookies) drops at block end, deleting the
@@ -3314,6 +3326,17 @@ impl DownloadManager {
                     break;
                 }
                 match msg {
+                    GalleryMsg::Started => {
+                        // The runner sends this only after Command::spawn succeeds.
+                        // Until then the owner remains Queued with "Preparing…".
+                        if item_c.status() == DownloadStatus::Queued {
+                            item_c.set_progress(0.0);
+                            item_c.set_detail(gettext("Downloading"));
+                            item_c.set_status(DownloadStatus::Downloading);
+                            this.changed();
+                            this.persist_queue();
+                        }
+                    }
                     GalleryMsg::Progress(update) => {
                         let done = update.files_done;
                         let file_progress = update

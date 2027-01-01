@@ -142,6 +142,8 @@ pub struct GalleryProgressUpdate {
 /// - `job`: the gallery job (URL, dest, filter, cookies)
 /// - `on_progress`: called for file completion, skips, and gallery-dl's
 ///   per-file percentage updates (not for log noise)
+/// - `on_started`: called immediately after the gallery-dl child process
+///   successfully spawns, before its output is consumed
 /// - Returns the downloaded files on success, or a GalleryError.
 ///
 /// Cancellation: drop the future; the child and its whole process group are
@@ -154,7 +156,16 @@ pub async fn run_gallery_download(
     user_agent: Option<&str>,
     on_progress: impl Fn(GalleryProgressUpdate),
 ) -> Result<GalleryResult, GalleryError> {
-    run_gallery_download_with_proxy(job, tool, cookies_file, user_agent, None, on_progress).await
+    run_gallery_download_with_proxy(
+        job,
+        tool,
+        cookies_file,
+        user_agent,
+        None,
+        on_progress,
+        || {},
+    )
+    .await
 }
 
 pub async fn run_gallery_download_with_proxy(
@@ -164,6 +175,7 @@ pub async fn run_gallery_download_with_proxy(
     user_agent: Option<&str>,
     proxy: Option<&crate::net_types::ResolvedProxy>,
     on_progress: impl Fn(GalleryProgressUpdate),
+    on_started: impl Fn(),
 ) -> Result<GalleryResult, GalleryError> {
     let untrusted_handoff = url::Url::parse(&job.page_url)
         .ok()
@@ -287,6 +299,7 @@ pub async fn run_gallery_download_with_proxy(
         .map_err(|e| GalleryError::runtime(format!("couldn't spawn gallery-dl: {e}")))?;
     // Kill the child's group if the future is dropped (user cancel, app quit).
     let mut guard = ProcessGroupGuard::new(&child);
+    on_started();
 
     let stdout = child
         .stdout
@@ -601,11 +614,24 @@ mod tests {
         };
         let updates = Arc::new(Mutex::new(Vec::<GalleryProgressUpdate>::new()));
         let captured = Arc::clone(&updates);
-        let result = run_gallery_download(&job, &tool, None, None, move |update| {
-            captured.lock().expect("progress updates lock").push(update);
-        })
+        let start_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let captured_start_count = Arc::clone(&start_count);
+        let result = run_gallery_download_with_proxy(
+            &job,
+            &tool,
+            None,
+            None,
+            None,
+            move |update| {
+                captured.lock().expect("progress updates lock").push(update);
+            },
+            move || {
+                captured_start_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        )
         .await
         .expect("fixture gallery download");
+        assert_eq!(start_count.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         assert_eq!(result.files_completed, 1);
         assert_eq!(result.skipped, 1);

@@ -670,10 +670,11 @@ async fn enumerate_gallery_files_with_proxy(
     parse_document(&output.stdout)
 }
 
-/// Idle bound between lines for the streamed enumeration. Large galleries
-/// throttle between items, so the idle bound is generous; an enumeration has
-/// no separate wall-clock cap because its cost is the source's size.
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bound process reaping and inherited stderr cleanup after gallery-dl closes
+/// its output. There is deliberately no idle or total wall-clock deadline for
+/// streamed enumeration: gallery-dl owns HTTP timeouts and retry/backoff, and
+/// a large profile may legitimately spend long intervals between JSONL items.
+const STREAM_EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Limit queued gallery metadata to keep a fast extractor from outrunning GTK.
 pub(crate) const GALLERY_ENUMERATION_CHANNEL_CAPACITY: usize = 8;
@@ -756,29 +757,18 @@ fn enumerate_gallery_files_streamed_pass<'a>(
         let mut line_buf = Vec::new();
         let mut reader = ProbeReader::default();
         let mut count = 0usize;
-        // No total deadline: an enumeration costs what the source costs (a large
-        // profile paginates every item list page before the first file), so only
-        // a stall is an error. The picker shows the running count while it walks.
+        // No idle or total deadline: an enumeration costs what the source
+        // costs. gallery-dl's request timeout/retry/429 policy governs quiet
+        // intervals; cancellation drops the child process group.
         loop {
-            let wake = tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT;
-            let line = match tokio::time::timeout_at(
-                wake,
-                read_capped_line(&mut lines_reader, &mut line_buf),
-            )
-            .await
-            {
-                Err(_) => {
-                    return Err(GalleryError::probe(
-                        "gallery-dl enumerate stalled (no output)".to_string(),
-                    ));
-                }
-                Ok(Err(error)) => {
+            let line = match read_capped_line(&mut lines_reader, &mut line_buf).await {
+                Err(error) => {
                     return Err(GalleryError::probe(format!(
                         "couldn't read gallery-dl output: {error}"
                     )));
                 }
-                Ok(Ok(None)) => break,
-                Ok(Ok(Some(()))) => String::from_utf8_lossy(&line_buf)
+                Ok(None) => break,
+                Ok(Some(())) => String::from_utf8_lossy(&line_buf)
                     .trim_end_matches(['\n', '\r'])
                     .to_owned(),
             };
@@ -841,7 +831,7 @@ fn enumerate_gallery_files_streamed_pass<'a>(
         }
 
         // EOF: the child should exit promptly — it just closed stdout.
-        let status = tokio::time::timeout(STREAM_IDLE_TIMEOUT, child.wait())
+        let status = tokio::time::timeout(STREAM_EXIT_TIMEOUT, child.wait())
             .await
             .map_err(|_| GalleryError::probe("gallery-dl enumerate timed out".to_string()))?
             .map_err(|error| {
@@ -852,7 +842,7 @@ fn enumerate_gallery_files_streamed_pass<'a>(
         // Stabilize the final error tail after process exit. A grandchild may
         // inherit stderr, so never wait for EOF without a bound.
         let stderr_abort = stderr_drain.abort_handle();
-        if tokio::time::timeout(STREAM_IDLE_TIMEOUT, stderr_drain)
+        if tokio::time::timeout(STREAM_EXIT_TIMEOUT, stderr_drain)
             .await
             .is_err()
         {
@@ -2778,6 +2768,74 @@ mod collection_title_tests {
         assert_eq!(
             collection_title(&[item], "https://example.com/collections/summer-trip/"),
             "summer trip"
+        );
+    }
+
+    /// A long quiet interval belongs to gallery-dl's own network/retry policy,
+    /// not Grab's line reader. A profile can legitimately spend time paging
+    /// or waiting through upstream rate limits before it emits the next item.
+    #[tokio::test(start_paused = true)]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_does_not_abort_during_a_long_silent_interval() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create long-silence fixture directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let started = dir.path().join("started");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n: > '{}'\nsleep 1\nprintf '%s\\n' '[3, \"https://example.com/1.jpg\", {{\"filename\": \"1.jpg\"}}]'\n",
+                started.display()
+            ),
+        )
+        .expect("write fake tool with a silent interval");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let tool = script.clone();
+        let enumeration = tokio::spawn(async move {
+            enumerate_gallery_files_streamed(
+                &tool,
+                "https://example.com/long-silent-gallery",
+                None,
+                None,
+                crate::gallery_argv::GalleryFilter::All,
+                tx,
+            )
+            .await
+        });
+
+        let marker = started.clone();
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !marker.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "fake gallery-dl did not start"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+        .await
+        .expect("wait for fake gallery-dl to start");
+
+        // Advance beyond the old 60-second idle watchdog while the extractor
+        // is still silent. The actual subprocess is intentionally short-lived.
+        tokio::time::advance(Duration::from_secs(61)).await;
+
+        let count = enumeration
+            .await
+            .expect("enumeration task must not panic")
+            .expect("a quiet interval must not be treated as a stalled extractor");
+        assert_eq!(count, 1);
+        assert_eq!(
+            rx.recv()
+                .await
+                .expect("the delayed item reaches the picker")
+                .filename,
+            "1.jpg"
         );
     }
 }

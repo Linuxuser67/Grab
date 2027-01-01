@@ -1420,8 +1420,11 @@ async fn apply_live_hls_snapshot_step_inner(
             resources,
             &track.directory,
             connections,
-            tx,
-            downloaded,
+            super::ManifestResourceProgressReporter {
+                track: track.track_kind,
+                tx,
+                downloaded,
+            },
             abort,
             None,
         )

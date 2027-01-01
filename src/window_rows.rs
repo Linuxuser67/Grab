@@ -1421,9 +1421,10 @@ impl DownloadGroupRow {
                     .reset_property(gtk4::AccessibleProperty::ValueText);
                 self.progress.set_visible(true);
             } else if collection_progress_is_indeterminate(owner) {
-                self.progress.update_property(&[
-                    gtk4::accessible::Property::ValueText(&gettext("In progress")),
-                ]);
+                self.progress
+                    .update_property(&[gtk4::accessible::Property::ValueText(&gettext(
+                        "In progress",
+                    ))]);
                 self.start_indeterminate_pulse(owner);
                 self.progress.set_visible(true);
             } else {

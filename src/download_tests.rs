@@ -8864,6 +8864,17 @@ fn manifest_live_progress_detail_hides_resource_counts_and_stays_indeterminate()
     }
 
     let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !item.detail().contains(&gettextrs::gettext("Live"))
+        && std::time::Instant::now() < deadline
+    {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        item.detail().contains(&gettextrs::gettext("Live")),
+        "the live progress event must reach the queue row before the channel closes"
+    );
     drop(tx);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while manager.pump_handles.borrow().contains_key(&id) && std::time::Instant::now() < deadline {
@@ -8878,7 +8889,7 @@ fn manifest_live_progress_detail_hides_resource_counts_and_stays_indeterminate()
 
     assert!(
         detail.contains(&gettextrs::gettext("Live")) && !detail.contains("resource"),
-        "live progress should show fetched resources, got: {detail}"
+        "live progress should retain its live indicator without resource counts, got: {detail}"
     );
     assert!(
         !detail.contains('%') && !detail.contains("About"),

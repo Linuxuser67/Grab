@@ -1905,6 +1905,18 @@ async fn assert_aes128_hls_vod_output_case(
         std::fs::write(&wrapper, script).expect("write subtitle-mux FFmpeg wrapper");
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700))
             .expect("make subtitle-mux FFmpeg wrapper executable");
+
+        // The completed-playlist recovery derives ffprobe beside the selected
+        // FFmpeg executable. Give the temporary FFmpeg wrapper the matching
+        // sibling so the retry probes with the same real toolchain.
+        let ffprobe_wrapper = fixture.path().join("ffprobe");
+        let real_ffprobe = ffmpeg.with_file_name("ffprobe");
+        let real_ffprobe = real_ffprobe.display().to_string().replace('\'', "'\\''");
+        let ffprobe_script = format!("#!/bin/sh\nexec '{real_ffprobe}' \"$@\"\n");
+        std::fs::write(&ffprobe_wrapper, ffprobe_script)
+            .expect("write subtitle-mux ffprobe wrapper");
+        std::fs::set_permissions(&ffprobe_wrapper, std::fs::Permissions::from_mode(0o700))
+            .expect("make subtitle-mux ffprobe wrapper executable");
         Some((wrapper, counter))
     } else {
         None

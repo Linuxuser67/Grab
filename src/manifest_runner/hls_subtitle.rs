@@ -1234,7 +1234,7 @@ caption.vtt
         assert!(supports_incremental_vod(&plan(FINITE_VOD)));
     }
 
-#[test]
+    #[test]
     fn fmp4_vod_subtitles_bypass_incremental_hls_muxing() {
         let fmp4 = plan(
             br#"#EXTM3U
@@ -1255,7 +1255,6 @@ caption.m4s
             "fMP4 subtitles must be assembled before FFmpeg sees their input"
         );
     }
-
 
     #[test]
     fn selected_external_subtitles_are_fetched_for_every_media_kind() {

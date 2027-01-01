@@ -34,11 +34,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           components: rustfmt
-      - run: cargo fmt
-      - name: Export rustfmt output for branch patch
-        run: |
-          base64 -w0 src/manifest_runner.rs | fold -w 3000 | sed 's/^/MANIFEST_RUNNER_B64:/'
-          base64 -w0 src/manifest_transmux.rs | fold -w 3000 | sed 's/^/MANIFEST_TRANSMUX_B64:/'
+      - run: cargo fmt --check
   check:
     runs-on: ubuntu-latest
     # ubuntu-latest ships GTK 4.14 / libadwaita 1.4, but the gtk4 (v4_18)
@@ -77,12 +73,6 @@ jobs:
       # must already hold the locked crates and a current index. A
       # lockfile change invalidates the cache key, and the restored
       # fallback cache still lists the previous versions.
-      - name: Resolve dependency lock for the transmux integration
-        run: |
-          cargo metadata --format-version 1 >/dev/null
-          ./build-aux/gen-cargo-sources.py
-          base64 -w0 Cargo.lock | fold -w 3000 | sed 's/^/LOCKFILE_B64:/'
-          base64 -w0 build-aux/cargo-sources.json | fold -w 3000 | sed 's/^/CARGO_SOURCES_B64:/'
       - run: cargo fetch --locked
       - name: Build and validate Meson metadata
         run: |
@@ -158,7 +148,6 @@ jobs:
         with:
           key: ${{ github.event_name }}
           save-if: ${{ github.event_name == 'push' }}
-      - run: cargo metadata --format-version 1 >/dev/null
       - run: cargo check --locked --all-targets
   # Guards the module structure: sentrux enforces the architectural rules
   # in .sentrux/rules.toml (currently: zero import cycles). Pinned to
@@ -199,9 +188,7 @@ jobs:
           # No job pushes or fetches; don't persist the token in git config.
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      # Resolve the just-added transmux dependency before validating the lock.
-      - run: cargo metadata --format-version 1 >/dev/null
-      # --locked verifies that Cargo.lock now agrees with the manifest.
+      # --locked fails when the lock would need re-resolution; read-only otherwise.
       - run: cargo metadata --locked --format-version 1 >/dev/null
       # Run the release metadata gate on every PR, not only after a tag is published.
       - name: Check release metadata consistency

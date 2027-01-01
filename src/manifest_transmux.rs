@@ -17,7 +17,7 @@ use transmux::ir::DemuxEvent;
 use transmux::mp4_demux::{Mp4Demux, Mp4DemuxConfig, Mp4Input};
 use transmux::mux_stage::{MuxInput, MuxOutput};
 use transmux::pipeline::CodecConfig;
-use transmux::{PlanPass, ProgressiveMuxStage, TrackSpec};
+use transmux::{PlanPass, ProgressiveMuxStage};
 
 const MP4_READ_CHUNK_BYTES: usize = 64 * 1024;
 const MP4_INTERLEAVE_MILLIS: u32 = 500;
@@ -330,6 +330,7 @@ fn map_event(
         DemuxEvent::DamagedSpan {
             offset,
             dropped_bytes,
+            ..
         } => Err(format!(
             "MP4 remux input dropped {dropped_bytes} damaged bytes at offset {offset}"
         )),
@@ -377,7 +378,7 @@ fn drain_progressive(
 }
 
 fn copy_remuxed_file_into(
-    mut temporary: NamedTempFile,
+    temporary: NamedTempFile,
     output: &Path,
     mut destination: File,
 ) -> Result<(), String> {

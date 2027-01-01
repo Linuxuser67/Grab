@@ -322,6 +322,77 @@ pub(crate) fn should_pulse(status: DownloadStatus, is_live: bool, progress: f64)
     status == DownloadStatus::Downloading && (is_live || progress <= 0.0)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProgressAccessibility {
+    LiveRecording,
+    Indeterminate,
+    Percentage(i32),
+}
+
+fn progress_accessibility(
+    _status: DownloadStatus,
+    _is_live: bool,
+    progress: f64,
+) -> ProgressAccessibility {
+    ProgressAccessibility::Percentage((progress.clamp(0.0, 1.0) * 100.0).round() as i32)
+}
+
+fn should_show_spinner(
+    status: DownloadStatus,
+    _is_live: bool,
+    _progress: f64,
+) -> bool {
+    status == DownloadStatus::Downloading
+}
+
+#[cfg(test)]
+mod progress_feedback_tests {
+    use super::*;
+
+    #[test]
+    fn live_rows_use_textual_accessibility_value_instead_of_zero_percent() {
+        assert_eq!(
+            progress_accessibility(DownloadStatus::Downloading, true, 0.0),
+            ProgressAccessibility::LiveRecording
+        );
+    }
+
+    #[test]
+    fn live_rows_hide_the_duplicate_spinner_when_the_bar_is_indeterminate() {
+        assert!(!should_show_spinner(
+            DownloadStatus::Downloading,
+            true,
+            0.0
+        ));
+    }
+
+    #[test]
+    fn unknown_total_rows_use_textual_accessibility_value_instead_of_zero_percent() {
+        assert_eq!(
+            progress_accessibility(DownloadStatus::Downloading, false, 0.0),
+            ProgressAccessibility::Indeterminate
+        );
+        assert!(!should_show_spinner(
+            DownloadStatus::Downloading,
+            false,
+            0.0
+        ));
+    }
+
+    #[test]
+    fn measured_rows_keep_their_numeric_percentage_and_spinner() {
+        assert_eq!(
+            progress_accessibility(DownloadStatus::Downloading, false, 0.42),
+            ProgressAccessibility::Percentage(42)
+        );
+        assert!(should_show_spinner(
+            DownloadStatus::Downloading,
+            false,
+            0.42
+        ));
+    }
+}
+
 /// Whether the row's media icon takes the error tint: red is reserved for
 /// failure, so every other status — live capture included — stays neutral.
 /// Pure for tests.
@@ -673,13 +744,18 @@ fn refresh_row(
         w.progress.set_fraction(frac);
     }
     // Keep the screen-reader label in step with the bar.
+    let percentage = match progress_accessibility(item.status(), is_live, frac) {
+        ProgressAccessibility::LiveRecording | ProgressAccessibility::Indeterminate => 0,
+        ProgressAccessibility::Percentage(percentage) => percentage,
+    };
     w.progress
         .update_property(&[gtk4::accessible::Property::Label(&format!(
             "{}: {}%",
             gettext("Download progress"),
-            (frac * 100.0).round() as i32
+            percentage
         ))]);
-    w.spinner.set_visible(active);
+    w.spinner
+        .set_visible(should_show_spinner(item.status(), is_live, frac));
     w.detail.set_text(&item.detail());
     // Red is the failure signal and nothing else: tint the identity icon
     // while failed, back to neutral on retry or any other state.

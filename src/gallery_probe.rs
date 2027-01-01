@@ -2549,6 +2549,91 @@ esac
             "the follow-up must target the queued URL: {calls}"
         );
     }
+
+    /// A queue message's `_extractor` metadata pins the child extractor the
+    /// parent chose. Replaying only the URL throws that pin away, so the
+    /// follow-up pass has to keep it and report that gallery-dl's CLI cannot
+    /// apply it to a replayed URL.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn streamed_enumerate_keeps_the_queued_extractor_pin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        #[derive(Clone)]
+        struct SharedLogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for SharedLogWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let mut output = self
+                    .0
+                    .lock()
+                    .map_err(|_| std::io::Error::other("queue diagnostic buffer is poisoned"))?;
+                output.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLogWriter {
+            type Writer = Self;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("create test directory");
+        let script = dir.path().join("fake-gallery-dl.sh");
+        let body = r#"#!/bin/sh
+case "$*" in
+  *profile-child*) printf '%s\n' '[3,"https://cdn.example.test/file.jpg",{}]' ;;
+  *) printf '%s\n' '[6,"https://cdn.example.test/profile-child",{"_extractor":"generic-child"}]' ;;
+esac
+"#;
+        std::fs::write(&script, body).expect("write fake tool");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake tool executable");
+
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(SharedLogWriter(std::sync::Arc::clone(&output)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(GALLERY_ENUMERATION_CHANNEL_CAPACITY);
+        let count = enumerate_gallery_files_streamed(
+            &script,
+            "https://cdn.example.test/profile",
+            None,
+            None,
+            crate::gallery_argv::GalleryFilter::All,
+            tx,
+        )
+        .await
+        .expect("streamed enumeration must follow the queue handoff");
+        assert_eq!(count, 1, "the queued child's file line must be forwarded");
+        assert!(
+            rx.try_recv().is_ok(),
+            "the followed file must have reached the picker stream"
+        );
+
+        let captured = output.lock().expect("read queue diagnostic buffer").clone();
+        let log = String::from_utf8(captured).expect("diagnostics are UTF-8");
+        assert!(
+            log.contains("pinned_extractor=generic-child"),
+            "the queued child must keep the extractor its parent pinned: {log}"
+        );
+        assert!(
+            log.contains("cannot be applied on replay"),
+            "the replay must record why the pin cannot be applied: {log}"
+        );
+    }
 }
 
 #[cfg(test)]

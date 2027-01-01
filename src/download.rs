@@ -1055,13 +1055,11 @@ impl DownloadManager {
             glib::spawn_future_local(async move {
                 let mut warning_rx = persist_warning_rx;
                 while warning_rx.changed().await.is_ok() {
-                    if !*warning_rx.borrow_and_update() {
-                        continue;
-                    }
+                    let warning_active = *warning_rx.borrow_and_update();
                     let Some(manager) = manager_weak.upgrade() else {
                         break;
                     };
-                    manager.queue_persist_warning();
+                    manager.queue_persist_warning(warning_active);
                 }
             });
         }
@@ -1133,12 +1131,17 @@ impl DownloadManager {
     }
 
     #[cfg(not(test))]
-    fn queue_persist_warning(&self) {
+    fn queue_persist_warning(&self, warning_active: bool) {
         let callback = self.on_persist_warning.borrow().clone();
         if let Some(callback) = callback {
-            callback();
+            if warning_active {
+                callback();
+            }
         } else {
-            self.persist_warning_pending.set(true);
+            queue_persistence::set_pending_queue_persist_warning(
+                &self.persist_warning_pending,
+                warning_active,
+            );
         }
     }
 

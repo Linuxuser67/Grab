@@ -25,6 +25,10 @@ static QUEUE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(not(test))]
 pub(super) type SequencedQueue = (u64, StoredQueue);
 
+/// Track the latest queue persistence warning state before the window callback exists.
+pub(super) fn set_pending_queue_persist_warning(pending: &std::cell::Cell<bool>, active: bool) {
+    pending.set(active);
+}
 /// Report the first consecutive failed queue write, then suppress repeats
 /// until a later snapshot is durably written.
 pub(super) fn queue_persist_warning_due(persisted: bool, warning_latched: &AtomicBool) -> bool {
@@ -821,6 +825,17 @@ mod queue_size_budget_tests {
 mod queue_persist_warning_tests {
     use std::sync::atomic::AtomicBool;
 
+    #[test]
+    fn pending_queue_warning_is_cleared_when_a_save_recovers_before_window_setup() {
+        let pending = std::cell::Cell::new(false);
+        super::set_pending_queue_persist_warning(&pending, true);
+        assert!(pending.get(), "a failure before window setup must be retained");
+        super::set_pending_queue_persist_warning(&pending, false);
+        assert!(
+            !pending.get(),
+            "a successful save must clear a warning that has not been displayed"
+        );
+    }
     #[test]
     fn queue_persist_warning_is_reported_once_until_a_write_succeeds() {
         let warning_latched = AtomicBool::new(false);

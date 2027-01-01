@@ -6419,7 +6419,8 @@ fn make_gallery_picker_opener(
         let orig_label = step2.select_files_btn.label().unwrap_or_default();
         step2.select_files_btn.set_sensitive(false);
         step2.select_files_btn.set_label(&loading_label);
-        step2.select_files_btn
+        step2
+            .select_files_btn
             .update_property(&[gtk4::accessible::Property::Label(&loading_label)]);
         step2.select_files_spinner.stop();
         step2.select_files_spinner.set_visible(false);
@@ -6450,7 +6451,8 @@ fn make_gallery_picker_opener(
                 step3.select_files_spinner.set_visible(false);
                 step3.select_files_btn.set_sensitive(true);
                 step3.select_files_btn.set_label(&orig_label);
-                step3.select_files_btn
+                step3
+                    .select_files_btn
                     .update_property(&[gtk4::accessible::Property::Label(&orig_label)]);
             };
             // The collection row is normally visible; an enumeration

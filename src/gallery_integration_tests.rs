@@ -788,6 +788,7 @@ async fn gallery_integration_applies_source_headers_to_extractor_and_http_downlo
             speed_limit: None,
             range: None,
             selected_file_hashes: None,
+            selected_file_urls: None,
             proxy: None,
             event_nonce: "origin-test",
             login_config: None,

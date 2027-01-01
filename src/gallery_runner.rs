@@ -202,9 +202,16 @@ pub async fn run_gallery_download_with_proxy(
         ),
         None => None,
     };
-    // Keep this guard alive until gallery-dl exits; its Drop removes the
-    // temporary filter file on success, failure, or cancellation.
-    let selection_config_guard = gallery_selection_config_file(job)?;
+    let selected_file_urls =
+        crate::gallery_argv::usable_selected_item_urls(job.selected_file_urls.as_deref());
+    // Direct item URLs need no identity filter. Keep this guard alive until
+    // gallery-dl exits; its Drop removes the temporary filter file on success,
+    // failure, or cancellation.
+    let selection_config_guard = if selected_file_urls.is_some() {
+        None
+    } else {
+        gallery_selection_config_file(job)?
+    };
     let mut argv = download_argv(
         tool,
         &job.page_url,
@@ -216,6 +223,7 @@ pub async fn run_gallery_download_with_proxy(
             speed_limit: job.speed_limit,
             range: job.range.as_deref(),
             selected_file_hashes: job.selected_file_hashes.as_deref(),
+            selected_file_urls,
             proxy,
             event_nonce: &event_nonce,
             login_config: login_config_guard.as_ref().map(|guard| guard.path()),

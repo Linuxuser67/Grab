@@ -29,9 +29,11 @@ use std::rc::Rc;
 type CountSink = (glib::WeakRef<gtk4::Button>, Rc<dyn Fn(usize) -> String>);
 
 struct Inner {
-    /// Titles and optional stable file identities share the store's entry order.
+    /// Titles, optional stable file identities and optional direct item URLs
+    /// share the store's entry order.
     store: gtk4::StringList,
     file_hashes: RefCell<Vec<Option<String>>>,
+    file_urls: RefCell<Vec<Option<String>>>,
     selection: gtk4::MultiSelection,
     view: gtk4::GridView,
     scrolled: gtk4::ScrolledWindow,
@@ -313,6 +315,7 @@ impl GalleryGrid {
                 count: RefCell::new(None),
                 title_bytes: std::cell::Cell::new(0),
                 file_hashes: RefCell::new(Vec::new()),
+                file_urls: RefCell::new(Vec::new()),
             }),
         }
     }
@@ -329,13 +332,26 @@ impl GalleryGrid {
         titles: &[String],
         file_hashes: &[Option<String>],
     ) {
+        let file_urls = vec![None; titles.len()];
+        self.append_with_file_metadata(titles, file_hashes, &file_urls);
+    }
+
+    /// Append gallery titles alongside opaque file identities and optional
+    /// direct item URLs in the same store order.
+    pub(crate) fn append_with_file_metadata(
+        &self,
+        titles: &[String],
+        file_hashes: &[Option<String>],
+        file_urls: &[Option<String>],
+    ) {
         if titles.is_empty() {
             return;
         }
-        if titles.len() != file_hashes.len() {
+        if titles.len() != file_hashes.len() || titles.len() != file_urls.len() {
             tracing::warn!(
                 titles = titles.len(),
                 hashes = file_hashes.len(),
+                urls = file_urls.len(),
                 "gallery picker append has mismatched file identities"
             );
             return;
@@ -345,7 +361,8 @@ impl GalleryGrid {
         let mut retained = self.inner.title_bytes.get();
         let mut additions: Vec<&str> = Vec::new();
         let mut added_hashes = Vec::new();
-        for (title, file_hash) in titles.iter().zip(file_hashes) {
+        let mut added_urls = Vec::new();
+        for ((title, file_hash), file_url) in titles.iter().zip(file_hashes).zip(file_urls) {
             if additions.len() >= entry_budget {
                 break;
             }
@@ -355,6 +372,7 @@ impl GalleryGrid {
             retained += title.len();
             additions.push(title.as_str());
             added_hashes.push(file_hash.clone());
+            added_urls.push(file_url.clone());
         }
         if additions.is_empty() {
             return;
@@ -363,6 +381,7 @@ impl GalleryGrid {
         let added = additions.len() as u32;
         self.inner.store.splice(start as u32, 0, &additions);
         self.inner.file_hashes.borrow_mut().extend(added_hashes);
+        self.inner.file_urls.borrow_mut().extend(added_urls);
         // Match the column limit to the number of available items. GTK's
         // GridView needs at least one column even while the model is empty.
         self.inner
@@ -404,6 +423,26 @@ impl GalleryGrid {
             .iter()
             .map(|index| file_hashes.get(*index)?.as_ref().cloned())
             .collect()
+    }
+
+    /// Selected direct item URLs in picker order, or `None` when any selected
+    /// row lacks a usable HTTP(S) item URL so callers fall back to the range
+    /// and identity path over the original page.
+    pub(crate) fn selected_file_urls(&self) -> Option<Vec<String>> {
+        let selected = self.selected_indices();
+        if selected.is_empty() {
+            return None;
+        }
+        let file_urls = self.inner.file_urls.borrow();
+        let mut urls = Vec::with_capacity(selected.len());
+        for index in selected {
+            let url = file_urls.get(index)?.as_deref()?;
+            if !crate::gallery_argv::usable_gallery_item_url(url) {
+                return None;
+            }
+            urls.push(url.to_string());
+        }
+        Some(urls)
     }
 
     /// Unselect one entry (a queued row after a partial playlist import, so

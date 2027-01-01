@@ -138,12 +138,31 @@ fn format_range(start: usize, end: usize) -> String {
     }
 }
 
+/// Whether an enumerated gallery item carries a usable direct HTTP(S) URL.
+pub(crate) fn usable_gallery_item_url(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() {
+        return false;
+    }
+    url::Url::parse(url).ok().is_some_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+    })
+}
+
+/// Selected item URLs when the selection carries at least one row and every
+/// row has a usable direct HTTP(S) URL; otherwise `None` falls back to the
+/// original page's range/identity path.
+pub(crate) fn usable_selected_item_urls(urls: Option<&[String]>) -> Option<&[String]> {
+    urls.filter(|urls| !urls.is_empty() && urls.iter().all(|url| usable_gallery_item_url(url)))
+}
+
 /// Runtime options that affect one gallery-dl command's download behavior.
 pub(crate) struct GalleryDownloadOptions<'a> {
     pub filter: GalleryFilter,
     pub speed_limit: Option<u64>,
     pub range: Option<&'a str>,
     pub selected_file_hashes: Option<&'a [String]>,
+    pub selected_file_urls: Option<&'a [String]>,
     pub proxy: Option<&'a crate::net_types::ResolvedProxy>,
     pub event_nonce: &'a str,
     pub login_config: Option<&'a Path>,
@@ -195,10 +214,13 @@ pub fn download_argv(
         speed_limit,
         range,
         selected_file_hashes,
+        selected_file_urls,
         proxy,
         event_nonce,
         login_config,
     } = options;
+    let selected_file_urls = usable_selected_item_urls(selected_file_urls);
+    let picker_selection = selected_file_hashes.is_some() || selected_file_urls.is_some();
     let mut argv = vec![
         tool.to_string_lossy().to_string(),
         "--config-ignore".to_string(),
@@ -239,17 +261,18 @@ pub fn download_argv(
         argv.push("--user-agent".to_string());
         argv.push(ua.to_string());
     }
-    // A picker uses stable file identities across child jobs; its temporary
-    // global filter replaces both the shared type filter and positional range.
-    if selected_file_hashes.is_none() {
+    // A picker submits exact item URLs or stable file identities; either
+    // replaces both the shared type filter and positional range.
+    if !picker_selection {
         push_filter(&mut argv, filter);
     }
     if let Some(limit) = speed_limit {
         argv.push("-r".to_string());
         argv.push(limit.to_string());
     }
-    // Legacy queue entries still use --range; new picker entries filter by identity.
-    if selected_file_hashes.is_none()
+    // Legacy queue entries still use --range; picker entries submit exact
+    // item URLs or filter by identity instead.
+    if !picker_selection
         && let Some(spec) = range
     {
         argv.push("--range".to_string());
@@ -262,7 +285,11 @@ pub fn download_argv(
     // Guarded browser handoffs reject configured proxies rather than bypassing public-address checks.
     // `--` guards against URLs starting with `-` being parsed as options.
     argv.push("--".to_string());
-    argv.push(url.to_string());
+    if let Some(urls) = selected_file_urls {
+        argv.extend(urls.iter().cloned());
+    } else {
+        argv.push(url.to_string());
+    }
     argv
 }
 
@@ -526,7 +553,6 @@ pub struct GalleryJob {
     pub selected_file_hashes: Option<Vec<String>>,
     /// Exact media URLs for picker-selected rows; session-only so signed URLs
     /// never reach the persisted queue file.
-    #[allow(dead_code)]
     #[serde(skip, default)]
     pub selected_file_urls: Option<Vec<String>>,
     /// File rows are projected into the collection UI and persist with the
@@ -575,6 +601,7 @@ mod tests {
             speed_limit: None,
             range: None,
             selected_file_hashes: None,
+            selected_file_urls: None,
             proxy: None,
             event_nonce: "test-run",
             login_config: None,
@@ -918,6 +945,7 @@ mod tests {
                 speed_limit: None,
                 range: None,
                 selected_file_hashes: None,
+                selected_file_urls: None,
                 proxy: Some(&proxy),
                 event_nonce: "test-run",
                 login_config: None,
@@ -1090,6 +1118,7 @@ mod tests {
                 speed_limit: None,
                 range: Some("3-4"),
                 selected_file_hashes: Some(&hashes),
+                selected_file_urls: None,
                 proxy: None,
                 event_nonce: "test-run",
                 login_config: None,
@@ -1097,6 +1126,91 @@ mod tests {
         );
         assert!(!argv.iter().any(|argument| argument == "--range"));
         assert!(!argv.iter().any(|argument| argument == "--filter"));
+    }
+
+    #[test]
+    fn usable_gallery_item_url_accepts_only_http_urls() {
+        assert!(usable_gallery_item_url("http://127.0.0.1/a.jpg"));
+        assert!(usable_gallery_item_url("https://127.0.0.1/a.jpg?token=preview"));
+        assert!(!usable_gallery_item_url(""));
+        assert!(!usable_gallery_item_url("file:///tmp/a.jpg"));
+        assert!(!usable_gallery_item_url("javascript:alert(1)"));
+        assert!(!usable_gallery_item_url("not a url"));
+    }
+
+    #[test]
+    fn selected_item_urls_fall_back_when_any_row_is_unusable() {
+        let urls = vec![
+            "http://127.0.0.1/a.jpg".to_string(),
+            "file:///tmp/b.jpg".to_string(),
+        ];
+        assert!(usable_selected_item_urls(Some(&urls)).is_none());
+        assert!(usable_selected_item_urls(Some(&[])).is_none());
+        assert!(usable_selected_item_urls(None).is_none());
+    }
+
+    #[test]
+    fn selected_item_urls_are_submitted_without_range_or_filter() {
+        let urls = vec![
+            "http://127.0.0.1/a.jpg?token=first".to_string(),
+            "http://127.0.0.1/b.jpg?token=second".to_string(),
+        ];
+        let hashes = vec![file_selection_sha256(&urls[0], "a", "jpg")];
+        let argv = download_argv(
+            &tool(),
+            "http://127.0.0.1/profile",
+            Path::new("/tmp/dest"),
+            None,
+            None,
+            GalleryDownloadOptions {
+                filter: GalleryFilter::All,
+                speed_limit: None,
+                range: Some("1,3"),
+                selected_file_hashes: Some(&hashes),
+                selected_file_urls: Some(&urls),
+                proxy: None,
+                event_nonce: "test-run",
+                login_config: None,
+            },
+        );
+        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let separator = args
+            .iter()
+            .position(|argument| *argument == "--")
+            .expect("-- terminator");
+        let expected: Vec<&str> = urls.iter().map(String::as_str).collect();
+        assert_eq!(&args[separator + 1..], expected.as_slice());
+        assert!(!args.contains(&"--range"));
+        assert!(!args.contains(&"--filter"));
+    }
+
+    #[test]
+    fn empty_selected_item_urls_fall_back_to_page_url_range() {
+        let argv = download_argv(
+            &tool(),
+            "http://127.0.0.1/profile",
+            Path::new("/tmp/dest"),
+            None,
+            None,
+            GalleryDownloadOptions {
+                filter: GalleryFilter::All,
+                speed_limit: None,
+                range: Some("2"),
+                selected_file_hashes: None,
+                selected_file_urls: Some(&[]),
+                proxy: None,
+                event_nonce: "test-run",
+                login_config: None,
+            },
+        );
+        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let separator = args
+            .iter()
+            .position(|argument| *argument == "--")
+            .expect("-- terminator");
+        assert_eq!(&args[separator + 1..], ["http://127.0.0.1/profile"]);
+        assert!(args.contains(&"--range"));
+        assert!(args.contains(&"--filter"));
     }
 
     #[test]
@@ -1113,6 +1227,7 @@ mod tests {
                 speed_limit: None,
                 range: Some("1,3,5-7"),
                 selected_file_hashes: None,
+                selected_file_urls: None,
                 proxy: None,
                 event_nonce: "test-run",
                 login_config: None,

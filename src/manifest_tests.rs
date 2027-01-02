@@ -6163,3 +6163,105 @@ mod broadcast_hls_canonical_media_model_tests {
         );
     }
 }
+
+#[test]
+fn rotated_ext_x_key_attributes_each_segment_resource_to_its_key() {
+    let body = br#"#EXTM3U
+#EXT-X-VERSION:4
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="first.key",IV=0x00000000000000000000000000000001,KEYFORMAT="identity"
+#EXTINF:4,
+first.ts
+#EXT-X-KEY:METHOD=AES-128,URI="second.key",IV=0x00000000000000000000000000000002
+#EXTINF:4,
+second.ts
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:4,
+clear.ts
+#EXT-X-ENDLIST
+"#;
+    let plan =
+        plan_hls_media_playlist(BASE_URL, body).expect("a rotating-key playlist should plan");
+
+    let keys = plan
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == HlsResourceKind::Segment)
+        .map(|resource| resource.key.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        keys,
+        vec![
+            Some(HlsSegmentKey {
+                method: HlsKeyMethod::Aes128,
+                uri: Some("first.key".to_string()),
+                iv: Some(1u128.to_be_bytes()),
+                keyformat: Some("identity".to_string()),
+                keyid: None,
+            }),
+            Some(HlsSegmentKey {
+                method: HlsKeyMethod::Aes128,
+                uri: Some("second.key".to_string()),
+                iv: Some(2u128.to_be_bytes()),
+                keyformat: None,
+                keyid: None,
+            }),
+            None,
+        ],
+        "a later EXT-X-KEY applies to the following segments, and METHOD=NONE clears it"
+    );
+}
+
+#[test]
+fn unencrypted_playlist_segment_resources_carry_no_key_model() {
+    let body = br#"#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+first.ts
+#EXTINF:4,
+second.ts
+#EXT-X-ENDLIST
+"#;
+    let plan = plan_hls_media_playlist(BASE_URL, body).expect("a clear playlist should plan");
+
+    assert_eq!(
+        plan.resources
+            .iter()
+            .filter(|resource| resource.kind == HlsResourceKind::Segment)
+            .count(),
+        2,
+        "the clear playlist keeps both of its segments"
+    );
+    assert!(
+        plan.resources.iter().all(|resource| resource.key.is_none()),
+        "a playlist with no EXT-X-KEY must leave every resource unencrypted"
+    );
+}
+
+#[test]
+fn ext_x_key_model_parses_sample_aes_keyformat_and_keyid() {
+    let body = br#"#EXTM3U
+#EXT-X-VERSION:5
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",KEYFORMAT="example",KEYID=0x0000000000000000000000000000000A
+#EXTINF:4,
+first.ts
+#EXTINF:4,
+second.ts
+#EXT-X-ENDLIST
+"#;
+    let playlist = parse_local_hls_media_playlist(body).expect("a SAMPLE-AES playlist parses");
+
+    let expected = Some(HlsSegmentKey {
+        method: HlsKeyMethod::SampleAes,
+        uri: Some("key.bin".to_string()),
+        iv: None,
+        keyformat: Some("example".to_string()),
+        keyid: Some("0x0000000000000000000000000000000A".to_string()),
+    });
+    assert_eq!(
+        hls_segment_key_models(&playlist),
+        vec![expected.clone(), expected],
+        "the modelled key carries METHOD, URI, KEYFORMAT and KEYID"
+    );
+}

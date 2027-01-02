@@ -3642,6 +3642,162 @@ mod destination_part_tests {
         assert_eq!(local.segments.len(), 1);
         assert!(local.segments[0].uri.contains("12"));
     }
+
+    #[tokio::test]
+    async fn capture_error_finishes_the_destination_part_writer_before_its_journal() {
+        let root = tempfile::tempdir().expect("create error-path staging");
+        let video_dir = root.path().join("video");
+        std::fs::create_dir_all(&video_dir).expect("create video staging");
+        let destination = root.path().join("recording.ts");
+        let item_id = 41;
+        crate::manifest_destination::ensure_plan(root.path(), &destination, item_id, false, false)
+            .expect("create destination plan");
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:12\n#EXTINF:4,\n12.ts\n",
+        )
+        .expect("plan committed live segment");
+        let segment = b"committed-live-segment";
+        let mut track = track_with_destination_part(&plan, TrackFileFormat::Ts, "video-track.ts");
+        track.directory = video_dir.clone();
+        let update = track
+            .accumulator
+            .prepare_update(&plan)
+            .expect("prepare committed live segment");
+        track
+            .accumulator
+            .commit_update_with_budget(update, segment.len() as u64, 0)
+            .expect("commit live segment before injected error");
+        let resource_name = plan
+            .resources
+            .first()
+            .expect("one committed live segment")
+            .filename
+            .clone();
+        tokio::fs::write(video_dir.join(&resource_name), segment)
+            .await
+            .expect("stage the committed live segment");
+        assert_eq!(
+            crate::manifest_destination::ensure_live_part(
+                root.path(),
+                &destination,
+                item_id,
+                TrackKind::Video,
+                0,
+                None,
+                &resource_name,
+            )
+            .expect("open the live destination part"),
+            0
+        );
+        let checkpoint_name = TrackKind::Video.part_filename_for_index(TrackFileFormat::Ts, 0);
+        let (writer, _) =
+            crate::manifest_writer::OrderedTrackWriter::open_appendable_destination_part_retaining_sources_for_index(
+                vec![resource_name.clone()],
+                &video_dir,
+                &checkpoint_name,
+                crate::manifest_writer::DestinationPart {
+                    staging: root.path().to_path_buf(),
+                    destination: destination.clone(),
+                    item_id,
+                    track: TrackKind::Video,
+                    part_index: 0,
+                },
+            )
+            .await
+            .expect("open the destination part writer");
+        let mut writer = writer.expect("a new destination part writer");
+        let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+        assert!(matches!(
+            writer
+                .append_next_outcome(&mut abort)
+                .await
+                .expect("append the committed segment to its part"),
+            crate::manifest_writer::AppendNextOutcome::Committed
+        ));
+        track.destination_writers = LiveHlsDestinationPartWriters {
+            open: HashMap::from([(0, writer)]),
+            completed_parts: HashMap::new(),
+            mode: Some(LiveHlsDestinationWriterMode::Standard),
+        };
+        track.journal_dirty = true;
+        track.last_journal_persisted_at = Some(Instant::now());
+
+        let original_error = "injected capture failure";
+        let result = persist_live_hls_journals_after_error(
+            Err::<(), _>(ManifestRunError::Failed(original_error.to_string())),
+            &mut track,
+            None,
+        )
+        .await;
+
+        assert!(
+            matches!(&result, Err(ManifestRunError::Failed(message)) if message == original_error),
+            "journal recovery must preserve the original capture error: {result:?}"
+        );
+        assert!(
+            track.destination_writers.open.is_empty(),
+            "the error path must finish the destination part writers before persisting the journal"
+        );
+        let part_path = crate::manifest_destination::part_path(
+            root.path(),
+            &destination,
+            item_id,
+            TrackKind::Video,
+        )
+        .expect("resolve the owned destination part");
+        assert_eq!(
+            tokio::fs::read(&part_path)
+                .await
+                .expect("read the finished destination part"),
+            segment.to_vec(),
+            "the finished destination part must carry the committed segment"
+        );
+        assert!(
+            tokio::fs::read(video_dir.join("local.m3u8")).await.is_ok(),
+            "the error path still persists the journal it claims"
+        );
+    }
+
+    #[tokio::test]
+    async fn capture_error_survives_a_failed_error_path_journal_write() {
+        let root = tempfile::tempdir().expect("create error-path staging");
+        let blocked = root.path().join("video");
+        std::fs::write(&blocked, b"not a directory").expect("block the journal directory");
+        let plan = crate::manifest::plan_hls_media_playlist(
+            BASE_URL,
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:12\n#EXTINF:4,\n12.ts\n",
+        )
+        .expect("plan committed live segment");
+        let mut track = track_with_destination_part(&plan, TrackFileFormat::Ts, "video-track.ts");
+        track.directory = blocked;
+        let update = track
+            .accumulator
+            .prepare_update(&plan)
+            .expect("prepare committed live segment");
+        track
+            .accumulator
+            .commit_update_with_budget(update, 12, 0)
+            .expect("commit live segment before injected error");
+        track.journal_dirty = true;
+
+        let original_error = "injected capture failure";
+        let result = persist_live_hls_journals_after_error(
+            Err::<(), _>(ManifestRunError::Failed(original_error.to_string())),
+            &mut track,
+            None,
+        )
+        .await;
+
+        assert!(
+            matches!(&result, Err(ManifestRunError::Failed(message)) if message == original_error),
+            "a failed journal write must not replace the original capture error: {result:?}"
+        );
+        assert!(
+            track.journal_dirty,
+            "a failed error-path journal write leaves the journal dirty"
+        );
+    }
     #[tokio::test]
     async fn journal_rebase_retires_an_armed_fmp4_destination_part() {
         let root = tempfile::tempdir().expect("create destination staging");
@@ -7725,6 +7881,62 @@ mod live_subtitle_tests {
             fields.last().copied(),
             Some("1"),
             "the journal must seal the kept prefix: {journal:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn committed_subtitle_poll_persists_the_staged_journal_its_cues_claim() {
+        let (_root, directory) = subtitle_staging_dir().await;
+        let plan = subtitle_plan(
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2,\n10.vtt\n#EXTINF:2,\n11.vtt\n",
+        );
+        stage_segment(
+            &directory,
+            &plan,
+            0,
+            b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nfirst\n",
+        )
+        .await;
+        stage_segment(
+            &directory,
+            &plan,
+            1,
+            b"WEBVTT\n\n00:00:02.000 --> 00:00:03.000\nsecond\n",
+        )
+        .await;
+        let mut track = committed_subtitle_track(&directory, &plan);
+        // A committed snapshot marks the journal dirty, exactly as
+        // `commit_live_hls_update` does in the capture loop.
+        track.journal_dirty = true;
+        let mut sidecar = super::super::hls_subtitle::LiveSubtitleSidecar::restore(&directory)
+            .await
+            .expect("restore subtitle sidecar");
+
+        assert_eq!(
+            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &track, &mut sidecar).await,
+            LiveSubtitlePoll::Keep
+        );
+
+        let staged = tokio::fs::read_to_string(directory.join("local.m3u8"))
+            .await
+            .expect("a committed subtitle poll must persist its staged playlist journal");
+        let staged = broadcast_hls::MediaPlaylist::parse(
+            &staged,
+            &crate::manifest::BROADCAST_HLS_PARSE_LIMITS,
+        )
+        .expect("parse the staged subtitle journal");
+        let cues = tokio::fs::read_to_string(directory.join("live.vtt"))
+            .await
+            .expect("read the subtitle cue sidecar");
+        assert_eq!(
+            cues.matches("--> ").count(),
+            2,
+            "the cue sidecar must carry both committed segments: {cues:?}"
+        );
+        assert_eq!(
+            staged.segments.len(),
+            cues.matches("--> ").count(),
+            "the staged subtitle playlist must never fall behind the cue journal it advertises"
         );
     }
 }

@@ -272,6 +272,7 @@ pub(crate) enum HlsResourceKind {
 /// `METHOD=NONE` is not a variant: it clears the key, so the resource carries
 /// no [`HlsSegmentKey`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(crate) enum HlsKeyMethod {
     Aes128,
     SampleAes,
@@ -5804,6 +5805,7 @@ fn build_hls_plan(
         &discontinuity_tag_counts,
     )?;
     let segment_keys = resolved_hls_segment_keys(&playlist)?;
+    let segment_key_models = hls_segment_key_models(&playlist);
     reject_unsupported_hls_semantic_tags(
         playlist
             .extra_tags
@@ -6188,7 +6190,7 @@ fn build_hls_plan(
             range,
             filename: filename.clone(),
             kind: HlsResourceKind::Segment,
-            key: None,
+            key: segment_key_models[index].clone(),
         });
         segment.uri = filename;
         segment.byte_range = None;

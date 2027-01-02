@@ -58,6 +58,18 @@ pub fn log_command(cmd: &tokio::process::Command) {
     );
 }
 
+/// Redacted argv for a failed spawn diagnostic. Unlike [`log_command`] this
+/// is not gated on the debug switch, so a failure can name the exact command
+/// that was rejected without leaking secrets.
+pub fn redacted_args(cmd: &tokio::process::Command) -> String {
+    let std_cmd = cmd.as_std();
+    let raw_args: Vec<String> = std_cmd
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    redact_command_args(&raw_args).join(" ")
+}
+
 /// Header names whose values can contain bearer credentials or session secrets.
 const SENSITIVE_HEADER_NAMES: &[&str] = &[
     "authorization",

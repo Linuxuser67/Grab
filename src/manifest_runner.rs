@@ -8465,6 +8465,9 @@ async fn run_ffmpeg_with_offsets_timeout(
         .stdout(stdout)
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    // A rejected mux prints only its last line as the error; keep the argv so
+    // an "Invalid argument" can be traced to the exact option that caused it.
+    let mux_args = crate::backend_debug::redacted_args(&command);
     let mut child = command
         .spawn()
         .map_err(|error| ManifestRunError::Failed(format!("Could not start FFmpeg: {error}")))?;
@@ -8526,6 +8529,11 @@ async fn run_ffmpeg_with_offsets_timeout(
     };
     let log = stderr_task.await.unwrap_or_default();
     if !status.success() {
+        tracing::warn!(
+            args = %mux_args,
+            stderr = %crate::backend_debug::redact_query_tokens(&log),
+            "manifest mux failed"
+        );
         if subtitles.input.is_some() && subtitle_mux_unsupported(&log) {
             return Err(ManifestRunError::UnsupportedSubtitleMux(
                 "The selected subtitle format is not supported by the native finalizer".to_string(),

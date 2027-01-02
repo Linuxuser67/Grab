@@ -522,10 +522,11 @@ async fn relay_single_http_exchange(
     idle_timeout: Duration,
 ) -> io::Result<()> {
     forward_request_body(client, upstream, trailing, framing, idle_timeout).await?;
-    let _ = copy_response_with_idle_timeout(upstream, client, head_request, idle_timeout).await;
+    let relayed =
+        copy_response_with_idle_timeout(upstream, client, head_request, idle_timeout).await;
     let _ = client.shutdown().await;
     let _ = upstream.shutdown().await;
-    Ok(())
+    relayed
 }
 
 /// Validate proxy compatibility before accepting an untrusted handoff. We
@@ -1155,7 +1156,7 @@ async fn serve_connection(
     }
     forwarded.push_str("Connection: close\r\n\r\n");
     upstream.write_all(forwarded.as_bytes()).await?;
-    let _ = relay_single_http_exchange(
+    relay_single_http_exchange(
         &mut client,
         &mut upstream,
         &trailing,
@@ -1163,8 +1164,7 @@ async fn serve_connection(
         method.eq_ignore_ascii_case("HEAD"),
         TUNNEL_IDLE_TIMEOUT,
     )
-    .await;
-    Ok(())
+    .await
 }
 
 #[cfg(test)]
@@ -1434,7 +1434,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let _ = relay_single_http_exchange(
+            relay_single_http_exchange(
                 &mut client,
                 &mut upstream,
                 &[],
@@ -1442,7 +1442,8 @@ mod tests {
                 false,
                 Duration::from_secs(5),
             )
-            .await;
+            .await
+            .expect("relay the single HTTP exchange");
         });
 
         let mut client = TcpStream::connect(proxy_addr).await.unwrap();

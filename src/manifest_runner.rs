@@ -200,6 +200,7 @@ async fn merge_extra_audio_into_mp4(
     output: &Path,
     extra_audio: &Path,
     owned_output: Option<std::fs::File>,
+    staging: &Path,
 ) -> Result<(), ManifestRunError> {
     let metadata = tokio::fs::symlink_metadata(extra_audio)
         .await
@@ -214,6 +215,7 @@ async fn merge_extra_audio_into_mp4(
         extra_audio,
         output,
         owned_output,
+        Some(staging),
     )
     .await
     .map_err(ManifestRunError::Failed)
@@ -223,6 +225,7 @@ async fn merge_wvtt_subtitle_into_mp4(
     output: &Path,
     subtitle: &Path,
     owned_output: Option<std::fs::File>,
+    staging: &Path,
 ) -> Result<(), ManifestRunError> {
     let output_metadata = tokio::fs::symlink_metadata(output).await.map_err(|error| {
         manifest_storage_error(
@@ -265,9 +268,15 @@ async fn merge_wvtt_subtitle_into_mp4(
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     ensure_manifest_mux_space(output_dir, required_bytes)?;
-    crate::manifest_transmux::merge_mp4_with_wvtt_subtitle(output, subtitle, output, owned_output)
-        .await
-        .map_err(ManifestRunError::Failed)
+    crate::manifest_transmux::merge_mp4_with_wvtt_subtitle(
+        output,
+        subtitle,
+        output,
+        owned_output,
+        Some(staging),
+    )
+    .await
+    .map_err(ManifestRunError::Failed)
 }
 
 /// Estimate the remaining incremental HLS output from bytes fetched so far.
@@ -4173,7 +4182,8 @@ async fn run_incremental_hls_vod(
         .map_err(ManifestRunError::Failed)?
         .into_std()
         .await;
-        merge_wvtt_subtitle_into_mp4(&part_path, subtitle_path, Some(owned_output)).await?;
+        merge_wvtt_subtitle_into_mp4(&part_path, subtitle_path, Some(owned_output), staging)
+            .await?;
     }
 
     // End any complete-remux metadata/sidecar borrows before moving them
@@ -4910,11 +4920,11 @@ async fn finalize_manifest_download(
                 "The assembled HLS fMP4 WVTT subtitle input disappeared".to_string(),
             )
         })?;
-        merge_wvtt_subtitle_into_mp4(&output_part, subtitle_path, None).await?;
+        merge_wvtt_subtitle_into_mp4(&output_part, subtitle_path, None, staging).await?;
     }
 
     if let Some(extra_audio) = transmux_mpeg_h_audio.as_deref() {
-        merge_extra_audio_into_mp4(&output_part, extra_audio, None).await?;
+        merge_extra_audio_into_mp4(&output_part, extra_audio, None, staging).await?;
     }
 
     // Validate and size the muxed file before the delivery commit. After the

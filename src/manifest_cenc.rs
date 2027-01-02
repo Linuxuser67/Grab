@@ -483,7 +483,7 @@ fn decrypt_failure(error: transmux::Error) -> CencError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::manifest_keys::parse_user_key;
     use broadcast_core::ids::TrackId;
@@ -725,6 +725,27 @@ mod tests {
             init,
             media,
             clear_samples,
+        }
+    }
+
+    /// One encrypted fMP4 stream as the download path's tests serve it: the
+    /// protected init segment, one protected media segment, the cleartext its
+    /// samples must come back as, and the key that opens them.
+    pub(crate) struct RunnerFixture {
+        pub(crate) init: Vec<u8>,
+        pub(crate) media: Vec<u8>,
+        pub(crate) clear_samples: Vec<Vec<u8>>,
+        pub(crate) key: String,
+    }
+
+    /// A CENC-encrypted stream for tests outside this module.
+    pub(crate) fn runner_fixture() -> RunnerFixture {
+        let fixture = encrypted_fixture(CencScheme::Cenc, KID, KEY);
+        RunnerFixture {
+            init: fixture.init,
+            media: fixture.media,
+            clear_samples: fixture.clear_samples,
+            key: format!("{KID_HEX}:{KEY_HEX}"),
         }
     }
 

@@ -1738,6 +1738,8 @@ fn remove_handoff_cookie_files(paths: Vec<PathBuf>) {
 /// Delete every staged cookie file on Tokio's blocking pool. The in-memory
 /// entries are drained before awaiting so no store lock crosses the await.
 pub(crate) async fn purge_handoff_cookies_async() {
+    // The session is ending: held clear keys go with the staged cookies.
+    clear_handoff_clear_keys();
     let paths = take_handoff_cookie_paths();
     if paths.is_empty() {
         return;
@@ -1756,6 +1758,8 @@ pub(crate) async fn purge_handoff_cookies_async() {
 /// Synchronous shutdown fallback and test helper. Filesystem work runs on a
 /// dedicated worker, but this caller blocks until that worker has joined.
 pub(crate) fn purge_handoff_cookies() {
+    // The session is ending: held clear keys go with the staged cookies.
+    clear_handoff_clear_keys();
     let paths = take_handoff_cookie_paths();
     if paths.is_empty() {
         return;
@@ -1880,6 +1884,99 @@ fn validated_captions(raw: Vec<serde_json::Value>, generation_at_add: u64) -> Ve
     captions
 }
 
+/// Upper bound on clear content keys one handoff may carry.
+const MAX_CLEAR_KEYS: usize = 32;
+
+/// Validate the clear content keys a handoff carries.
+///
+/// Each entry is `{kid, key}` as the extension spells them: base64 of the 16
+/// key id bytes and of the 16 content key bytes, either of which may also be
+/// written in hex. An entry is normalised through the shared key model and
+/// dropped whole when either half is malformed — a handoff never fails over a
+/// key, and key material never reaches a log, so no entry is echoed in a
+/// warning. Over-cap lists truncate to `MAX_CLEAR_KEYS`.
+fn validated_clear_keys(raw: Vec<serde_json::Value>) -> Vec<crate::manifest_keys::ParsedKey> {
+    let mut keys = Vec::new();
+    for entry in raw.into_iter().take(MAX_CLEAR_KEYS) {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        // A key handed over without a key id keeps the untagged spelling the
+        // shared key model gives the single-KID shortcut.
+        let Some(key) = entry.get("key").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let spelling = match entry.get("kid").and_then(serde_json::Value::as_str) {
+            Some(kid) => format!("{kid}:{key}"),
+            None => key.to_owned(),
+        };
+        let Ok(parsed) = crate::manifest_keys::parse_user_key(&spelling) else {
+            continue;
+        };
+        keys.push(parsed);
+    }
+    keys
+}
+
+/// One canonical URL and the clear content keys its handoff carried.
+type HeldClearKeys = (String, Vec<crate::manifest_keys::ParsedKey>);
+
+/// Clear content keys from the browser handoff, keyed by canonical URL.
+///
+/// Session-only: held in memory for the life of the process, cleared with the
+/// handoff cookie store, and never written to disk or a log line. Bounded so
+/// abandoned handoffs cannot pile up.
+static HANDOFF_CLEAR_KEYS: LazyLock<Mutex<Vec<HeldClearKeys>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Bound on the number of URLs whose clear keys stay resident.
+const MAX_CLEAR_KEY_URLS: usize = 64;
+
+/// Recover the clear key store from a poisoned lock.
+fn lock_handoff_clear_keys() -> MutexGuard<'static, Vec<HeldClearKeys>> {
+    match HANDOFF_CLEAR_KEYS.lock() {
+        Ok(store) => store,
+        Err(poisoned) => {
+            HANDOFF_CLEAR_KEYS.clear_poison();
+            poisoned.into_inner()
+        }
+    }
+}
+
+/// Hold the clear keys one authenticated handoff carried, for this session.
+pub(crate) fn store_handoff_clear_keys(url: &str, keys: Vec<crate::manifest_keys::ParsedKey>) {
+    let Some(key) = handoff_key(url) else {
+        return;
+    };
+    let mut store = lock_handoff_clear_keys();
+    store.retain(|(existing, _)| existing != &key);
+    if keys.is_empty() {
+        return;
+    }
+    while store.len() >= MAX_CLEAR_KEY_URLS {
+        store.remove(0);
+    }
+    store.push((key, keys));
+}
+
+/// The clear keys a handoff supplied for this URL, or none.
+pub(crate) fn handoff_clear_keys(url: &str) -> Vec<crate::manifest_keys::ParsedKey> {
+    let Some(key) = handoff_key(url) else {
+        return Vec::new();
+    };
+    lock_handoff_clear_keys()
+        .iter()
+        .find(|(existing, _)| existing == &key)
+        .map(|(_, keys)| keys.clone())
+        .unwrap_or_default()
+}
+
+/// Drop every held clear key: the handoff they arrived with was declined or
+/// the session's staged handoff state is being discarded.
+pub(crate) fn clear_handoff_clear_keys() {
+    lock_handoff_clear_keys().clear();
+}
+
 /// One optional caption track supplied by a paired browser extension.
 /// `headers` is a list of name/value pairs from the extension's JSON array.
 #[derive(Clone, Deserialize)]
@@ -1965,6 +2062,10 @@ struct AddRequest {
     /// Optional caption tracks; unknown to older clients and ignored by them.
     #[serde(default)]
     captions: Vec<serde_json::Value>,
+    /// Optional clear content keys captured in the browser, each `{kid, key}`.
+    /// Key material: never logged, never persisted.
+    #[serde(default)]
+    keys: Vec<serde_json::Value>,
 }
 
 /// A URL handed off from the extension. Cookies (if any) are stored
@@ -2610,6 +2711,9 @@ async fn handle_add(
     // (malformed/unsafe entries dropped, over-cap lists truncated inside),
     // so this never rejects the handoff.
     let mut captions = validated_captions(req.captions, generation_at_add);
+    // Clear content keys ride the same trust boundary: only a verified,
+    // fresh handoff may leave keys behind for the download that follows.
+    let mut clear_keys = validated_clear_keys(req.keys);
     // A pairing token is trusted only when freshness and single-use replay
     // checks pass. Otherwise process this as an unpaired URL handoff, requiring
     // explicit confirmation and discarding all browser-supplied metadata.
@@ -2659,6 +2763,7 @@ async fn handle_add(
             return status.into_response();
         }
         captions.clear();
+        clear_keys.clear();
     }
     // Hints share the same trust boundary as cookies and captions.
     let manifest_hint = authenticated.then_some(req.manifest_hint).flatten();
@@ -2754,6 +2859,7 @@ async fn handle_add(
         handoff.authenticated = false;
         handoff.captions.clear();
         handoff.manifest_hint = None;
+        clear_keys.clear();
     }
     // Only a request whose pairing was verified may suppress older same-host
     // jars: an unauthenticated POST is just a local process asking for a
@@ -2763,8 +2869,13 @@ async fn handle_add(
     } else {
         None
     };
+    let keyed_url = handoff.url.clone();
+    let store_clear_keys = handoff.authenticated && !clear_keys.is_empty();
     match st.tx.try_send(handoff) {
         Ok(()) => {
+            if store_clear_keys {
+                store_handoff_clear_keys(&keyed_url, clear_keys);
+            }
             if let Some(suppression) = suppression.as_mut() {
                 suppression.mark_sent();
             }

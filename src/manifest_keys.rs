@@ -120,7 +120,10 @@ pub(crate) enum KeyEncoding {
 }
 
 /// A user-supplied key, normalised to raw bytes plus the key id it opens.
-#[derive(Debug)]
+///
+/// The `Debug` output is redacted, so a plan or a job that holds one of these
+/// cannot print the key bytes.
+#[derive(Clone, Debug)]
 pub(crate) struct ParsedKey {
     /// The key id the user named, or [`KeyId::UNKNOWN`] when they named none.
     pub(crate) key_id: KeyId,

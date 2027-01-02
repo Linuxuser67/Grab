@@ -5215,6 +5215,7 @@ segment-001.m4s
             abort: &mut abort,
             emulated: None,
             origin_context: None,
+            clear_keys: &[],
         })
         .await
     });
@@ -7743,6 +7744,7 @@ combined.mp4
         mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
         abort: &mut abort,
         emulated: None,
+        clear_keys: &[],
     })
     .await;
     server.await.expect("join single-file fMP4 fixture server");
@@ -7927,6 +7929,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
             abort: &mut abort,
             emulated: None,
             origin_context: None,
+            clear_keys: &[],
         })
         .await
         .expect("transfer muxed HLS MPEG-TS resources"),
@@ -7980,6 +7983,7 @@ async fn muxed_hls_ts_publishes_the_owned_part_without_a_remux_copy() {
         connections: 2,
         embed_subs: false,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
     let outcome = finalize_manifest_download(ManifestFinalization {
         job: &job,
@@ -8324,6 +8328,7 @@ async fn truncated_final_hls_ts_segment_falls_back_through_run_manifest_download
         connections: 1,
         embed_subs: false,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
     crate::manifest_destination::ensure_plan(&staging, &destination, item_id, false, false)
         .expect("persist HLS destination-part ownership plan");
@@ -8529,6 +8534,7 @@ async fn hls_mpeg_h_ts_audio_rendition_is_muxed_through_an_mp4_audio_input() {
         connections: 1,
         embed_subs: false,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
     crate::manifest_destination::ensure_plan(&staging, &destination, item_id, true, false)
         .expect("persist HLS MPEG-H destination plan");
@@ -8880,6 +8886,7 @@ async fn run_referer_sensitive_static_hls_transfer(
         abort: &mut abort,
         emulated: None,
         origin_context,
+        clear_keys: &[],
     })
     .await
 }

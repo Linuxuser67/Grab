@@ -6491,6 +6491,9 @@ fn make_gallery_picker_opener(
             let (items_tx, mut items_rx) = tokio::sync::mpsc::channel(
                 crate::gallery_probe::GALLERY_ENUMERATION_CHANNEL_CAPACITY,
             );
+            // What the tool reports it is doing, for the picker's progress row.
+            let (progress_tx, mut progress_rx) =
+                tokio::sync::mpsc::unbounded_channel::<crate::gallery_probe::GalleryProgress>();
             let enumeration_referer = referer.clone();
             let picker_login = match validate_step_login(
                 step3.signin_switch.is_active(),
@@ -6548,7 +6551,11 @@ fn make_gallery_picker_opener(
                         guarded_handoff: false,
                     };
                     let r = crate::gallery_probe::enumerate_gallery_files_streamed_with_proxy(
-                        &tool, &url_c, options, items_tx,
+                        &tool,
+                        &url_c,
+                        options,
+                        items_tx,
+                        Some(&progress_tx),
                     )
                     .await;
                     drop(auth);
@@ -6586,7 +6593,19 @@ fn make_gallery_picker_opener(
                 return;
             }
             let mut batch: Vec<crate::gallery_probe::GalleryItem> = Vec::new();
-            while let Some(item) = items_rx.recv().await {
+            loop {
+                let item = tokio::select! {
+                    item = items_rx.recv() => item,
+                    progress = progress_rx.recv() => {
+                        if let Some(progress) = progress
+                            && let Some(page) = page.as_ref()
+                        {
+                            page.set_progress(&crate::inline_gallery::gallery_progress_text(&progress));
+                        }
+                        continue;
+                    }
+                };
+                let Some(item) = item else { break };
                 batch.push(item);
                 // Coalesce whatever else already arrived into one append:
                 // one items-changed and one relayout per burst.

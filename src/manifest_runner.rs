@@ -401,7 +401,9 @@ fn subtitle_mux_unsupported(log: &str) -> bool {
 
 /// Whether a line carries one of the FFmpeg mux rejections a missing subtitle can cause.
 fn subtitle_mux_failure_signature(line: &str) -> bool {
-    SUBTITLE_MUX_FAILURE_SIGNATURES.iter().any(|needle| line.contains(needle))
+    SUBTITLE_MUX_FAILURE_SIGNATURES
+        .iter()
+        .any(|needle| line.contains(needle))
 }
 
 /// Whether a failing FFmpeg line identifies a subtitle stream: it says

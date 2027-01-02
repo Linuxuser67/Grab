@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.13" type="development" date="2026-01-02">
+      <description>
+        <ul>
+          <li>Gallery picker: the file list now opens as soon as enumeration starts, with a live progress row, and the duplicate spinner on the Select files button is gone.</li>
+          <li>Live HLS: the subtitle journal is flushed on every capture exit, and the remux write cursor and scratch file handling are hardened.</li>
+          <li>MPEG-H 3D Audio in MPEG-TS renditions is now carried into the MP4 output; the mux logs its argv and FFmpeg stderr when FFmpeg refuses the output.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.12" type="development" date="2027-01-02">
       <description>
         <ul>

@@ -722,6 +722,7 @@ const MAX_GALLERY_QUEUE_DISPATCHES: usize = 10_000;
 /// One streamed pass over one URL. Queue messages are followed immediately,
 /// before the parent stream is read again, matching gallery-dl's depth-first
 /// child-job traversal and preserving picker order.
+#[expect(clippy::too_many_arguments)]
 fn enumerate_gallery_files_streamed_pass<'a>(
     tool: &'a Path,
     url: String,

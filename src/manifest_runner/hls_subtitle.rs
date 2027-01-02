@@ -580,14 +580,14 @@ async fn write_live_subtitle_progress(
 }
 
 /// Whether any cue in a live subtitle sidecar was placed on the source clock.
-/// An absent or unreadable journal reads as playback-relative cues.
-pub(super) async fn live_sidecar_timestamp_map_applied(staging: &Path) -> bool {
+/// An absent journal reads as playback-relative cues; a journal that cannot be
+/// read fails the optional subtitle track instead of flipping the policy.
+pub(super) async fn live_sidecar_timestamp_map_applied(
+    staging: &Path,
+) -> Result<bool, ManifestRunError> {
     let directory = staging.join("subtitles");
-    read_live_subtitle_progress(&directory)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|progress| progress.timestamp_map_applied)
+    let progress = read_live_subtitle_progress(&directory).await?;
+    Ok(progress.is_some_and(|progress| progress.timestamp_map_applied))
 }
 
 /// Open the live cue sidecar without following a swapped symlink or blocking
@@ -1802,7 +1802,9 @@ caption.vtt
         let text = sidecar_text(&directory).await;
         assert!(text.contains("00:00:05.000 --> 00:00:06.000"));
         assert!(
-            super::live_sidecar_timestamp_map_applied(staging.path()).await,
+            super::live_sidecar_timestamp_map_applied(staging.path())
+                .await
+                .expect("a readable journal decides the timestamp policy"),
             "the journal records that cues use the source clock"
         );
     }
@@ -1835,7 +1837,32 @@ caption.vtt
         );
         assert_eq!(occurrences(&text, "first"), 1);
         assert_eq!(occurrences(&text, "second"), 1);
-        assert!(!super::live_sidecar_timestamp_map_applied(staging.path()).await);
+        assert!(
+            !super::live_sidecar_timestamp_map_applied(staging.path())
+                .await
+                .expect("a readable journal decides the timestamp policy"),
+            "unmapped cues stay on the playback clock"
+        );
+    }
+
+    #[tokio::test]
+    async fn unreadable_live_subtitle_journal_fails_the_optional_subtitle_track() {
+        let staging = tempfile::tempdir().expect("create live subtitle staging");
+        let directory = staging.path().join("subtitles");
+        // A directory in the journal's place can never be read, so the
+        // timestamp policy cannot be established from the journal.
+        tokio::fs::create_dir_all(directory.join(super::LIVE_SUBTITLE_PROGRESS_NAME))
+            .await
+            .expect("stage an unreadable live subtitle progress journal");
+
+        let error = super::live_sidecar_timestamp_map_applied(staging.path())
+            .await
+            .expect_err("an unreadable journal must fail the optional subtitle track");
+
+        assert!(
+            error.to_string().contains("live subtitle progress journal"),
+            "the failure must name the journal it could not read: {error}"
+        );
     }
 
     #[tokio::test]

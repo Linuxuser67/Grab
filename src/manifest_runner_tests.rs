@@ -1244,6 +1244,57 @@ fn ffmpeg_output_failures_remain_terminal() {
     ));
 }
 
+#[test]
+fn subtitle_mux_failure_requires_a_subtitle_specific_ffmpeg_message() {
+    // A real audio-map rejection: FFmpeg reports the very same
+    // `matches no streams` line for a missing audio map, so this failure must
+    // keep its real error instead of being retried as a subtitle problem.
+    let audio_map_failure = "\
+Input #2, webvtt, from '/tmp/en.vtt':
+  Duration: N/A, bitrate: N/A
+  Stream #2:0: Subtitle: webvtt
+Dropping 3 duplicated subtitle events
+Input #1, data, from '/tmp/audio.part':
+  Duration: N/A, start: 0.000000, bitrate: N/A
+  Stream #1:0: Data: none
+Stream map '' matches no streams.
+To ignore this, add a trailing '?' to the map.
+Failed to set value '1:a:0' for option 'map': Invalid argument
+Error parsing options for output file /tmp/output.part.mp4.
+Error opening output files: Invalid argument";
+    assert!(
+        !subtitle_mux_unsupported(audio_map_failure),
+        "an audio map rejection must not be classified as a subtitle failure"
+    );
+
+    // A real subtitle-codec rejection from the MP4 muxer.
+    let subtitle_codec_failure = "\
+Input #2, webvtt, from '/tmp/en.vtt':
+  Duration: N/A, bitrate: N/A
+  Stream #2:0: Subtitle: webvtt
+[mp4 @ 0x1] Could not find tag for codec webvtt in stream #2, codec not currently supported in container
+Could not write header for output file #0 (incorrect codec parameters ?): Invalid argument
+Error opening output files: Invalid argument";
+    assert!(
+        subtitle_mux_unsupported(subtitle_codec_failure),
+        "a subtitle codec rejection must still be classified as a subtitle failure"
+    );
+
+    // A map specifier that selects a subtitle stream is unambiguous.
+    assert!(
+        subtitle_mux_unsupported("Stream map '0:s:0' matches no streams."),
+        "a missing subtitle stream map must still be classified as a subtitle failure"
+    );
+    assert!(
+        !subtitle_mux_unsupported("Stream map '1:a:0' matches no streams."),
+        "a missing audio stream map must not be classified as a subtitle failure"
+    );
+    assert!(
+        !subtitle_mux_unsupported("Could not find tag for codec h264 in stream #0"),
+        "a video codec rejection must not be classified as a subtitle failure"
+    );
+}
+
 fn valid_transport_stream(packet_count: usize, continuity_seed: u8) -> Vec<u8> {
     let mut bytes = vec![0xff; packet_count * 188];
     for (index, packet) in bytes.as_chunks_mut::<188>().0.iter_mut().enumerate() {
@@ -1896,7 +1947,7 @@ async fn assert_aes128_hls_vod_output_case(
              done\n\
              if [ \"$subtitle\" = 1 ]; then\n\
              \x20 printf 'subtitle\\n' >> \"$COUNTER\"\n\
-             \x20 printf '%s\\n' 'Stream specifier matches no streams' >&2\n\
+             \x20 printf '%s\\n' \"Stream map '0:s:0' matches no streams.\" >&2\n\
              \x20 exit 1\n\
              fi\n\
              printf 'without-subtitle\\n' >> \"$COUNTER\"\n\

@@ -101,7 +101,7 @@ if [ "$subtitle" = 1 ]; then
         printf '%s' "$sidecar" > "$SIDECAR_RECORD"
         printf 'partial subtitle sidecar' > "$sidecar"
     fi
-    printf '%s\n' 'Stream specifier matches no streams' >&2
+    printf '%s\n' "[mp4 @ 0x1] Could not find tag for codec webvtt in stream #2, codec not currently supported in container" >&2
     exit 1
 fi
 printf 'without-subtitle\n' >> "$COUNTER"

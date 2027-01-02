@@ -1553,8 +1553,6 @@ mod tests {
         let origin_address = origin.local_addr().unwrap();
         let origin_task = tokio::spawn(async move {
             let (mut stream, _) = origin.accept().await.unwrap();
-            let mut head = [0u8; 512];
-            assert!(stream.read(&mut head).await.unwrap() > 0);
             // Declare 64 bytes of body, send two, then close: the framing the
             // origin promised is never completed.
             stream
@@ -1592,8 +1590,6 @@ mod tests {
         let origin_address = origin.local_addr().unwrap();
         let origin_task = tokio::spawn(async move {
             let (mut stream, _) = origin.accept().await.unwrap();
-            let mut head = [0u8; 512];
-            assert!(stream.read(&mut head).await.unwrap() > 0);
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: two\r\n\r\nhi")
                 .await

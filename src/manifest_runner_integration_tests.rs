@@ -974,6 +974,28 @@ fn loopback_resource_url(base_url: &Url, original: &Url) -> Url {
     url
 }
 
+/// Point every planned segment key at the loopback fixture server: the
+/// download path resolves a key `URI` against the playlist URL, so an
+/// encrypted fixture must name the test server there.
+fn loopback_plan_segment_keys(plan: &mut HlsPlan, base_url: &Url) {
+    let playlist_url = plan.playlist_url.clone();
+    for resource in plan.resources.iter_mut() {
+        let Some(key) = resource.key.as_mut() else {
+            continue;
+        };
+        let Some(uri) = key.uri.clone() else {
+            continue;
+        };
+        let Ok(resolved) = playlist_url.join(&uri) else {
+            continue;
+        };
+        let mut url = base_url.clone();
+        url.set_path(resolved.path());
+        url.set_query(resolved.query());
+        key.uri = Some(url.to_string());
+    }
+}
+
 fn fixture_client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
@@ -1225,6 +1247,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
         range: None,
         filename: "complete.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (_complete_abort_tx, mut complete_abort) = tokio::sync::oneshot::channel();
     assert!(
@@ -1272,6 +1295,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
         range: None,
         filename: "slow.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (abort_tx, abort_rx) = tokio::sync::oneshot::channel();
     let attempt_client = client.clone();
@@ -4670,7 +4694,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
 }
 
 #[tokio::test]
-async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
+async fn encrypted_hls_ts_byte_ranges_reach_ffmpeg_decrypted() {
     if !tools_available() {
         return;
     }
@@ -4808,10 +4832,14 @@ async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
             let start = usize::try_from(range.offset).expect("range offset fits usize");
             let length = usize::try_from(range.length).expect("range length fits usize");
             let end = start.checked_add(length).expect("range end fits usize");
-            ciphertext_resource
+            let ciphertext = ciphertext_resource
                 .get(start..end)
                 .expect("source ciphertext contains the requested range")
-                .to_vec()
+                .to_vec();
+            // The download path decrypts a clear-key segment before it is
+            // committed, so what reaches the muxer is plaintext.
+            crate::manifest_runner::hls_decrypt::decrypt_aes128_segment(&KEY, &IV, ciphertext)
+                .expect("decrypt the localized byte-range segment")
         };
         tokio::fs::write(staging.join(&resource.filename), bytes)
             .await
@@ -4833,7 +4861,7 @@ async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
             &mut abort,
         )
         .await
-        .expect("FFmpeg should decrypt and mux localized byte-range segments"),
+        .expect("FFmpeg should mux the decrypted byte-range segments"),
         "FFmpeg encrypted HLS remux unexpectedly aborted"
     );
     assert_has_audio_and_video(Path::new("ffprobe"), &output);
@@ -8898,6 +8926,7 @@ async fn unreadable_manifest_resource_target_reports_the_inspection_error() {
         range: None,
         filename: "segment.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -9154,6 +9183,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
         range: None,
         filename,
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -9166,6 +9196,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
             emulated: None,
             origin_context: None,
         },
+        &crate::manifest_runner::hls_keys::HlsKeyCache::new(),
         &resource,
         &mut writer,
         &tx,
@@ -9193,6 +9224,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
             emulated: None,
             origin_context: None,
         },
+        &crate::manifest_runner::hls_keys::HlsKeyCache::new(),
         &resource,
         &mut writer,
         &tx,
@@ -9322,11 +9354,13 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
         range: None,
         filename,
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let keys = crate::manifest_runner::hls_keys::HlsKeyCache::new();
     let fetch = fetch_hls_resource_to_writer(
         ManifestResourceClients {
             primary: &client,
@@ -9334,6 +9368,7 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
             emulated: None,
             origin_context: None,
         },
+        &keys,
         &resource,
         &mut writer,
         &tx,
@@ -9427,6 +9462,7 @@ async fn ordered_hls_empty_fragment_is_unsupported_not_failed() {
         range: None,
         filename,
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -9439,6 +9475,7 @@ async fn ordered_hls_empty_fragment_is_unsupported_not_failed() {
             emulated: None,
             origin_context: None,
         },
+        &crate::manifest_runner::hls_keys::HlsKeyCache::new(),
         &resource,
         &mut writer,
         &tx,
@@ -9649,6 +9686,7 @@ async fn resource_request_connect_refused_is_retryable_not_unsupported() {
         range: None,
         filename: "segment.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let result = send_manifest_resource_request_once(
@@ -9748,6 +9786,7 @@ async fn emulated_resource_retry_suppresses_referer_and_recomputes_origin() {
         range: None,
         filename: "segment.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let emulated = crate::download_emulation::EmulatedClient::new(
         None,
@@ -9870,36 +9909,54 @@ segment.m4s
     )
     .expect("plan encrypted fMP4 HLS");
     assert_eq!(plan.encrypted_init_maps.len(), 1);
-    let init = &plan.encrypted_init_maps[0];
+    let (init_filename, init_key_filename, iv) = {
+        let init = &plan.encrypted_init_maps[0];
+        (init.filename.clone(), init.key_filename.clone(), init.iv)
+    };
     let key_resource = plan
         .resources
         .iter()
-        .find(|resource| resource.filename == init.key_filename)
+        .find(|resource| resource.filename == init_key_filename)
         .expect("the init key has a corresponding resource");
     assert_eq!(key_resource.kind, crate::manifest::HlsResourceKind::Key);
-    let iv = init.iv;
     let delayed_key_path = key_resource.url.path().to_string();
     let request_count = plan.resources.len();
-    let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(
-        UnboundCipherKey::new(&AES_128, &KEY).expect("build fixture key"),
-    )
-    .expect("build fixture encryptor");
-    let mut encrypted_init = plaintext_init.to_vec();
-    encrypting
-        .less_safe_encrypt(
-            &mut encrypted_init,
-            EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&iv)),
+    let encrypt_fixture = |plaintext: &[u8], iv: &[u8; 16]| {
+        let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(
+            UnboundCipherKey::new(&AES_128, &KEY).expect("build fixture key"),
         )
-        .expect("encrypt fixture init");
+        .expect("build fixture encryptor");
+        let mut buffer = plaintext.to_vec();
+        encrypting
+            .less_safe_encrypt(
+                &mut buffer,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(iv)),
+            )
+            .expect("encrypt fixture payload");
+        buffer
+    };
+    let encrypted_init = encrypt_fixture(plaintext_init, &iv);
+    // The prefix segment sits under the first playlist key line, so it is
+    // encrypted with that line's own IV.
+    let prefix_iv = plan
+        .resources
+        .iter()
+        .find(|resource| resource.url.path().ends_with("/prefix.m4s"))
+        .and_then(|resource| resource.key.as_ref())
+        .and_then(|key| key.iv)
+        .expect("the prefix segment carries its own key IV");
     let files = Arc::new(HashMap::from([
         ("/key-a.bin".to_string(), KEY.to_vec()),
         ("/key.bin".to_string(), KEY.to_vec()),
         ("/init.mp4".to_string(), encrypted_init),
         (
             "/prefix.m4s".to_string(),
-            b"prefix segment fixture".to_vec(),
+            encrypt_fixture(b"prefix segment fixture", &prefix_iv),
         ),
-        ("/segment.m4s".to_string(), b"segment fixture".to_vec()),
+        (
+            "/segment.m4s".to_string(),
+            encrypt_fixture(b"segment fixture", &iv),
+        ),
     ]));
 
     // Handle requests concurrently and delay only the key response. This makes
@@ -9957,6 +10014,7 @@ segment.m4s
     for resource in &mut plan.resources {
         resource.url = loopback_resource_url(&base_url, &resource.url);
     }
+    loopback_plan_segment_keys(&mut plan, &base_url);
 
     let root = TempRoot::new("encrypted-init-key-race");
     let staging = root.path().join("video");
@@ -10002,14 +10060,14 @@ segment.m4s
     wait_for_fixture_server(server).await;
 
     assert_eq!(
-        tokio::fs::read(staging.join(&init.filename))
+        tokio::fs::read(staging.join(&init_filename))
             .await
             .expect("read decrypted init"),
         plaintext_init,
         "the init must be decrypted after its key response completes"
     );
     assert!(
-        tokio::fs::try_exists(staging.join(&init.filename).with_extension("bin.ct"))
+        tokio::fs::try_exists(staging.join(&init_filename).with_extension("bin.ct"))
             .await
             .expect("inspect preserved ciphertext"),
         "the original encrypted init must remain available for retries"
@@ -10123,6 +10181,7 @@ async fn live_manifest_resource_fetch_reports_each_completion_without_a_total() 
             range: None,
             filename: filename.to_string(),
             key: false,
+            segment_key: None,
         })
         .collect::<Vec<_>>();
     let client = fixture_client();

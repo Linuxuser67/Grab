@@ -1205,11 +1205,17 @@ async fn closed_ffmpeg_stop_channel_defaults_to_pause() {
 #[test]
 fn ffmpeg_input_rejection_is_eligible_for_extractor_fallback() {
     assert!(matches!(
-        mux_failure_error("Error opening input: Invalid data found when processing input"),
+        mux_failure_error(
+            "Error opening input: Invalid data found when processing input",
+            &[]
+        ),
         ManifestRunError::Unsupported(_)
     ));
     assert!(matches!(
-        mux_failure_error("Could not open input: Invalid data found when processing input"),
+        mux_failure_error(
+            "Could not open input: Invalid data found when processing input",
+            &[]
+        ),
         ManifestRunError::Unsupported(_)
     ));
 }
@@ -1223,7 +1229,10 @@ fn ffmpeg_container_and_stream_header_rejections_are_eligible_for_fallback() {
         "[mov @ 0x1] Could not find codec parameters for stream 0",
     ] {
         assert!(
-            matches!(mux_failure_error(log), ManifestRunError::Unsupported(_)),
+            matches!(
+                mux_failure_error(log, &[]),
+                ManifestRunError::Unsupported(_)
+            ),
             "input rejection should fall back: {log}"
         );
     }
@@ -1232,15 +1241,15 @@ fn ffmpeg_container_and_stream_header_rejections_are_eligible_for_fallback() {
 #[test]
 fn ffmpeg_output_failures_remain_terminal() {
     assert!(matches!(
-        mux_failure_error("Could not write header: Permission denied"),
+        mux_failure_error("Could not write header: Permission denied", &[]),
         ManifestRunError::Failed(_)
     ));
     assert!(matches!(
-        mux_failure_error("No space left on device"),
+        mux_failure_error("No space left on device", &[]),
         ManifestRunError::Failed(_)
     ));
     assert!(matches!(
-        mux_failure_error("Output file #0 does not contain any stream"),
+        mux_failure_error("Output file #0 does not contain any stream", &[]),
         ManifestRunError::Failed(_)
     ));
 }
@@ -4171,7 +4180,7 @@ fn ffmpeg_storage_full_errors_are_not_classified_as_unsupported_media() {
 
 #[test]
 fn mux_failure_preserves_the_staged_capture_for_retry() {
-    let error = mux_failure_error("Could not write header: Permission denied");
+    let error = mux_failure_error("Could not write header: Permission denied", &[]);
     assert!(matches!(
         &error,
         ManifestRunError::Failed(message)
@@ -4185,12 +4194,44 @@ fn mux_failure_preserves_the_staged_capture_for_retry() {
 
 #[test]
 fn mux_storage_full_failure_keeps_its_specific_error() {
-    let error = mux_failure_error("av_interleaved_write_frame(): No space left on device");
+    let error = mux_failure_error("av_interleaved_write_frame(): No space left on device", &[]);
     assert!(matches!(
         error,
         ManifestRunError::Failed(message)
             if message == "Not enough free disk space to finalize this stream"
     ));
+}
+
+#[tokio::test]
+async fn a_damaged_ts_input_is_its_own_mux_failure_class() {
+    let directory = tempfile::tempdir().expect("create damaged TS fixture directory");
+    let path = directory.path().join("damaged.ts");
+    let (bytes, pid) = crate::manifest_ts_damage::synthetic_damage::ts_with_lost_packet();
+    tokio::fs::write(&path, bytes)
+        .await
+        .expect("write the damaged TS fixture");
+    let damage = crate::manifest_ts_damage::staged_ts_damage(&path)
+        .await
+        .expect("a damaged MPEG-TS input must be scanned");
+
+    let error = mux_failure_error("Conversion failed!", &[damage]);
+    assert!(
+        matches!(
+            &error,
+            ManifestRunError::DamagedTs(message) if message.contains(&format!("PID {pid}"))
+        ),
+        "a damaged TS must not fail as the generic FFmpeg mux error: {error:?}"
+    );
+    let generic = mux_failure_error("Conversion failed!", &[]);
+    assert!(
+        matches!(&generic, ManifestRunError::Failed(message)
+            if message.contains("FFmpeg could not mux the stream")),
+        "the same log without damage keeps the generic mux error: {generic:?}"
+    );
+    assert!(
+        matches!(error.into_engine_message(), EngineMsg::Failed(_)),
+        "a damaged TS must stay terminal, like the mux failure it explains"
+    );
 }
 
 #[tokio::test]

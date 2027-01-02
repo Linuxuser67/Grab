@@ -5455,6 +5455,7 @@ fn dash_resources_from(resources: &[DashResource]) -> Vec<Resource> {
             range: resource.range,
             filename: resource.filename.clone(),
             key: false,
+            segment_key: None,
         })
         .collect()
 }
@@ -7709,7 +7710,8 @@ async fn write_decrypted_hls_segment(
             break;
         };
         let chunk = chunk?;
-        if ciphertext.len().saturating_add(chunk.len()) > MAX_RESOURCE_BYTES {
+        let next_len = ciphertext.len().saturating_add(chunk.len());
+        if u64::try_from(next_len).unwrap_or(u64::MAX) > MAX_RESOURCE_BYTES {
             return Err(ManifestRunError::Unsupported(
                 "An HLS fragment exceeds the 1 GiB limit".to_string(),
             ));

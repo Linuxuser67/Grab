@@ -145,8 +145,116 @@ pub(crate) enum KeyError {
 /// Hex wins for a 32 character hex string: its base64 reading would decode to
 /// 24 bytes, not 16.
 pub(crate) fn parse_user_key(input: &str) -> Result<ParsedKey, KeyError> {
-    let _ = input;
-    todo!("key normalisation lands with the manifest_keys implementation")
+    let trimmed = input.trim();
+    // Split on the last colon: a `urn:uuid:` key id carries colons of its own,
+    // while a key written in hex or base64 never contains one.
+    let (kid_text, key_text) = match trimmed.rsplit_once(':') {
+        Some((kid_text, key_text)) => (Some(kid_text), key_text),
+        None => (None, trimmed),
+    };
+    let (bytes, encoding) = parse_key_bytes(key_text).ok_or(KeyError::MalformedKey)?;
+    let key_id = match kid_text {
+        Some(text) => parse_key_id(text).ok_or(KeyError::MalformedKeyId)?,
+        None => KeyId::UNKNOWN,
+    };
+    Ok(ParsedKey {
+        key_id,
+        key: ContentKey::from_bytes(bytes),
+        encoding,
+    })
+}
+
+/// Drop an optional `0x` marker from a hex spelling.
+fn strip_hex_prefix(text: &str) -> &str {
+    text.strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text)
+}
+
+/// Parse a key written as 32 hex characters or as base64 of 16 bytes.
+fn parse_key_bytes(text: &str) -> Option<([u8; KEY_LEN], KeyEncoding)> {
+    let body = strip_hex_prefix(text);
+    if let Some(bytes) = hex_bytes(body) {
+        return Some((bytes, KeyEncoding::Hex));
+    }
+    base64_bytes(body).map(|bytes| (bytes, KeyEncoding::Base64))
+}
+
+/// Parse a key id written as hex, base64, a hyphenated uuid or a `urn:uuid:`
+/// value.
+fn parse_key_id(text: &str) -> Option<KeyId> {
+    let body = strip_hex_prefix(text);
+    if let Some(bytes) = hex_bytes(body) {
+        return Some(KeyId::from_bytes(bytes));
+    }
+    if let Some(uuid) = strip_urn_uuid(body) {
+        return uuid_bytes(uuid).map(KeyId::from_bytes);
+    }
+    if let Some(bytes) = base64_bytes(body) {
+        return Some(KeyId::from_bytes(bytes));
+    }
+    uuid_bytes(body).map(KeyId::from_bytes)
+}
+
+/// Decode exactly 16 bytes of hex, or `None` for any other length or a
+/// non-hex character.
+fn hex_bytes(text: &str) -> Option<[u8; KEY_LEN]> {
+    let chars = text.as_bytes();
+    if chars.len() != KEY_HEX_LEN {
+        return None;
+    }
+    let mut bytes = [0u8; KEY_LEN];
+    for (index, pair) in chars.as_chunks::<2>().0.iter().enumerate() {
+        bytes[index] = (hex_digit(pair[0])? << 4) | hex_digit(pair[1])?;
+    }
+    Some(bytes)
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decode base64 that carries exactly 16 bytes, padded or not.
+fn base64_bytes(text: &str) -> Option<[u8; KEY_LEN]> {
+    use base64::Engine as _;
+    let decoded = base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT
+        .decode(text)
+        .ok()?;
+    decoded.try_into().ok()
+}
+
+/// Strip a `urn:uuid:` prefix, matched case-insensitively.
+fn strip_urn_uuid(text: &str) -> Option<&str> {
+    let head = text.get(..URN_UUID_PREFIX.len())?;
+    if !head.eq_ignore_ascii_case(URN_UUID_PREFIX) {
+        return None;
+    }
+    text.get(URN_UUID_PREFIX.len()..)
+}
+
+/// Decode a canonical hyphenated uuid (8-4-4-4-12) into its 16 bytes.
+fn uuid_bytes(text: &str) -> Option<[u8; KEY_LEN]> {
+    let chars = text.as_bytes();
+    if chars.len() != 36 {
+        return None;
+    }
+    for (index, byte) in chars.iter().enumerate() {
+        let is_hyphen = matches!(index, 8 | 13 | 18 | 23);
+        if is_hyphen != (*byte == b'-') {
+            return None;
+        }
+    }
+    // The hyphen positions above leave exactly KEY_HEX_LEN hex characters.
+    let mut compact = [0u8; KEY_HEX_LEN];
+    for (index, byte) in chars.iter().filter(|byte| **byte != b'-').enumerate() {
+        compact[index] = *byte;
+    }
+    hex_bytes(std::str::from_utf8(&compact).ok()?)
 }
 
 /// The `METHOD` attribute of an `EXT-X-KEY` tag.

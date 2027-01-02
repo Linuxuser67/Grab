@@ -160,16 +160,22 @@ mod tests {
     use super::*;
     use transmux::sample_aes::{
         aac_encrypt_frame, ac3_encrypt_frame, eac3_encrypt_frame, h264_encrypt_nal,
+        iv_from_sequence_number,
     };
 
     const KEY: [u8; KEY_LEN] = [
         0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
         0xff,
     ];
-    const IV: [u8; BLOCK_LEN] = [
-        0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2, 0xe1,
-        0xf0,
-    ];
+    /// Media sequence number of the segment the fixture key applies to. A
+    /// SAMPLE-AES `EXT-X-KEY` that carries no explicit `IV` attribute derives
+    /// its IV from this number, so the tests take their IV the same way
+    /// instead of hard-coding one.
+    const MEDIA_SEQUENCE: u128 = 0x0123_4567_89ab_cdef_0011_2233_4455_6677;
+
+    fn iv() -> [u8; BLOCK_LEN] {
+        iv_from_sequence_number(MEDIA_SEQUENCE)
+    }
 
     /// Deterministic non-repeating bytes that never form a `00 00 0x` sequence,
     /// so the Annex B escaping the H.264 path applies is a no-op on them.
@@ -265,13 +271,13 @@ mod tests {
     #[test]
     fn h264_sample_round_trips_through_the_transmux_encryptor() {
         let cleartext = h264_idr_slice(600);
-        let protected = h264_encrypt_nal(&KEY, &IV, &cleartext);
+        let protected = h264_encrypt_nal(&KEY, &iv(), &cleartext);
         assert_ne!(
             protected, cleartext,
             "the fixture must actually be encrypted"
         );
 
-        let decrypted = decrypt_sample(SampleAesStream::H264, &KEY, &IV, &protected)
+        let decrypted = decrypt_sample(SampleAesStream::H264, &KEY, &iv(), &protected)
             .expect("a SAMPLE-AES H.264 NAL decrypts");
         assert_eq!(decrypted, cleartext);
     }
@@ -280,13 +286,13 @@ mod tests {
     fn aac_adts_sample_round_trips_through_the_transmux_encryptor() {
         let cleartext = adts_frame(400);
         let protected =
-            aac_encrypt_frame(&KEY, &IV, &cleartext).expect("fixture ADTS frame encrypts");
+            aac_encrypt_frame(&KEY, &iv(), &cleartext).expect("fixture ADTS frame encrypts");
         assert_ne!(
             protected, cleartext,
             "the fixture must actually be encrypted"
         );
 
-        let decrypted = decrypt_sample(SampleAesStream::Aac, &KEY, &IV, &protected)
+        let decrypted = decrypt_sample(SampleAesStream::Aac, &KEY, &iv(), &protected)
             .expect("a SAMPLE-AES AAC frame decrypts");
         assert_eq!(decrypted, cleartext);
     }
@@ -294,13 +300,13 @@ mod tests {
     #[test]
     fn ac3_sample_round_trips_through_the_transmux_encryptor() {
         let cleartext = ac3_frame(400);
-        let protected = ac3_encrypt_frame(&KEY, &IV, &cleartext);
+        let protected = ac3_encrypt_frame(&KEY, &iv(), &cleartext);
         assert_ne!(
             protected, cleartext,
             "the fixture must actually be encrypted"
         );
 
-        let decrypted = decrypt_sample(SampleAesStream::Ac3, &KEY, &IV, &protected)
+        let decrypted = decrypt_sample(SampleAesStream::Ac3, &KEY, &iv(), &protected)
             .expect("a SAMPLE-AES AC-3 frame decrypts");
         assert_eq!(decrypted, cleartext);
     }
@@ -310,13 +316,13 @@ mod tests {
         let mut cleartext = eac3_syncframe(40);
         cleartext.extend(eac3_syncframe(30));
         let protected =
-            eac3_encrypt_frame(&KEY, &IV, &cleartext).expect("fixture E-AC-3 frame encrypts");
+            eac3_encrypt_frame(&KEY, &iv(), &cleartext).expect("fixture E-AC-3 frame encrypts");
         assert_ne!(
             protected, cleartext,
             "the fixture must actually be encrypted"
         );
 
-        let decrypted = decrypt_sample(SampleAesStream::Eac3, &KEY, &IV, &protected)
+        let decrypted = decrypt_sample(SampleAesStream::Eac3, &KEY, &iv(), &protected)
             .expect("a SAMPLE-AES E-AC-3 frame decrypts");
         assert_eq!(decrypted, cleartext);
     }
@@ -326,7 +332,7 @@ mod tests {
         // A 20-byte slice NAL is below the 48-byte minimum: the pattern leaves
         // it in the clear, so it is not a protected sample at all.
         let short_slice = h264_idr_slice(19);
-        let error = decrypt_sample(SampleAesStream::H264, &KEY, &IV, &short_slice)
+        let error = decrypt_sample(SampleAesStream::H264, &KEY, &iv(), &short_slice)
             .expect_err("a NAL the pattern does not cover is rejected");
         assert!(
             error.contains("SAMPLE-AES H.264"),
@@ -336,7 +342,7 @@ mod tests {
         // An SEI NAL (type 6) is never encrypted by SAMPLE-AES.
         let mut sei = vec![0x06];
         sei.extend(pattern(200, 0x20));
-        let error = decrypt_sample(SampleAesStream::H264, &KEY, &IV, &sei)
+        let error = decrypt_sample(SampleAesStream::H264, &KEY, &iv(), &sei)
             .expect_err("a non-slice NAL is rejected");
         assert!(
             error.contains("not an encrypted slice NAL"),
@@ -346,12 +352,13 @@ mod tests {
 
     #[test]
     fn aac_sample_with_a_broken_clear_prefix_is_an_error_not_garbage() {
-        let mut protected = aac_encrypt_frame(&KEY, &IV, &adts_frame(400)).expect("frame encrypts");
+        let mut protected =
+            aac_encrypt_frame(&KEY, &iv(), &adts_frame(400)).expect("frame encrypts");
         // The ADTS header is in the clear: corrupting its sync word is exactly
         // the mismatch that must be caught rather than decrypted.
         protected[0] ^= 0xff;
 
-        let error = decrypt_sample(SampleAesStream::Aac, &KEY, &IV, &protected)
+        let error = decrypt_sample(SampleAesStream::Aac, &KEY, &iv(), &protected)
             .expect_err("a broken clear ADTS prefix is rejected");
         assert!(
             error.contains("SAMPLE-AES AAC"),
@@ -361,10 +368,10 @@ mod tests {
 
     #[test]
     fn ac3_sample_without_the_clear_sync_word_is_an_error_not_garbage() {
-        let mut protected = ac3_encrypt_frame(&KEY, &IV, &ac3_frame(400));
+        let mut protected = ac3_encrypt_frame(&KEY, &iv(), &ac3_frame(400));
         protected[1] ^= 0xff;
 
-        let error = decrypt_sample(SampleAesStream::Ac3, &KEY, &IV, &protected)
+        let error = decrypt_sample(SampleAesStream::Ac3, &KEY, &iv(), &protected)
             .expect_err("a broken clear AC-3 sync word is rejected");
         assert!(
             error.contains("0x0B77"),
@@ -374,7 +381,7 @@ mod tests {
         // A run of encrypted-looking bytes that is too short to hold even one
         // block after the clear leader carries no encrypted region.
         let truncated = ac3_frame(10);
-        let error = decrypt_sample(SampleAesStream::Ac3, &KEY, &IV, &truncated)
+        let error = decrypt_sample(SampleAesStream::Ac3, &KEY, &iv(), &truncated)
             .expect_err("a frame with no encrypted block is rejected");
         assert!(
             error.contains("clear leader"),
@@ -384,11 +391,11 @@ mod tests {
 
     #[test]
     fn eac3_sample_with_a_broken_clear_prefix_is_an_error_not_garbage() {
-        let mut protected = eac3_encrypt_frame(&KEY, &IV, &eac3_syncframe(40))
+        let mut protected = eac3_encrypt_frame(&KEY, &iv(), &eac3_syncframe(40))
             .expect("fixture E-AC-3 frame encrypts");
         protected[0] ^= 0xff;
 
-        let error = decrypt_sample(SampleAesStream::Eac3, &KEY, &IV, &protected)
+        let error = decrypt_sample(SampleAesStream::Eac3, &KEY, &iv(), &protected)
             .expect_err("a broken clear E-AC-3 sync word is rejected");
         assert!(
             error.contains("SAMPLE-AES E-AC-3"),

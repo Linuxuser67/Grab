@@ -123,7 +123,7 @@ fn init_defect(bytes: &[u8], boxes: &[BoxItem<'_>], complete: bool) -> Option<St
 /// Judge the first media fragment (`moof` and the `mdat` it addresses).
 fn media_defect(bytes: &[u8], boxes: &[BoxItem<'_>], complete: bool) -> Option<StagedFmp4Defect> {
     let index = boxes.iter().position(|item| item.four_cc() == MOOF)?;
-    let moof = boxes.get(index)?;
+    let moof = &boxes[index];
     let span_end = match boxes[index + 1..]
         .iter()
         .find(|item| item.four_cc() == MDAT)

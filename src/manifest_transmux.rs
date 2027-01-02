@@ -657,7 +657,8 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
     // track metadata first and announce every track before either sample pass.
     // The scan retains only TrackSpec values; media samples are replayed from
     // disk below and never accumulated in memory.
-    let (movie_timescale, av_track_inputs, av_summary) = collect_mp4_tracks(audio_video, false, false, 0)?;
+    let (movie_timescale, av_track_inputs, av_summary) =
+        collect_mp4_tracks(audio_video, false, false, 0)?;
     if av_summary.tracks == 0 || av_summary.max_id == 0 {
         return Err("The A/V MP4 contains no muxable tracks".to_string());
     }
@@ -777,7 +778,8 @@ fn merge_mp4_with_extra_audio_track_blocking(
     // track metadata first and announce every track before either sample pass.
     // The scan retains only TrackSpec values; media samples are replayed from
     // disk below and never accumulated in memory.
-    let (movie_timescale, main_track_inputs, main_summary) = collect_mp4_tracks(main_mp4, false, false, 0)?;
+    let (movie_timescale, main_track_inputs, main_summary) =
+        collect_mp4_tracks(main_mp4, false, false, 0)?;
     if main_summary.tracks == 0 || main_summary.max_id == 0 {
         return Err("The main MP4 contains no muxable tracks".to_string());
     }
@@ -789,7 +791,10 @@ fn merge_mp4_with_extra_audio_track_blocking(
     }
 
     let mut plan = PlanPass::new(movie_timescale, mp4_limits());
-    for input in main_track_inputs.into_iter().chain(extra_audio_track_inputs) {
+    for input in main_track_inputs
+        .into_iter()
+        .chain(extra_audio_track_inputs)
+    {
         plan.feed(input, Instant::ZERO)
             .map_err(|error| format!("Could not announce MP4 remux track: {error}"))?;
     }

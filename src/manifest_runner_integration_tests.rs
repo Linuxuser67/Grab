@@ -9921,26 +9921,37 @@ segment.m4s
     assert_eq!(key_resource.kind, crate::manifest::HlsResourceKind::Key);
     let delayed_key_path = key_resource.url.path().to_string();
     let request_count = plan.resources.len();
-    let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(
-        UnboundCipherKey::new(&AES_128, &KEY).expect("build fixture key"),
-    )
-    .expect("build fixture encryptor");
-    let mut encrypted_init = plaintext_init.to_vec();
-    encrypting
-        .less_safe_encrypt(
-            &mut encrypted_init,
-            EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(&iv)),
+    let encrypt_fixture = |plaintext: &[u8], iv: &[u8; 16]| {
+        let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(
+            UnboundCipherKey::new(&AES_128, &KEY).expect("build fixture key"),
         )
-        .expect("encrypt fixture init");
+        .expect("build fixture encryptor");
+        let mut buffer = plaintext.to_vec();
+        encrypting
+            .less_safe_encrypt(
+                &mut buffer,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(iv)),
+            )
+            .expect("encrypt fixture payload");
+        buffer
+    };
+    let encrypted_init = encrypt_fixture(plaintext_init, &iv);
+    // The prefix segment sits under the first playlist key line, whose IV is
+    // the second key line's predecessor.
+    let mut prefix_iv = [0_u8; 16];
+    prefix_iv[15] = 2;
     let files = Arc::new(HashMap::from([
         ("/key-a.bin".to_string(), KEY.to_vec()),
         ("/key.bin".to_string(), KEY.to_vec()),
         ("/init.mp4".to_string(), encrypted_init),
         (
             "/prefix.m4s".to_string(),
-            b"prefix segment fixture".to_vec(),
+            encrypt_fixture(b"prefix segment fixture", &prefix_iv),
         ),
-        ("/segment.m4s".to_string(), b"segment fixture".to_vec()),
+        (
+            "/segment.m4s".to_string(),
+            encrypt_fixture(b"segment fixture", &iv),
+        ),
     ]));
 
     // Handle requests concurrently and delay only the key response. This makes

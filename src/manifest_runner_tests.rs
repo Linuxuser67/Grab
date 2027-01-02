@@ -1581,13 +1581,34 @@ async fn aes128_hls_vod_publishes_growing_playlist_prefixes() {
     // FFmpeg consumes the resulting local playlist in the production runner.
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    fn encrypt_segment(key: &[u8; 16], iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
+        use aws_lc_rs::cipher::{
+            AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
+        };
+        use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
+
+        let unbound = UnboundCipherKey::new(&AES_128, key).expect("test AES-128 key");
+        let encrypting =
+            PaddedBlockEncryptingKey::cbc_pkcs7(unbound).expect("test AES-128 encryptor");
+        let mut buffer = plaintext.to_vec();
+        encrypting
+            .less_safe_encrypt(
+                &mut buffer,
+                EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(iv)),
+            )
+            .expect("encrypt growing HLS media segment");
+        buffer
+    }
+
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("bind encrypted HLS server");
     let address = listener.local_addr().expect("encrypted HLS server address");
-    let key = vec![0x42; 16];
-    let first = valid_transport_stream(3, 0);
-    let second = valid_transport_stream(3, 3);
+    let segment_key = [0x42_u8; 16];
+    let segment_iv: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let key = segment_key.to_vec();
+    let first = encrypt_segment(&segment_key, &segment_iv, &valid_transport_stream(3, 0));
+    let second = encrypt_segment(&segment_key, &segment_iv, &valid_transport_stream(3, 3));
     let key_response = key.clone();
     let first_response = first.clone();
     let second_response = second.clone();

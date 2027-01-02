@@ -23,9 +23,7 @@ use std::time::{Duration, Instant};
 
 /// One line for the picker's progress row, describing what gallery-dl
 /// reported doing. Counts use ngettext so the singular reads naturally.
-pub(crate) fn gallery_progress_text(
-    progress: &crate::gallery_probe::GalleryProgress,
-) -> String {
+pub(crate) fn gallery_progress_text(progress: &crate::gallery_probe::GalleryProgress) -> String {
     use crate::gallery_probe::GalleryProgress;
     match progress {
         GalleryProgress::Collection(title) => {

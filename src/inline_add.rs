@@ -6419,7 +6419,6 @@ fn make_gallery_picker_opener(
         // gallery-dl) instead of letting it probe on.
         abort_enumeration(&step2);
         let my_gen = step2.enumerate_gen.get();
-        let enumeration_started = std::time::Instant::now();
         // Disable the button and show a loading label while enumerating; the
         // picker page carries its own "Finding files…" indicator, so the
         // button never swaps in a second spinner.

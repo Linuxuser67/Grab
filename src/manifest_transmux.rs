@@ -315,7 +315,7 @@ fn visit_mp4(
 
 fn map_track(
     source: TrackId,
-    is_subtitle_input: bool,
+    offset_tracks: bool,
     track_offset: u32,
     track_map: &mut HashMap<u32, TrackId>,
     summary: &mut TrackSummary,
@@ -324,7 +324,7 @@ fn map_track(
     if let Some(mapped) = track_map.get(&source_id) {
         return Ok(*mapped);
     }
-    let mapped_id = if is_subtitle_input {
+    let mapped_id = if offset_tracks {
         track_offset.checked_add(source_id).ok_or_else(|| {
             "MP4 subtitle track ID overflowed while combining the input tracks".to_string()
         })?
@@ -343,6 +343,7 @@ fn map_track(
 fn map_event(
     event: DemuxEvent,
     is_subtitle_input: bool,
+    offset_tracks: bool,
     track_offset: u32,
     track_map: &mut HashMap<u32, TrackId>,
     summary: &mut TrackSummary,
@@ -376,7 +377,7 @@ fn map_event(
             }
             let mapped = map_track(
                 spec.track_id,
-                is_subtitle_input,
+                offset_tracks,
                 track_offset,
                 track_map,
                 summary,
@@ -460,6 +461,7 @@ fn map_event(
 fn collect_mp4_tracks(
     path: &Path,
     is_subtitle_input: bool,
+    offset_tracks: bool,
     track_offset: u32,
 ) -> Result<
     (
@@ -477,6 +479,7 @@ fn collect_mp4_tracks(
             && let Some(MuxInput::Track(spec)) = map_event(
                 *event,
                 is_subtitle_input,
+                offset_tracks,
                 track_offset,
                 &mut track_map,
                 &mut summary,
@@ -492,6 +495,7 @@ fn collect_mp4_tracks(
 fn feed_mp4_samples_to_plan(
     path: &Path,
     is_subtitle_input: bool,
+    offset_tracks: bool,
     track_offset: u32,
     plan: &mut PlanPass,
 ) -> Result<(), String> {
@@ -502,6 +506,7 @@ fn feed_mp4_samples_to_plan(
             && let Some(input) = map_event(
                 *event,
                 is_subtitle_input,
+                offset_tracks,
                 track_offset,
                 &mut track_map,
                 &mut summary,
@@ -652,13 +657,13 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
     // track metadata first and announce every track before either sample pass.
     // The scan retains only TrackSpec values; media samples are replayed from
     // disk below and never accumulated in memory.
-    let (movie_timescale, av_track_inputs, av_summary) = collect_mp4_tracks(audio_video, false, 0)?;
+    let (movie_timescale, av_track_inputs, av_summary) = collect_mp4_tracks(audio_video, false, false, 0)?;
     if av_summary.tracks == 0 || av_summary.max_id == 0 {
         return Err("The A/V MP4 contains no muxable tracks".to_string());
     }
 
     let (_, subtitle_track_inputs, subtitle_summary) =
-        collect_mp4_tracks(subtitle, true, av_summary.max_id)?;
+        collect_mp4_tracks(subtitle, true, true, av_summary.max_id)?;
     if subtitle_summary.subtitle_tracks == 0 {
         return Err("The assembled HLS fMP4 input contains no wvtt subtitle track".to_string());
     }
@@ -668,8 +673,8 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
         plan.feed(input, Instant::ZERO)
             .map_err(|error| format!("Could not announce MP4 remux track: {error}"))?;
     }
-    feed_mp4_samples_to_plan(audio_video, false, 0, &mut plan)?;
-    feed_mp4_samples_to_plan(subtitle, true, av_summary.max_id, &mut plan)?;
+    feed_mp4_samples_to_plan(audio_video, false, false, 0, &mut plan)?;
+    feed_mp4_samples_to_plan(subtitle, true, true, av_summary.max_id, &mut plan)?;
 
     plan.finish()
         .map_err(|error| format!("Could not finish the MP4 sample plan: {error}"))?;
@@ -702,6 +707,7 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
             if let Some(input) = map_event(
                 *event,
                 false,
+                false,
                 0,
                 &mut av_second_tracks,
                 &mut av_second_summary,
@@ -722,12 +728,133 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
             if let Some(input) = map_event(
                 *event,
                 true,
+                true,
                 av_summary.max_id,
                 &mut subtitle_second_tracks,
                 &mut subtitle_second_summary,
             )? {
                 mux.feed(input, Instant::ZERO)
                     .map_err(|error| format!("Could not mux fMP4 subtitle samples: {error}"))?;
+                drain_progressive(&mut mux, &mut temporary, &mut append_offset)?;
+            }
+            Ok(())
+        }
+    })?;
+
+    mux.finish()
+        .map_err(|error| format!("Could not finish progressive MP4 remux: {error}"))?;
+    drain_progressive(&mut mux, &mut temporary, &mut append_offset)?;
+    publish_remuxed_file(temporary, output, owned_output)
+}
+
+fn merge_mp4_with_extra_audio_track_blocking(
+    main_mp4: &Path,
+    extra_audio: &Path,
+    output: &Path,
+    owned_output: Option<File>,
+) -> Result<(), String> {
+    if main_mp4 == extra_audio || extra_audio == output {
+        return Err(
+            "The extracted audio input must be separate from the main MP4 and the output"
+                .to_string(),
+        );
+    }
+    let owned_output = match owned_output {
+        Some(file) => Some(file),
+        None => open_existing_output(output)?,
+    };
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".grab-transmux-")
+        .suffix(".mp4")
+        .tempfile_in(parent)
+        .map_err(|error| format!("Could not create a temporary MP4 remux output: {error}"))?;
+
+    // PlanPass fixes its track set on the first sample. Discover both inputs'
+    // track metadata first and announce every track before either sample pass.
+    // The scan retains only TrackSpec values; media samples are replayed from
+    // disk below and never accumulated in memory.
+    let (movie_timescale, main_track_inputs, main_summary) = collect_mp4_tracks(main_mp4, false, false, 0)?;
+    if main_summary.tracks == 0 || main_summary.max_id == 0 {
+        return Err("The main MP4 contains no muxable tracks".to_string());
+    }
+
+    let (_, extra_audio_track_inputs, extra_audio_summary) =
+        collect_mp4_tracks(extra_audio, false, true, main_summary.max_id)?;
+    if extra_audio_summary.tracks == 0 {
+        return Err("The extracted audio input contains no track".to_string());
+    }
+
+    let mut plan = PlanPass::new(movie_timescale, mp4_limits());
+    for input in main_track_inputs.into_iter().chain(extra_audio_track_inputs) {
+        plan.feed(input, Instant::ZERO)
+            .map_err(|error| format!("Could not announce MP4 remux track: {error}"))?;
+    }
+    feed_mp4_samples_to_plan(main_mp4, false, false, 0, &mut plan)?;
+    feed_mp4_samples_to_plan(extra_audio, false, true, main_summary.max_id, &mut plan)?;
+
+    plan.finish()
+        .map_err(|error| format!("Could not finish the MP4 sample plan: {error}"))?;
+    let owned_plan = plan
+        .poll()
+        .ok_or_else(|| "The MP4 remux sample plan was not produced".to_string())?;
+    let source_plan = read_source_mp4_plan(main_mp4)?;
+    let owned_plan = graft_source_metadata(owned_plan, &source_plan)?;
+
+    let layout = Layout::new(
+        true,
+        Interleave::ByDuration {
+            millis: MP4_INTERLEAVE_MILLIS,
+        },
+        Sink::Seekable,
+    );
+    let mut mux = ProgressiveMuxStage::new(
+        owned_plan,
+        layout,
+        MovieHeader::new(movie_timescale),
+        mp4_limits(),
+    );
+    let mut append_offset = 0u64;
+
+    let mut main_second_summary = TrackSummary::default();
+    let mut main_second_tracks = HashMap::new();
+    visit_mp4(main_mp4, |visit| match visit {
+        Mp4Visit::MovieTimescale => Ok(()),
+        Mp4Visit::Event(event) => {
+            if let Some(input) = map_event(
+                *event,
+                false,
+                false,
+                0,
+                &mut main_second_tracks,
+                &mut main_second_summary,
+            )? {
+                mux.feed(input, Instant::ZERO)
+                    .map_err(|error| format!("Could not mux A/V MP4 samples: {error}"))?;
+                drain_progressive(&mut mux, &mut temporary, &mut append_offset)?;
+            }
+            Ok(())
+        }
+    })?;
+
+    let mut extra_audio_second_summary = TrackSummary::default();
+    let mut extra_audio_second_tracks = HashMap::new();
+    visit_mp4(extra_audio, |visit| match visit {
+        Mp4Visit::MovieTimescale => Ok(()),
+        Mp4Visit::Event(event) => {
+            if let Some(input) = map_event(
+                *event,
+                false,
+                true,
+                main_summary.max_id,
+                &mut extra_audio_second_tracks,
+                &mut extra_audio_second_summary,
+            )? {
+                mux.feed(input, Instant::ZERO)
+                    .map_err(|error| format!("Could not mux fMP4 extra_audio samples: {error}"))?;
                 drain_progressive(&mut mux, &mut temporary, &mut append_offset)?;
             }
             Ok(())
@@ -1123,6 +1250,24 @@ pub(crate) async fn merge_mp4_with_wvtt_subtitle(
     })
     .await
     .map_err(|error| format!("MP4 subtitle remux worker failed: {error}"))?
+}
+
+/// Adds a single extracted audio track to an already-muxed MP4. Used for
+/// MPEG-H, where the muxer cannot read that track itself.
+pub(crate) async fn merge_mp4_with_extra_audio_track(
+    main_mp4: &Path,
+    extra_audio: &Path,
+    output: &Path,
+    owned_output: Option<File>,
+) -> Result<(), String> {
+    let main_mp4 = main_mp4.to_path_buf();
+    let extra_audio = extra_audio.to_path_buf();
+    let output = output.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        merge_mp4_with_extra_audio_track_blocking(&main_mp4, &extra_audio, &output, owned_output)
+    })
+    .await
+    .map_err(|error| format!("MP4 audio remux worker failed: {error}"))?
 }
 
 /// Synthetic MPEG-H-in-MPEG-TS fixtures shared by the unit and runner tests.

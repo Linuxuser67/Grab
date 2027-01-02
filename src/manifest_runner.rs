@@ -196,6 +196,29 @@ fn ensure_manifest_mux_spaces(
 }
 
 /// Repackage an assembled HLS fMP4 WVTT subtitle with the finalized MP4 using transmux.
+async fn merge_extra_audio_into_mp4(
+    output: &Path,
+    extra_audio: &Path,
+    owned_output: Option<std::fs::File>,
+) -> Result<(), ManifestRunError> {
+    let metadata = tokio::fs::symlink_metadata(extra_audio)
+        .await
+        .map_err(|error| manifest_storage_error("Could not inspect the MPEG-H audio", error))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
+        return Err(ManifestRunError::Failed(
+            "The extracted MPEG-H audio is not a regular, non-empty file".to_string(),
+        ));
+    }
+    crate::manifest_transmux::merge_mp4_with_extra_audio_track(
+        output,
+        extra_audio,
+        output,
+        owned_output,
+    )
+    .await
+    .map_err(ManifestRunError::Failed)
+}
+
 async fn merge_wvtt_subtitle_into_mp4(
     output: &Path,
     subtitle: &Path,
@@ -4416,7 +4439,7 @@ async fn finalize_manifest_download(
     // FFmpeg's MPEG-TS demuxer does not map stream_type 0x2D (MPEG-H main
     // stream), so extract only that track into an MP4 audio input for the
     // existing FFmpeg mux. Video and every other audio track stay on FFmpeg.
-    let mut transmux_mpeg_h_audio = false;
+    let mut transmux_mpeg_h_audio: Option<std::path::PathBuf> = None;
     if matches!(mode, ManifestFinalizationMode::MuxStagedTracks)
         && matches!(
             &tracks,
@@ -4430,8 +4453,10 @@ async fn finalize_manifest_download(
         let mpeg_h_output = audio_dir.join("mpeg-h-audio.mp4");
         match crate::manifest_transmux::extract_mpeg_h_audio(input, &mpeg_h_output).await {
             Ok(true) => {
-                audio_input = Some(mpeg_h_output);
-                transmux_mpeg_h_audio = true;
+                // The muxer cannot read an MPEG-H track itself, so it stays out
+                // of the FFmpeg pass and is grafted onto the finished MP4.
+                audio_input = None;
+                transmux_mpeg_h_audio = Some(mpeg_h_output);
             }
             Ok(false) => {}
             Err(error) => {
@@ -4657,7 +4682,7 @@ async fn finalize_manifest_download(
         false
     };
     let timestamp_policy = if has_separate_hls_audio
-        || transmux_mpeg_h_audio
+        || transmux_mpeg_h_audio.is_some()
         || mapped_webvtt_timestamp_map_applied
         || transmux_fmp4_subtitle
     {
@@ -4743,9 +4768,7 @@ async fn finalize_manifest_download(
     } else {
         Some(local_mux_input_demuxer(&video_input))
     };
-    let audio_demuxer = if transmux_mpeg_h_audio {
-        Some("mov")
-    } else {
+    let audio_demuxer = {
         match audio_input.as_deref() {
             Some(_) if audio_offline_matroska => Some("matroska"),
             Some(_) if destination_parts => Some(destination_part_demuxer(
@@ -4888,6 +4911,10 @@ async fn finalize_manifest_download(
             )
         })?;
         merge_wvtt_subtitle_into_mp4(&output_part, subtitle_path, None).await?;
+    }
+
+    if let Some(extra_audio) = transmux_mpeg_h_audio.as_deref() {
+        merge_extra_audio_into_mp4(&output_part, extra_audio, None).await?;
     }
 
     // Validate and size the muxed file before the delivery commit. After the

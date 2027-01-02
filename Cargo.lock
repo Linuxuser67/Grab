@@ -535,6 +535,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cc-data"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efeb04af2411663a8457efe42220500005181ba6435e1894c20fb017c545fe5d"
+dependencies = [
+ "broadcast-core",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "cfg-expr"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1470,6 +1480,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64",
+ "broadcast-bitstream",
  "broadcast-core",
  "broadcast-dash",
  "broadcast-hls",
@@ -4664,6 +4675,7 @@ dependencies = [
  "broadcast-hls",
  "bytes",
  "cbc",
+ "cc-data",
  "ctr",
  "dvb-si",
  "isobmff",

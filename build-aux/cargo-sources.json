@@ -665,6 +665,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/cc-data/cc-data-0.12.1.crate",
+        "sha256": "efeb04af2411663a8457efe42220500005181ba6435e1894c20fb017c545fe5d",
+        "dest": "cargo/cc-data-0.12.1"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"efeb04af2411663a8457efe42220500005181ba6435e1894c20fb017c545fe5d\", \"files\": {}}",
+        "dest": "cargo/cc-data-0.12.1",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/cfg-expr/cfg-expr-0.20.11.crate",
         "sha256": "edd44d82755fb9210fb10d9daf8dd7e522da0efe1d5f263cffc5db07725663ff",
         "dest": "cargo/cfg-expr-0.20.11"

@@ -9,7 +9,22 @@
 //! result into one log-ready sentence.
 
 use std::fmt;
+use std::io::Read as _;
 use std::path::Path;
+
+use broadcast_core::ids::TrackId;
+use transmux::caption_detect::CaptionDetector;
+use transmux::ir::DemuxEvent;
+use transmux::ts_demux::{StreamingTsDemux, TsDemuxLimits};
+
+const TS_READ_CHUNK_BYTES: usize = 64 * 1024;
+/// Chunks read before the probe gives up looking for a video track.
+///
+/// Caption data repeats for the length of a stream, so the first megabyte
+/// carries it or the stream has none. A larger input keeps FFmpeg's own
+/// handling of it: the probe only ever reads this window, however long the
+/// download is.
+const PROBE_CHUNKS: usize = 16;
 
 /// What a probe found in an input's video track.
 ///
@@ -54,9 +69,118 @@ impl fmt::Display for InBandCaptionFact {
 }
 
 /// Probe a plain MPEG-TS file for in-band caption streams.
+///
+/// Unprobed when the path is not a regular file, the demuxer rejects the
+/// input, or no video track is announced inside the probe window: the probe
+/// reports, it never fails the mux.
 pub(crate) async fn in_band_captions(path: &Path) -> InBandCaptionFact {
-    let _ = path;
-    InBandCaptionFact::unprobed()
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || probe(&path))
+        .await
+        .unwrap_or_else(|_| InBandCaptionFact::unprobed())
+}
+
+fn probe(path: &Path) -> InBandCaptionFact {
+    let Ok(mut file) = crate::manifest_transmux::open_regular_input(path, "In-band caption probe")
+    else {
+        return InBandCaptionFact::unprobed();
+    };
+    let mut demux =
+        StreamingTsDemux::new(TsDemuxLimits::for_profile(broadcast_core::Profile::Server));
+    let mut probe = TrackCaptionProbe::default();
+    let mut buffer = vec![0_u8; TS_READ_CHUNK_BYTES];
+    for _ in 0..PROBE_CHUNKS {
+        let Ok(read) = file.read(&mut buffer) else {
+            break;
+        };
+        if read == 0 {
+            break;
+        }
+        if demux.feed(&buffer[..read]).is_err() {
+            break;
+        }
+        probe.drain(&mut demux);
+    }
+    // The last access unit of the file is only released once the demuxer
+    // knows no more packets follow it.
+    let _ = demux.finish();
+    probe.drain(&mut demux);
+    probe.fact()
+}
+
+/// The caption detector of every video track the demuxer announced, and
+/// whether it announced one at all.
+#[derive(Default)]
+struct TrackCaptionProbe {
+    video_track: bool,
+    detectors: Vec<(TrackId, CaptionDetector)>,
+}
+
+impl TrackCaptionProbe {
+    /// Fold every event the demuxer queued into the per-track detectors.
+    fn drain(&mut self, demux: &mut StreamingTsDemux) {
+        // Anything the caption SEI walk could not parse stays with the sample
+        // it came from; the probe reports streams, not parse findings.
+        let mut findings = broadcast_bitstream::Findings::new();
+        while let Some(event) = demux.poll_event() {
+            match event {
+                DemuxEvent::TrackAdded(spec) | DemuxEvent::TrackUpdated(spec) => {
+                    self.announce(&spec)
+                }
+                DemuxEvent::Sample {
+                    track_id, sample, ..
+                } => {
+                    if let Some((_, detector)) = self
+                        .detectors
+                        .iter_mut()
+                        .find(|(track, _)| *track == track_id)
+                    {
+                        detector.observe(&sample.data, &mut findings);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Start a detector for a video track the first time it is announced, and
+    /// remember that the input carries video at all.
+    fn announce(&mut self, spec: &transmux::TrackSpec) {
+        if !spec.config.is_video() {
+            return;
+        }
+        self.video_track = true;
+        if self
+            .detectors
+            .iter()
+            .any(|(track, _)| *track == spec.track_id)
+        {
+            return;
+        }
+        if let Some(detector) = CaptionDetector::for_config(&spec.config) {
+            self.detectors.push((spec.track_id, detector));
+        }
+    }
+
+    /// What the detectors saw, in the order the demuxer reported it.
+    fn fact(&self) -> InBandCaptionFact {
+        if !self.video_track {
+            return InBandCaptionFact::unprobed();
+        }
+        let mut streams: Vec<&'static str> = Vec::new();
+        for (_, detector) in &self.detectors {
+            for caption in detector.detected() {
+                let name = caption.name();
+                if !streams.contains(&name) {
+                    streams.push(name);
+                }
+            }
+        }
+        InBandCaptionFact {
+            probed: true,
+            streams,
+        }
+    }
 }
 
 #[cfg(test)]

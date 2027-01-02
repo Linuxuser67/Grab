@@ -7784,7 +7784,14 @@ fn destination_part_demuxer(
         Some(ManifestContainer::Mp4) => "mov",
         Some(ManifestContainer::Mkv) => "matroska",
         None if track == TrackKind::Video && plan.is_plain_mpegts_presentation() => "mpegts",
-        None => packed_audio_demuxer(plan),
+        // An audio rendition with opaque segment names (an odd extension) has
+        // no extension hint, and `data` would hand FFmpeg opaque bytes that
+        // map to no stream at all; a plain TS presentation is still a
+        // transport stream there.
+        None => match packed_audio_demuxer(plan) {
+            "data" if plan.is_plain_mpegts_presentation() => "mpegts",
+            other => other,
+        },
     }
 }
 

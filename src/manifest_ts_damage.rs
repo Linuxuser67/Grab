@@ -18,11 +18,28 @@ use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::Path;
 
+use broadcast_core::damage::{Damage, DamageKind, Severity};
+use transmux::ir::{DemuxEvent, EventProvenance, InputDegradation};
+use transmux::ts_demux::{StreamingTsDemux, TsDemuxLimits};
+
+/// Bytes read from a staged input for the damage scan.
+///
+/// The scan is a diagnostic, so it is bounded: one window of transport packets
+/// answers "is this capture damaged, and where" without walking a whole
+/// download through a demuxer the muxer is about to read anyway.
+const DAMAGE_SCAN_BYTES: usize = 4 * 1024 * 1024;
+
+/// Bytes per read: a whole number of transport packets.
+const TS_READ_CHUNK_BYTES: usize = 64 * 1024;
+
 /// One transport packet's length (ISO/IEC 13818-1 §2.4.3.2).
 const TS_PACKET_BYTES: usize = 188;
 
 /// The sync byte every transport packet starts with (ISO/IEC 13818-1 §2.4.3.2).
 const TS_SYNC_BYTE: u8 = 0x47;
+
+/// The structure the AC-3/E-AC-3 salvage path reports a damaged frame as.
+const AUDIO_FRAME: &str = "audio frame";
 
 /// One span of input bytes the demuxer threw away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +48,15 @@ pub(crate) struct DroppedSpan {
     offset: u64,
     /// Bytes discarded before the stream was re-locked.
     dropped_bytes: u64,
+}
+
+impl DroppedSpan {
+    const fn new(offset: u64, dropped_bytes: u64) -> Self {
+        Self {
+            offset,
+            dropped_bytes,
+        }
+    }
 }
 
 /// The packet-level faults the demuxer counted on one PID.
@@ -79,12 +105,37 @@ pub(crate) async fn staged_ts_damage(path: &Path) -> Option<TsDamageSummary> {
 fn scan(path: &Path) -> Option<TsDamageSummary> {
     let mut file =
         crate::manifest_transmux::open_regular_input(path, "MPEG-TS damage scan").ok()?;
-    let mut prefix = vec![0_u8; TS_PACKET_BYTES * 2];
-    let read = file.read(&mut prefix).ok()?;
-    if !starts_with_transport_packets(&prefix[..read]) {
-        return None;
+    let mut demux =
+        StreamingTsDemux::new(TsDemuxLimits::for_profile(broadcast_core::Profile::Server));
+    let mut summary = TsDamageSummary::default();
+    let mut buffer = vec![0_u8; TS_READ_CHUNK_BYTES];
+    let mut consumed = 0_usize;
+    let mut exhausted = false;
+    while consumed < DAMAGE_SCAN_BYTES {
+        let want = TS_READ_CHUNK_BYTES.min(DAMAGE_SCAN_BYTES - consumed);
+        let read = file.read(&mut buffer[..want]).ok()?;
+        if read == 0 {
+            exhausted = true;
+            break;
+        }
+        if consumed == 0 && !starts_with_transport_packets(&buffer[..read]) {
+            return None;
+        }
+        consumed += read;
+        // A stream too damaged to feed ends the scan: what it reported before
+        // the demuxer gave up is still the diagnostic.
+        if demux.feed(&buffer[..read]).is_err() {
+            break;
+        }
+        summary.collect(&mut demux);
     }
-    Some(TsDamageSummary::default())
+    if exhausted {
+        // The last unit of an input is only released once the demuxer knows no
+        // more packets follow it.
+        let _ = demux.finish();
+        summary.collect(&mut demux);
+    }
+    Some(summary)
 }
 
 /// Whether `bytes` open with two transport packets' sync bytes.
@@ -95,6 +146,82 @@ fn starts_with_transport_packets(bytes: &[u8]) -> bool {
 }
 
 impl TsDamageSummary {
+    /// Record every event the demuxer has queued so far.
+    fn collect(&mut self, demux: &mut StreamingTsDemux) {
+        while let Some(event) = demux.poll_event() {
+            self.record(&event);
+        }
+    }
+
+    fn record(&mut self, event: &DemuxEvent) {
+        match event {
+            DemuxEvent::TrackAdded(_) => self.tracks_added += 1,
+            DemuxEvent::TrackRemoved { .. } => self.tracks_removed += 1,
+            DemuxEvent::ClockReference {
+                discontinuous: true,
+                ..
+            }
+            | DemuxEvent::Discontinuity { .. } => self.clock_changes += 1,
+            DemuxEvent::InputDegraded {
+                kind, provenance, ..
+            } => self.record_degradation(*kind, *provenance),
+            DemuxEvent::DamagedSpan {
+                offset,
+                dropped_bytes,
+                ..
+            } => self
+                .dropped_spans
+                .push(DroppedSpan::new(*offset, *dropped_bytes)),
+            DemuxEvent::Damage(damage) => self.record_damage(damage),
+            _ => {}
+        }
+    }
+
+    fn record_degradation(&mut self, kind: InputDegradation, provenance: EventProvenance) {
+        let pid = provenance.pid.map(|pid| pid.value());
+        match kind {
+            InputDegradation::ContinuityGap { .. } => {
+                self.faults.entry(pid).or_default().continuity_errors += 1;
+            }
+            InputDegradation::TransportError => {
+                self.faults.entry(pid).or_default().transport_errors += 1;
+            }
+            InputDegradation::SyncLoss {
+                offset,
+                dropped_bytes,
+            }
+            | InputDegradation::TruncatedPacket {
+                offset,
+                dropped_bytes,
+            } => self
+                .dropped_spans
+                .push(DroppedSpan::new(offset, dropped_bytes)),
+            InputDegradation::StreamNeverIntact { units_dropped, .. } => {
+                self.dropped_units += units_dropped;
+            }
+            InputDegradation::Scrambled | InputDegradation::MalformedUnit { .. } => {
+                self.dropped_units += 1;
+            }
+            // A PES unit that ended short of its declared length lost no bytes
+            // (the normal mid-stream join), and a rejected parameter set costs
+            // no content: neither is damage that could explain a failed mux.
+            _ => {}
+        }
+    }
+
+    fn record_damage(&mut self, damage: &Damage) {
+        if damage.what() == AUDIO_FRAME {
+            // The AC-3/E-AC-3 salvage path rebuilds a PES unit that lost
+            // packets frame by frame and reports every frame it could not keep.
+            self.damaged_audio_frames += 1;
+            return;
+        }
+        if damage.kind() == DamageKind::MediaUnitDropped && damage.severity() == Severity::Degraded
+        {
+            self.dropped_units += 1;
+        }
+    }
+
     /// Whether the demuxer reported any damage at all.
     pub(crate) fn is_damaged(&self) -> bool {
         self.explains_mux_failure() || self.damaged_audio_frames > 0
@@ -154,6 +281,11 @@ impl TsDamageSummary {
                 self.damaged_audio_frames
             ));
         }
+        if parts.is_empty() {
+            return "no damage reported".to_string();
+        }
+        // Track and clock changes are context for the damage, not damage on
+        // their own: a healthy remux announces its tracks and its clock too.
         if self.tracks_added > 0 || self.tracks_removed > 0 {
             parts.push(format!(
                 "{} track(s) added, {} removed",
@@ -165,9 +297,6 @@ impl TsDamageSummary {
                 "{} clock/discontinuity change(s)",
                 self.clock_changes
             ));
-        }
-        if parts.is_empty() {
-            return "no damage reported".to_string();
         }
         parts.join("; ")
     }
@@ -183,9 +312,6 @@ impl TsDamageSummary {
 /// Synthetic damaged MPEG-TS fixtures shared by the module and runner tests.
 #[cfg(test)]
 pub(crate) mod synthetic_damage {
-    use transmux::ir::DemuxEvent;
-    use transmux::ts_demux::{StreamingTsDemux, TsDemuxLimits};
-
     use super::*;
 
     /// An intact clear MPEG-TS fixture carrying one track.

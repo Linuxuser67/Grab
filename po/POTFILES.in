@@ -12,6 +12,7 @@ src/download_intake.rs
 src/download_net.rs
 src/download_rate.rs
 src/download_store.rs
+src/fmp4_validate.rs
 src/gallery_probe.rs
 src/gallery_runner.rs
 src/inline_add.rs

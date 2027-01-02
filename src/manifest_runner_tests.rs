@@ -1333,6 +1333,129 @@ fn valid_fmp4_media_segment(sequence_number: u32, media_data: &[u8]) -> Vec<u8> 
     [moof, mdat].concat()
 }
 
+/// An initialization segment whose `moov` carries neither `mvhd` nor `trak`:
+/// the shape a truncated download leaves behind, which FFmpeg only reports as
+/// "invalid data found when processing input".
+fn broken_fmp4_init_segment() -> Vec<u8> {
+    let mut ftyp_payload = Vec::from(*b"isom");
+    ftyp_payload.extend_from_slice(&0_u32.to_be_bytes());
+    ftyp_payload.extend_from_slice(b"isom");
+    let ftyp = fmp4_box(b"ftyp", &ftyp_payload);
+    let moov = fmp4_box(b"moov", &[]);
+    [ftyp, moov].concat()
+}
+
+/// A media segment whose `moof` declares no track fragment at all.
+fn broken_fmp4_media_segment() -> Vec<u8> {
+    let mut styp_payload = Vec::from(*b"msdh");
+    styp_payload.extend_from_slice(&0_u32.to_be_bytes());
+    styp_payload.extend_from_slice(b"msdh");
+    let styp = fmp4_box(b"styp", &styp_payload);
+    let mfhd = fmp4_box(b"mfhd", &[0, 0, 0, 0, 0, 0, 0, 1]);
+    let moof = fmp4_box(b"moof", &mfhd);
+    let mdat = fmp4_box(b"mdat", &[0x12, 0x34]);
+    [styp, moof, mdat].concat()
+}
+
+/// Mux a staged input with a fake FFmpeg that records its arguments and exits
+/// successfully, so the returned error can only come from validation.
+#[cfg(unix)]
+async fn stage_broken_fmp4_input(
+    input: &Path,
+    output: &Path,
+) -> (Result<bool, ManifestRunError>, PathBuf) {
+    let directory = output.parent().expect("staged output has a directory");
+    let ffmpeg = fake_ffmpeg_recording_arguments(directory);
+    let (sender, mut abort) = tokio::sync::oneshot::channel();
+    sender
+        .send(crate::video::StopIntent::Finish)
+        .expect("queue FFmpeg Finish intent");
+    let result = run_ffmpeg_with_offsets(
+        &ffmpeg,
+        FfmpegInput {
+            path: input,
+            timestamp_offset: None,
+            demuxer: Some("mov"),
+        },
+        None,
+        InputTimestampPolicy::Normalize,
+        SubtitleOutput::default(),
+        output,
+        &mut abort,
+    )
+    .await
+    .map(|outcome| matches!(outcome, ManifestMuxOutcome::Finished));
+    (result, ffmpeg.with_extension("args"))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn broken_fmp4_init_segment_is_named_before_the_muxer_runs() {
+    let directory = tempfile::tempdir().expect("create fMP4 validation directory");
+    let input = directory.path().join("video-part.mp4");
+    let output = directory.path().join("output.mp4");
+    std::fs::write(&input, broken_fmp4_init_segment())
+        .expect("write a structurally broken fMP4 initialization segment");
+
+    let (result, recorded) = stage_broken_fmp4_input(&input, &output).await;
+
+    let error = result.expect_err("a broken fMP4 initialization segment must not reach the muxer");
+    let message = error.to_string();
+    assert!(
+        message.contains("init.mvhd.missing"),
+        "the failure must name the structural problem: {message}"
+    );
+    assert!(
+        !recorded.exists(),
+        "FFmpeg must not be launched for a structurally invalid fMP4 input"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn broken_fmp4_media_segment_is_named_before_the_muxer_runs() {
+    let directory = tempfile::tempdir().expect("create fMP4 validation directory");
+    let input = directory.path().join("video-part.mp4");
+    let output = directory.path().join("output.mp4");
+    std::fs::write(&input, broken_fmp4_media_segment())
+        .expect("write a structurally broken fMP4 media segment");
+
+    let (result, recorded) = stage_broken_fmp4_input(&input, &output).await;
+
+    let error = result.expect_err("a broken fMP4 media segment must not reach the muxer");
+    let message = error.to_string();
+    assert!(
+        message.contains("media.traf.missing"),
+        "the failure must name the structural problem: {message}"
+    );
+    assert!(
+        !recorded.exists(),
+        "FFmpeg must not be launched for a structurally invalid fMP4 input"
+    );
+}
+
+/// A validator that cannot run must never fail a download: an input whose box
+/// header does not even parse keeps reaching the muxer untouched.
+#[cfg(unix)]
+#[tokio::test]
+async fn unparseable_fmp4_box_header_never_blocks_the_muxer() {
+    let directory = tempfile::tempdir().expect("create fMP4 validation directory");
+    let input = directory.path().join("video-part.mp4");
+    let output = directory.path().join("output.mp4");
+    std::fs::write(&input, b"\x00\x00\x00\x18ftypiso6").expect("write a truncated fMP4 box header");
+
+    let (result, recorded) = stage_broken_fmp4_input(&input, &output).await;
+
+    assert!(
+        matches!(result, Ok(true)),
+        "an unjudgeable input must still reach the muxer: {result:?}"
+    );
+    assert!(
+        recorded.exists(),
+        "FFmpeg must still be launched when validation cannot run"
+    );
+}
+
 #[tokio::test]
 async fn static_hls_mpegts_fragments_grow_the_owned_destination_part_in_order() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

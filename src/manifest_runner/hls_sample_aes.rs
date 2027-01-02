@@ -40,7 +40,9 @@ pub(crate) fn decrypt_sample_aes_segment(
         return Err("a SAMPLE-AES segment is not an MPEG transport stream".to_string());
     }
     if !segment
-        .chunks_exact(TS_PACKET)
+        .as_chunks::<TS_PACKET>()
+        .0
+        .iter()
         .all(|packet| packet[0] == TS_SYNC)
     {
         return Err("a SAMPLE-AES segment lost its transport stream sync bytes".to_string());
@@ -83,7 +85,7 @@ fn sample_patches(
 ) -> Result<Vec<(usize, Vec<u8>)>, String> {
     let mut patches = Vec::new();
     let mut open: HashMap<u16, PendingPes> = HashMap::new();
-    for (index, packet) in segment.chunks_exact(TS_PACKET).enumerate() {
+    for (index, packet) in segment.as_chunks::<TS_PACKET>().0.iter().enumerate() {
         let pid = u16::from(packet[1] & 0x1f) << 8 | u16::from(packet[2]);
         let Some(stream) = streams.get(&pid).copied().flatten() else {
             continue;
@@ -263,7 +265,7 @@ fn aac_frames(body: &[u8]) -> Result<Vec<(usize, usize)>, String> {
 /// Which elementary stream each PID carries, from the segment's PAT and PMT.
 fn elementary_streams(segment: &[u8]) -> Result<ElementaryStreams, String> {
     let mut program_map_pid = None;
-    for packet in segment.chunks_exact(TS_PACKET) {
+    for packet in segment.as_chunks::<TS_PACKET>().0.iter() {
         let pid = u16::from(packet[1] & 0x1f) << 8 | u16::from(packet[2]);
         if pid != 0 {
             continue;
@@ -279,7 +281,7 @@ fn elementary_streams(segment: &[u8]) -> Result<ElementaryStreams, String> {
     let program_map_pid = program_map_pid
         .ok_or_else(|| "a SAMPLE-AES segment carries no program association table".to_string())?;
     let mut streams = ElementaryStreams::new();
-    for packet in segment.chunks_exact(TS_PACKET) {
+    for packet in segment.as_chunks::<TS_PACKET>().0.iter() {
         let pid = u16::from(packet[1] & 0x1f) << 8 | u16::from(packet[2]);
         if pid != program_map_pid {
             continue;
@@ -316,7 +318,7 @@ fn pat_program_map_pid(section: &[u8]) -> Option<u16> {
         return None;
     }
     let entries = section.get(8..section.len() - 4)?;
-    for entry in entries.chunks_exact(4) {
+    for entry in entries.as_chunks::<4>().0.iter() {
         let program = u16::from_be_bytes([entry[0], entry[1]]);
         if program == 0 {
             continue;

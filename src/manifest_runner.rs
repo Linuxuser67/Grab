@@ -619,7 +619,7 @@ struct Resource {
 
 /// Both request policies for one manifest resource transfer.
 #[derive(Clone, Copy)]
-struct ManifestResourceClients<'a> {
+pub(crate) struct ManifestResourceClients<'a> {
     primary: &'a reqwest::Client,
     without_source_headers: Option<&'a reqwest::Client>,
     /// Browser-fingerprint retry for a rejected resource request.
@@ -7446,6 +7446,7 @@ async fn fetch_and_write_hls_track(
 }
 
 /// Fetch exactly one static HLS resource into the owned destination part.
+#[expect(clippy::too_many_arguments)]
 async fn fetch_hls_resource_to_writer(
     clients: ManifestResourceClients<'_>,
     keys: &hls_keys::HlsKeyCache,
@@ -7667,6 +7668,7 @@ async fn fetch_hls_resource_to_writer(
 /// A CBC segment cannot be decrypted chunk by chunk, so the whole ciphertext
 /// is held to the transfer limit and decrypted before a byte is written: a
 /// wrong key retires the track instead of publishing garbage.
+#[expect(clippy::too_many_arguments)]
 async fn write_decrypted_hls_segment(
     clients: ManifestResourceClients<'_>,
     resource: &Resource,

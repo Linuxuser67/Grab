@@ -9170,6 +9170,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
             emulated: None,
             origin_context: None,
         },
+        &crate::manifest_runner::hls_keys::HlsKeyCache::new(),
         &resource,
         &mut writer,
         &tx,
@@ -9197,6 +9198,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
             emulated: None,
             origin_context: None,
         },
+        &crate::manifest_runner::hls_keys::HlsKeyCache::new(),
         &resource,
         &mut writer,
         &tx,
@@ -9339,6 +9341,7 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
             emulated: None,
             origin_context: None,
         },
+        &crate::manifest_runner::hls_keys::HlsKeyCache::new(),
         &resource,
         &mut writer,
         &tx,
@@ -9445,6 +9448,7 @@ async fn ordered_hls_empty_fragment_is_unsupported_not_failed() {
             emulated: None,
             origin_context: None,
         },
+        &crate::manifest_runner::hls_keys::HlsKeyCache::new(),
         &resource,
         &mut writer,
         &tx,
@@ -10131,6 +10135,7 @@ async fn live_manifest_resource_fetch_reports_each_completion_without_a_total() 
             range: None,
             filename: filename.to_string(),
             key: false,
+            segment_key: None,
         })
         .collect::<Vec<_>>();
     let client = fixture_client();

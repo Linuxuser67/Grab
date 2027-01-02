@@ -7024,7 +7024,7 @@ mod extracted_test_clusters {
             std::fs::write(&init_path, &buffer).expect("write ciphertext init");
 
             for attempt in 0..2 {
-                decrypt_init_file(&init_path, &key_path, &iv)
+                decrypt_init_file(&init_path, &key, &iv)
                     .await
                     .expect("decrypt the init");
                 assert_eq!(

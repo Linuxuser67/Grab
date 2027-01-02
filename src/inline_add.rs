@@ -6556,9 +6556,36 @@ fn make_gallery_picker_opener(
                     r
                 }));
             *step3.enumerate_abort.borrow_mut() = Some(handle.abort_handle());
-            // Fill the picker as items arrive: it opens on the first one, so
-            // a huge gallery never blocks the UI on the full listing.
+            // Open the picker before the first item lands: the "Finding
+            // files…" row is the surface that shows what the walk is doing,
+            // so it has to exist while gallery-dl is still enumerating.
             let mut page: Option<crate::inline_gallery::GalleryPickerStream> = None;
+            if step3.enumerate_gen.get() == my_gen {
+                restore_btn();
+                remember_step_login(&step3);
+                page = crate::inline_gallery::push_gallery_picker_page(
+                    PickerContext {
+                        nav: &nav3,
+                        manager: manager3.clone(),
+                        dest_dir: dest3.clone(),
+                        close_card: close3.clone(),
+                    },
+                    scheduled3.get(),
+                    Duration::ZERO,
+                    crate::inline_gallery::GalleryPickerSource {
+                        title: title.clone(),
+                        url: url.clone(),
+                        referer: referer.clone(),
+                        filter,
+                        login: picker_login_for_source.clone(),
+                    },
+                    crate::gallery_grid::GalleryGrid::new(),
+                );
+            }
+            if page.is_none() {
+                handle.abort();
+                return;
+            }
             let mut batch: Vec<crate::gallery_probe::GalleryItem> = Vec::new();
             while let Some(item) = items_rx.recv().await {
                 batch.push(item);
@@ -6566,56 +6593,6 @@ fn make_gallery_picker_opener(
                 // one items-changed and one relayout per burst.
                 while let Ok(next) = items_rx.try_recv() {
                     batch.push(next);
-                }
-                if page.is_none() {
-                    // Superseded (newer click, card close, new lookup):
-                    // stay quiet — the newer task owns the UI now.
-                    if step3.enumerate_gen.get() != my_gen {
-                        handle.abort();
-                        return;
-                    }
-                    // Stale guard: the card may have been closed or a new
-                    // URL pasted while enumerating; don't push a picker for
-                    // the old gallery onto the new card's nav stack. The
-                    // picker replaces the card's loading button from here on.
-                    let still_current = step3
-                        .gallery_card
-                        .borrow()
-                        .as_ref()
-                        .map(|card| card.url() == url)
-                        .unwrap_or(false);
-                    if !still_current {
-                        handle.abort();
-                        return;
-                    }
-                    restore_btn();
-                    remember_step_login(&step3);
-                    page = match crate::inline_gallery::push_gallery_picker_page(
-                        PickerContext {
-                            nav: &nav3,
-                            manager: manager3.clone(),
-                            dest_dir: dest3.clone(),
-                            close_card: close3.clone(),
-                        },
-                        scheduled3.get(),
-                        Duration::from_secs(3).saturating_sub(enumeration_started.elapsed()),
-                        crate::inline_gallery::GalleryPickerSource {
-                            title: title.clone(),
-                            url: url.clone(),
-                            referer: referer.clone(),
-                            filter,
-                            login: picker_login_for_source.clone(),
-                        },
-                        crate::gallery_grid::GalleryGrid::new(),
-                    ) {
-                        Some(page) => Some(page),
-                        // Another picker already owns the screen: the
-                        // enumeration has nowhere to land — drop out.
-                        None => {
-                            handle.abort();
-                            return;
-                        }
-                    };
                 }
                 // Items buffered before a supersede must not land on the page.
                 if step3.enumerate_gen.get() != my_gen {
@@ -6638,6 +6615,15 @@ fn make_gallery_picker_opener(
                 return;
             }
             match result {
+                // The walk ended without a single item: the picker is already
+                // open, so the empty state belongs on the page, not the card.
+                Ok(Ok(0)) => match page {
+                    Some(page) => page.show_error(&gettext("No files found")),
+                    None => {
+                        restore_btn();
+                        show_error(&gettext("No files found"));
+                    }
+                },
                 Ok(Ok(_)) => match page {
                     Some(page) => page.mark_loaded(),
                     None => {

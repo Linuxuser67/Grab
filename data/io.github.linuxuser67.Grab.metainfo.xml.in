@@ -58,6 +58,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.14" type="development" date="2026-01-02">
+      <description>
+        <ul>
+          <li>Gallery picker: the progress line now reports what the tool is doing — the collection being read, a dispatched child extractor, and the running file count.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.13" type="development" date="2026-01-02">
       <description>
         <ul>

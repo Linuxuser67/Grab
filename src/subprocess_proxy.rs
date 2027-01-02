@@ -1543,6 +1543,92 @@ mod tests {
         origin.await.unwrap();
     }
 
+    /// A response whose declared body stops early is a failed exchange, not a
+    /// completed one: the caller must be able to tell the two apart.
+    #[tokio::test]
+    async fn single_exchange_reports_a_truncated_response_body() {
+        let (mut client, mut client_peer) = connected_pair().await;
+        let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin_address = origin.local_addr().unwrap();
+        let origin_task = tokio::spawn(async move {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            let mut head = [0u8; 512];
+            assert!(stream.read(&mut head).await.unwrap() > 0);
+            // Declare 64 bytes of body, send two, then close: the framing the
+            // origin promised is never completed.
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\nhi")
+                .await
+                .unwrap();
+            drop(stream);
+        });
+        let mut upstream = TcpStream::connect(origin_address).await.unwrap();
+
+        let error = relay_single_http_exchange(
+            &mut client,
+            &mut upstream,
+            &[],
+            RequestBodyFraming::None,
+            false,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("a truncated response body must fail the single exchange");
+
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        drop(client);
+        origin_task.await.unwrap();
+        let mut relayed = Vec::new();
+        client_peer.read_to_end(&mut relayed).await.unwrap();
+    }
+
+    /// An origin response header the proxy cannot frame must fail the exchange
+    /// instead of ending it as if the response had been relayed.
+    #[tokio::test]
+    async fn single_exchange_reports_a_malformed_origin_response_header() {
+        let (mut client, mut client_peer) = connected_pair().await;
+        let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin_address = origin.local_addr().unwrap();
+        let origin_task = tokio::spawn(async move {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            let mut head = [0u8; 512];
+            assert!(stream.read(&mut head).await.unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: two\r\n\r\nhi")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        let mut upstream = TcpStream::connect(origin_address).await.unwrap();
+
+        let error = relay_single_http_exchange(
+            &mut client,
+            &mut upstream,
+            &[],
+            RequestBodyFraming::None,
+            false,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("an unframeable origin response header must fail the single exchange");
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        drop(client);
+        origin_task.await.unwrap();
+        let mut relayed = Vec::new();
+        client_peer.read_to_end(&mut relayed).await.unwrap();
+    }
+
+    /// A connected loopback socket pair: the accepted end first, then the
+    /// end returned by the connect that produced it.
+    async fn connected_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let connect = tokio::spawn(async move { TcpStream::connect(address).await.unwrap() });
+        let (accepted, _) = listener.accept().await.unwrap();
+        (accepted, connect.await.unwrap())
+    }
+
     #[test]
     fn response_framing_handles_chunked_and_head_responses() {
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";

@@ -1222,35 +1222,7 @@ impl HlsPlan {
         segment_count: usize,
         finality: HlsPlaylistFinality,
     ) -> Result<Vec<u8>, ManifestError> {
-        self.playlist_prefix_bytes(&self.local_playlist, segment_count, finality)
-    }
-
-    /// Local playlist bytes for a run that decrypts the segments itself: the
-    /// same playlist without its `EXT-X-KEY` tags, so the muxer reads the
-    /// plaintext segments as clear instead of decrypting them a second time.
-    pub(crate) fn clear_local_playlist_prefix_bytes(
-        &self,
-        segment_count: usize,
-        finality: HlsPlaylistFinality,
-    ) -> Result<Vec<u8>, ManifestError> {
-        let mut playlist = self.local_playlist.clone();
-        for segment in &mut playlist.segments {
-            segment
-                .pre_tags
-                .retain(|tag| !tag.starts_with("#EXT-X-KEY:"));
-        }
-        self.playlist_prefix_bytes(&playlist, segment_count, finality)
-    }
-
-    /// Render the first `segment_count` segments of `playlist` as a local
-    /// playlist.
-    fn playlist_prefix_bytes(
-        &self,
-        playlist: &MediaPlaylist,
-        segment_count: usize,
-        finality: HlsPlaylistFinality,
-    ) -> Result<Vec<u8>, ManifestError> {
-        let total_segments = playlist.segments.len();
+        let total_segments = self.local_playlist.segments.len();
         if segment_count == 0
             || segment_count > total_segments
             || (finality == HlsPlaylistFinality::Complete && segment_count != total_segments)
@@ -1258,7 +1230,7 @@ impl HlsPlan {
             return Err(ManifestError::InvalidPlaylistPrefix);
         }
 
-        let mut playlist = playlist.clone();
+        let mut playlist = self.local_playlist.clone();
         playlist.segments.truncate(segment_count);
         playlist.endlist = finality == HlsPlaylistFinality::Complete;
         if finality == HlsPlaylistFinality::Growing {

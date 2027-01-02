@@ -5,30 +5,6 @@
 //! CBC decryption, and strict PKCS#7 unpadding. Any failure is an error
 //! and callers must not append partial plaintext.
 
-use crate::manifest::HlsKeyMethod;
-
-/// Decrypt one whole HLS segment the way its `EXT-X-KEY` method protects it:
-/// `AES-128` through the segment cipher and `SAMPLE-AES` sample by sample.
-///
-/// # Errors
-/// A human-readable reason — a padding or pattern mismatch means the key or
-/// its IV is wrong — and no partial plaintext escapes.
-pub(crate) fn decrypt_segment(
-    method: HlsKeyMethod,
-    key: &[u8; 16],
-    iv: &[u8; 16],
-    buffer: Vec<u8>,
-) -> Result<Vec<u8>, String> {
-    match method {
-        HlsKeyMethod::Aes128 => decrypt_aes128_segment(key, iv, buffer),
-        HlsKeyMethod::SampleAes => {
-            let mut plaintext = buffer;
-            super::hls_sample_aes::decrypt_sample_aes_segment(key, iv, &mut plaintext)?;
-            Ok(plaintext)
-        }
-    }
-}
-
 /// Decrypt one complete AES-128-CBC HLS segment (PKCS#7 padded) using
 /// the already-vendored `aws-lc-rs`. Padding is verified by AWS-LC;
 /// any failure returns `Err` and no partial plaintext escapes.

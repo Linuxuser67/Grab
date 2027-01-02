@@ -4364,8 +4364,11 @@ async fn finalize_manifest_download(
     // subtitle plan, still muxes the committed cues.
     let live_subtitle_sidecar = hls_subtitle::live_sidecar_path(staging);
     let has_live_subtitle_sidecar = staged_regular_file_exists(&live_subtitle_sidecar).await;
-    let live_subtitle_timestamp_map_applied = has_live_subtitle_sidecar
-        && hls_subtitle::live_sidecar_timestamp_map_applied(staging).await;
+    let live_subtitle_timestamp_map_applied = if has_live_subtitle_sidecar {
+        hls_subtitle::live_sidecar_timestamp_map_applied(staging).await?
+    } else {
+        false
+    };
     let mapped_webvtt_timestamp_map_applied = match external_caption.as_ref() {
         Some(caption) => caption.timestamp_map_applied,
         None => mapped_webvtt_timestamp_map_applied || live_subtitle_timestamp_map_applied,

@@ -697,15 +697,16 @@ fn destination_part_demuxer_matches_the_assembled_container() {
         destination_part_demuxer(TrackKind::Audio, Some(&packed_mp3), None),
         "mp3"
     );
-    // Opaque segment URIs defeat the container hint, but a video track is
-    // still plain MPEG-TS; packed audio stays fail-closed.
+    // Opaque segment URIs defeat the container hint, but a plain MPEG-TS
+    // presentation is transport-stream bytes for every track: an audio
+    // rendition read as `data` maps to no stream at all.
     assert_eq!(
         destination_part_demuxer(TrackKind::Video, Some(&opaque), None),
         "mpegts"
     );
     assert_eq!(
         destination_part_demuxer(TrackKind::Audio, Some(&opaque), None),
-        "data"
+        "mpegts"
     );
 }
 

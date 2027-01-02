@@ -1225,6 +1225,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
         range: None,
         filename: "complete.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (_complete_abort_tx, mut complete_abort) = tokio::sync::oneshot::channel();
     assert!(
@@ -1272,6 +1273,7 @@ async fn interrupted_manifest_resource_fetch_preserves_completed_files_for_resum
         range: None,
         filename: "slow.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (abort_tx, abort_rx) = tokio::sync::oneshot::channel();
     let attempt_client = client.clone();
@@ -8898,6 +8900,7 @@ async fn unreadable_manifest_resource_target_reports_the_inspection_error() {
         range: None,
         filename: "segment.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -9154,6 +9157,7 @@ async fn ordered_hls_resource_fetch_enforces_the_total_transfer_deadline() {
         range: None,
         filename,
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -9322,6 +9326,7 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
         range: None,
         filename,
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -9427,6 +9432,7 @@ async fn ordered_hls_empty_fragment_is_unsupported_not_failed() {
         range: None,
         filename,
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -9649,6 +9655,7 @@ async fn resource_request_connect_refused_is_retryable_not_unsupported() {
         range: None,
         filename: "segment.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let client = fixture_client();
     let result = send_manifest_resource_request_once(
@@ -9748,6 +9755,7 @@ async fn emulated_resource_retry_suppresses_referer_and_recomputes_origin() {
         range: None,
         filename: "segment.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let emulated = crate::download_emulation::EmulatedClient::new(
         None,

@@ -32,7 +32,9 @@ use crate::media_types::{
 
 mod dash_live;
 pub(crate) mod hls_decrypt;
+pub(crate) mod hls_keys;
 mod hls_live;
+pub(crate) mod hls_sample_aes;
 mod hls_subtitle;
 mod subtitle_metadata;
 
@@ -610,6 +612,9 @@ struct Resource {
     range: Option<ManifestByteRange>,
     filename: String,
     key: bool,
+    /// Clear key the resource's HLS segment is protected with, resolved from
+    /// the plan. Only a segment carries one.
+    segment_key: Option<hls_keys::SegmentKey>,
 }
 
 /// Both request policies for one manifest resource transfer.
@@ -5382,7 +5387,47 @@ fn guard_manifest_child_url(
 }
 
 fn hls_resources(plan: &HlsPlan) -> Vec<Resource> {
-    hls_resources_from(&plan.resources)
+    let base_sequence = plan.local_playlist().msn.value();
+    let mut segment_index = 0_u64;
+    let mut resources = Vec::with_capacity(plan.resources.len());
+    for resource in plan.resources.iter() {
+        let mut segment_key = None;
+        if resource.kind == HlsResourceKind::Segment {
+            segment_key = segment_key_of(plan, resource, base_sequence, segment_index);
+            segment_index = segment_index.saturating_add(1);
+        }
+        resources.push(Resource {
+            url: resource.url.clone(),
+            range: resource.range,
+            filename: resource.filename.clone(),
+            key: resource.kind == HlsResourceKind::Key,
+            segment_key,
+        });
+    }
+    resources
+}
+
+/// Resolve the clear key one planned segment is protected with: its key `URI`
+/// against the playlist URL, and the IV the segment opens under — the explicit
+/// `IV` attribute, else the media sequence number as a big-endian integer.
+fn segment_key_of(
+    plan: &HlsPlan,
+    resource: &HlsResource,
+    base_sequence: u64,
+    segment_index: u64,
+) -> Option<hls_keys::SegmentKey> {
+    let key = resource.key.as_ref()?;
+    let uri = key.uri.as_deref()?;
+    let url = plan.playlist_url.join(uri).ok()?;
+    let iv = match key.iv {
+        Some(iv) => iv,
+        None => hls_decrypt::implicit_iv_at(base_sequence, segment_index)?,
+    };
+    Some(hls_keys::SegmentKey {
+        url,
+        method: key.method,
+        iv,
+    })
 }
 
 fn hls_resources_from(resources: &[HlsResource]) -> Vec<Resource> {
@@ -5393,6 +5438,7 @@ fn hls_resources_from(resources: &[HlsResource]) -> Vec<Resource> {
             range: resource.range,
             filename: resource.filename.clone(),
             key: resource.kind == HlsResourceKind::Key,
+            segment_key: None,
         })
         .collect()
 }
@@ -5672,23 +5718,38 @@ async fn fetch_hls_resources_incrementally(
     let mut last_snapshot_segments = 0usize;
     let mut first_segment_ready = Some(first_segment_ready);
 
+    // One key cache for the job: every segment the same key protects reuses
+    // the bytes already fetched into memory.
+    let keys = Arc::new(hls_keys::HlsKeyCache::new());
+    let segment_keys: Vec<Option<hls_keys::SegmentKey>> = resources
+        .iter()
+        .map(|resource| resource.segment_key.clone())
+        .collect();
     let result = async {
         let jobs = futures_util::stream::iter(resources.into_iter().enumerate().map(
-            |(index, resource)| async move {
-                fetch_resource(
-                    ManifestResourceClients {
+            |(index, resource)| {
+                let keys = Arc::clone(&keys);
+                async move {
+                    let clients = ManifestResourceClients {
                         primary: client,
                         without_source_headers: resource_retry_client,
                         origin_context,
                         emulated,
-                    },
-                    resource,
-                    directory,
-                    tx,
-                    downloaded,
-                )
-                .await
-                .map(|_| index)
+                    };
+                    if resource.key {
+                        // The key is a planned resource, but its bytes stay in
+                        // memory: only segments are staged as files.
+                        let held = keys.key_for(clients, &resource.url).await?;
+                        let size = u64::try_from(held.as_bytes().len()).unwrap_or(u64::MAX);
+                        let total = reserve_download_bytes(downloaded, size)
+                            .map_err(ManifestRunError::Failed)?;
+                        tx.send(progress_message(total)).ok();
+                        return Ok(index);
+                    }
+                    fetch_resource(clients, resource, directory, tx, downloaded)
+                        .await
+                        .map(|_| index)
+                }
             },
         ))
         .buffer_unordered(connections.clamp(1, MAX_RESOURCE_CONNECTIONS));
@@ -5718,6 +5779,23 @@ async fn fetch_hls_resources_incrementally(
                         downloaded.load(Ordering::Relaxed),
                     )
                     .await?;
+                    // Decrypt the segment before it counts as committed, so a
+                    // checkpoint never publishes ciphertext.
+                    if let Some(key) = segment_keys[index].as_ref() {
+                        decrypt_staged_segment(
+                            &keys,
+                            ManifestResourceClients {
+                                primary: client,
+                                without_source_headers: resource_retry_client,
+                                origin_context,
+                                emulated,
+                            },
+                            key,
+                            directory,
+                            &plan.resources[index].filename,
+                        )
+                        .await?;
+                    }
                     completed[index] = true;
                     for (map_index, (init_index, key_index)) in
                         init_key_indices.iter().enumerate()
@@ -5727,6 +5805,13 @@ async fn fetch_hls_resources_incrementally(
                             && completed[*key_index]
                         {
                             decrypt_staged_init_map(
+                                &keys,
+                                ManifestResourceClients {
+                                    primary: client,
+                                    without_source_headers: resource_retry_client,
+                                    origin_context,
+                                    emulated,
+                                },
                                 plan,
                                 directory,
                                 &plan.resources[*init_index].filename,
@@ -5755,12 +5840,12 @@ async fn fetch_hls_resources_incrementally(
                         && (last_snapshot_segments == 0
                             || completed_segments - last_snapshot_segments >= batch_size)
                     {
-                        let bytes = plan
-                            .local_playlist_prefix_bytes(
-                                completed_segments,
-                                crate::manifest::HlsPlaylistFinality::Growing,
-                            )
-                            .map_err(|error| ManifestRunError::Failed(error.to_string()))?;
+                        let bytes = local_hls_playlist_bytes(
+                            plan,
+                            completed_segments,
+                            crate::manifest::HlsPlaylistFinality::Growing,
+                        )
+                        .map_err(ManifestRunError::Failed)?;
                         crate::staged_file::write_staged_file_atomic(
                             directory,
                             "local.m3u8.next",
@@ -5811,12 +5896,12 @@ async fn fetch_hls_resources_incrementally(
         return Ok(false);
     }
 
-    let bytes = plan
-        .local_playlist_prefix_bytes(
-            total_segments,
-            crate::manifest::HlsPlaylistFinality::Complete,
-        )
-        .map_err(|error| ManifestRunError::Failed(error.to_string()))?;
+    let bytes = local_hls_playlist_bytes(
+        plan,
+        total_segments,
+        crate::manifest::HlsPlaylistFinality::Complete,
+    )
+    .map_err(ManifestRunError::Failed)?;
     crate::staged_file::write_staged_file_atomic(
         directory,
         "local.m3u8.next",
@@ -5848,6 +5933,8 @@ async fn fetch_hls_resources_incrementally(
 /// from it, so a resumed or retried attempt repeats the step instead of
 /// decrypting its own output.
 async fn decrypt_staged_init_map(
+    keys: &hls_keys::HlsKeyCache,
+    clients: ManifestResourceClients<'_>,
     plan: &crate::manifest::HlsPlan,
     directory: &Path,
     filename: &str,
@@ -5859,12 +5946,63 @@ async fn decrypt_staged_init_map(
     else {
         return Ok(());
     };
-    decrypt_init_file(
-        &directory.join(&init.filename),
-        &directory.join(&init.key_filename),
-        &init.iv,
-    )
-    .await
+    // The init section's key is a planned resource like any other; its bytes
+    // come from the job's cache, never from a file on disk.
+    let key_url = plan
+        .resources
+        .iter()
+        .find(|resource| resource.filename == init.key_filename)
+        .map(|resource| resource.url.clone())
+        .ok_or_else(|| {
+            ManifestRunError::Failed(
+                "The encrypted HLS init map has no planned key resource".to_string(),
+            )
+        })?;
+    let key = keys.key_for(clients, &key_url).await?;
+    decrypt_init_file(&directory.join(&init.filename), key.as_bytes(), &init.iv).await
+}
+
+/// Decrypt one staged segment in place, keeping its ciphertext as `<name>.ct`.
+///
+/// Repeating the call re-derives the same plaintext from the ciphertext, so a
+/// resumed attempt never decrypts its own output.
+async fn decrypt_staged_segment(
+    keys: &hls_keys::HlsKeyCache,
+    clients: ManifestResourceClients<'_>,
+    key: &hls_keys::SegmentKey,
+    directory: &Path,
+    filename: &str,
+) -> Result<(), ManifestRunError> {
+    let host = hls_keys::key_host(&key.url)?;
+    let held = keys.key_for(clients, &key.url).await?;
+    let path = directory.join(filename);
+    let ciphertext_path = path.with_extension("bin.ct");
+    if tokio::fs::symlink_metadata(&ciphertext_path).await.is_err() {
+        tokio::fs::rename(&path, &ciphertext_path)
+            .await
+            .map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not preserve the encrypted HLS segment: {error}"
+                ))
+            })?;
+    }
+    let ciphertext = tokio::fs::read(&ciphertext_path).await.map_err(|error| {
+        ManifestRunError::Failed(format!("Could not read the encrypted HLS segment: {error}"))
+    })?;
+    let plaintext = hls_decrypt::decrypt_segment(key.method, held.as_bytes(), &key.iv, ciphertext)
+        .map_err(|detail| hls_keys::wrong_key(host, filename, &detail))?;
+    let part = directory.join(format!("{filename}.plaintext.part"));
+    tokio::fs::write(&part, &plaintext).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not stage the decrypted HLS segment: {error}"
+        ))
+    })?;
+    tokio::fs::rename(&part, &path).await.map_err(|error| {
+        ManifestRunError::Failed(format!(
+            "Could not replace the encrypted HLS segment: {error}"
+        ))
+    })?;
+    Ok(())
 }
 
 /// Decrypt one staged init file, keeping the ciphertext as `<name>.ct`.
@@ -5873,7 +6011,7 @@ async fn decrypt_staged_init_map(
 /// instead of decrypting the previous output.
 async fn decrypt_init_file(
     init_path: &Path,
-    key_path: &Path,
+    key: &[u8],
     iv: &[u8; 16],
 ) -> Result<(), ManifestRunError> {
     let init_path = init_path.to_path_buf();
@@ -5892,10 +6030,7 @@ async fn decrypt_init_file(
             "Could not read the encrypted init section: {error}"
         ))
     })?;
-    let key = tokio::fs::read(key_path).await.map_err(|error| {
-        ManifestRunError::Failed(format!("Could not read the init-section key: {error}"))
-    })?;
-    let plaintext = hls_decrypt::decrypt_aes128_segment(&key, iv, ciphertext)
+    let plaintext = hls_decrypt::decrypt_aes128_segment(key, iv, ciphertext)
         .map_err(ManifestRunError::Failed)?;
     let part = init_path.with_extension("bin.decrypted.part");
     tokio::fs::write(&part, &plaintext).await.map_err(|error| {
@@ -5911,13 +6046,34 @@ async fn decrypt_init_file(
     Ok(())
 }
 
+/// Local playlist bytes for one staged HLS capture.
+///
+/// The segments of an encrypted playlist are decrypted in process before they
+/// are committed, so the playlist a muxer reads must not carry the `EXT-X-KEY`
+/// tags that would ask it to decrypt them a second time.
+fn local_hls_playlist_bytes(
+    plan: &HlsPlan,
+    segment_count: usize,
+    finality: crate::manifest::HlsPlaylistFinality,
+) -> Result<Vec<u8>, String> {
+    let decrypted = plan
+        .resources
+        .iter()
+        .any(|resource| resource.kind == HlsResourceKind::Segment && resource.key.is_some());
+    let bytes = if decrypted {
+        plan.clear_local_playlist_prefix_bytes(segment_count, finality)
+    } else {
+        plan.local_playlist_prefix_bytes(segment_count, finality)
+    };
+    bytes.map_err(|error| error.to_string())
+}
+
 async fn write_playlist(directory: &Path, plan: &HlsPlan) -> Result<(), String> {
-    let bytes = plan
-        .local_playlist_prefix_bytes(
-            plan.segment_count(),
-            crate::manifest::HlsPlaylistFinality::Complete,
-        )
-        .map_err(|error| error.to_string())?;
+    let bytes = local_hls_playlist_bytes(
+        plan,
+        plan.segment_count(),
+        crate::manifest::HlsPlaylistFinality::Complete,
+    )?;
     crate::staged_file::write_staged_file_atomic(
         directory,
         "local.m3u8.part",
@@ -7186,7 +7342,13 @@ async fn fetch_and_write_hls_track(
         downloaded,
         abort,
     } = context;
-    let resources = hls_resources(plan);
+    // A key resource is fetched into the job's key cache, never into the
+    // destination part: the part holds media, and key bytes stay in memory.
+    let keys = hls_keys::HlsKeyCache::new();
+    let resources = hls_resources(plan)
+        .into_iter()
+        .filter(|resource| !resource.key)
+        .collect::<Vec<_>>();
     let resource_names = resources
         .iter()
         .map(|resource| resource.filename.clone())
@@ -7237,6 +7399,7 @@ async fn fetch_and_write_hls_track(
                 emulated,
                 origin_context,
             },
+            &keys,
             &resource,
             &mut writer,
             tx,
@@ -7284,6 +7447,7 @@ async fn fetch_and_write_hls_track(
 /// Fetch exactly one static HLS resource into the owned destination part.
 async fn fetch_hls_resource_to_writer(
     clients: ManifestResourceClients<'_>,
+    keys: &hls_keys::HlsKeyCache,
     resource: &Resource,
     writer: &mut crate::manifest_writer::OrderedTrackWriter,
     tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
@@ -7293,10 +7457,13 @@ async fn fetch_hls_resource_to_writer(
 ) -> Result<bool, ManifestRunError> {
     let mut reservation = ResourceByteReservation::new(downloaded);
     let result = async {
-        if resource.key {
-            return Err(ManifestRunError::Unsupported(
-                "The selected HLS track contains an encrypted resource".to_string(),
-            ));
+        if let Some(key) = resource.segment_key.as_ref() {
+            // An encrypted segment is decrypted in full before any of its
+            // bytes reach the part, so the checkpoint never holds ciphertext.
+            return write_decrypted_hls_segment(
+                clients, resource, key, keys, writer, tx, downloaded, abort,
+            )
+            .await;
         }
 
         let response = tokio::select! {
@@ -7492,6 +7659,88 @@ async fn fetch_hls_resource_to_writer(
         }
     }
 }
+
+/// Fetch one encrypted static HLS segment, decrypt it, and append only the
+/// plaintext to the destination part.
+///
+/// A CBC segment cannot be decrypted chunk by chunk, so the whole ciphertext
+/// is held to the transfer limit and decrypted before a byte is written: a
+/// wrong key retires the track instead of publishing garbage.
+async fn write_decrypted_hls_segment(
+    clients: ManifestResourceClients<'_>,
+    resource: &Resource,
+    key: &hls_keys::SegmentKey,
+    keys: &hls_keys::HlsKeyCache,
+    writer: &mut crate::manifest_writer::OrderedTrackWriter,
+    tx: &tokio::sync::mpsc::UnboundedSender<EngineMsg>,
+    downloaded: &AtomicU64,
+    abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
+) -> Result<bool, ManifestRunError> {
+    let host = hls_keys::key_host(&key.url)?;
+    let held = keys.key_for(clients, &key.url).await?;
+    let response = tokio::select! {
+        biased;
+        _ = &mut *abort => return Ok(false),
+        response = send_manifest_resource_request(
+            clients,
+            resource,
+            "HLS fragment",
+            "Timed out while requesting an HLS fragment",
+            "Could not retrieve an HLS fragment",
+        ) => response?,
+    };
+    validate_resource_response(
+        response.status(),
+        response.content_range(),
+        response.content_length(),
+        resource.range,
+        "HLS fragment",
+        "an HLS byte range",
+    )?;
+    let mut ciphertext = Vec::new();
+    let mut stream = response.into_body_stream();
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = &mut *abort => return Ok(false),
+            next = stream.next() => next,
+        };
+        let Some(chunk) = next else {
+            break;
+        };
+        let chunk = chunk?;
+        if ciphertext.len().saturating_add(chunk.len()) > MAX_RESOURCE_BYTES {
+            return Err(ManifestRunError::Unsupported(
+                "An HLS fragment exceeds the 1 GiB limit".to_string(),
+            ));
+        }
+        ciphertext.extend_from_slice(&chunk);
+    }
+    if ciphertext.is_empty() {
+        return Err(ManifestRunError::Unsupported(
+            "The stream server returned an empty HLS fragment".to_string(),
+        ));
+    }
+    if resource
+        .range
+        .is_some_and(|range| u64::try_from(ciphertext.len()).unwrap_or(u64::MAX) != range.length)
+    {
+        return Err(ManifestRunError::Unsupported(
+            "The stream server returned an incomplete HLS byte range".to_string(),
+        ));
+    }
+    let size = u64::try_from(ciphertext.len()).unwrap_or(u64::MAX);
+    let plaintext = hls_decrypt::decrypt_segment(key.method, held.as_bytes(), &key.iv, ciphertext)
+        .map_err(|detail| hls_keys::wrong_key(host, &resource.filename, &detail))?;
+    let total = reserve_download_bytes(downloaded, size).map_err(ManifestRunError::Failed)?;
+    tx.send(progress_message(total)).ok();
+    writer
+        .write_streamed_chunk(&plaintext)
+        .await
+        .map_err(ManifestRunError::Failed)?;
+    Ok(true)
+}
+
 struct ManifestOrderedTrackTransfer<'a> {
     client: &'a reqwest::Client,
     resource_retry_client: Option<&'a reqwest::Client>,

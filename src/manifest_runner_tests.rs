@@ -4931,6 +4931,7 @@ async fn transient_resource_response_fails_without_retrying() {
         range: None,
         filename: "segment-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5012,6 +5013,7 @@ async fn browser_fingerprint_retry_serves_a_rejected_resource() {
         range: None,
         filename: "retried-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5112,6 +5114,7 @@ async fn browser_fingerprint_retry_uses_the_url_that_rejected_the_resource() {
         range: None,
         filename: "redirected-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5181,6 +5184,7 @@ async fn partial_content_without_a_requested_range_is_rejected() {
         range: None,
         filename: "complete-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5254,6 +5258,7 @@ async fn resource_total_deadline_stops_a_slow_drip() {
         range: None,
         filename: "drip-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5325,6 +5330,7 @@ async fn resource_idle_deadline_still_reports_a_stall() {
         range: None,
         filename: "stall-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5496,6 +5502,7 @@ async fn truncated_byte_range_fails_without_retrying_or_counting_partial_bytes()
         }),
         filename: "range-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -6940,6 +6947,7 @@ mod extracted_test_clusters {
                 range: Some(REQUESTED),
                 filename: "media.m4s".to_string(),
                 key: false,
+                segment_key: None,
             };
             let request =
                 build_resource_request(&reqwest::Client::new(), &resource, "stream segment")
@@ -6962,6 +6970,7 @@ mod extracted_test_clusters {
                 }),
                 filename: "media.m4s".to_string(),
                 key: false,
+                segment_key: None,
             };
             let error =
                 match build_resource_request(&reqwest::Client::new(), &resource, "HLS fragment") {

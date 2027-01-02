@@ -8426,9 +8426,24 @@ async fn run_ffmpeg_with_offsets_timeout(
     let output_timestamp_offset =
         preserved_video_start_pts.map(|timestamp| format!("{:.9}", -timestamp));
 
+    // A plain transport stream carries its own in-band captions, so the probe
+    // reads them there before FFmpeg rewrites the stream without them. Every
+    // other input keeps FFmpeg's own container handling and reports unprobed.
+    let in_band_captions = if !is_hls_playlist_input(video_input.path)
+        && video_input
+            .demuxer
+            .unwrap_or_else(|| local_mux_input_demuxer(video_input.path))
+            == "mpegts"
+    {
+        crate::manifest_caption_probe::in_band_captions(video_input.path).await
+    } else {
+        crate::manifest_caption_probe::InBandCaptionFact::unprobed()
+    };
+
     tracing::debug!(
         output = %output_label.display(),
         output_container = ?output_container,
+        in_band_captions = %in_band_captions,
         "starting FFmpeg manifest mux"
     );
     let mut command = tokio::process::Command::new(ffmpeg);

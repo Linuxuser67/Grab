@@ -36,10 +36,14 @@ chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 broadcast-hls = "=0.11.1"
 # Profile presets for broadcast-hls's non-exhaustive Limits (0.11+).
 broadcast-core = "=0.1.2"
+# Findings sink for transmux's caption detector (0.2.2 is already in the
+# lock through transmux, so this adds no new crate).
+broadcast-bitstream = { version = "=0.2.2", default-features = false }
 # Preserve HLS fMP4 subtitle sample entries (wvtt/stpp) when embedding in MP4.
 isobmff = { version = "=0.2.3", default-features = false, features = ["std"] }
 # sample-aes: HLS SAMPLE-AES sample transforms (Apple HLS-native DRM).
-transmux = { version = "=0.35.4", default-features = false, features = ["sample-aes"] }
+# captions: ATSC A/53 in-band caption detection in a video track.
+transmux = { version = "=0.35.4", default-features = false, features = ["captions", "sample-aes"] }
 # Parse ISO BMFF box trees for structural validation of native fMP4 resources.
 mp4box = { version = "=0.14.0", default-features = false }
 # DASH MPD parsing; the same crate family as broadcast-hls, exact-pinned.

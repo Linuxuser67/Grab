@@ -657,6 +657,25 @@ fn copy_remuxed_file_into(
     destination
         .sync_all()
         .map_err(|error| format!("Could not flush the owned MP4 output part: {error}"))?;
+    sync_remux_output_directory(output)?;
+    Ok(())
+}
+
+/// Flush the directory a remuxed output was copied into, so the replaced part
+/// is durable before the download is reported as delivered.
+fn sync_remux_output_directory(output: &Path) -> Result<(), String> {
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    #[cfg(unix)]
+    {
+        File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| format!("Could not flush the MP4 output directory: {error}"))?;
+    }
+    #[cfg(not(unix))]
+    let _ = parent;
     Ok(())
 }
 

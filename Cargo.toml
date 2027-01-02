@@ -72,6 +72,8 @@ sha2 = "0.11.3"
 hmac = "0.13"
 # Wipe pairing secrets and login passwords from memory once they are no longer used.
 zeroize = { version = "1", features = ["alloc"] }
+# Constant-time comparison of clear manifest key bytes (already in the lock).
+subtle = "2"
 tokio = { version = "~1.55.0", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "fs", "io-util", "macros", "net", "process"] }
 futures-util = "0.3.34"
 # Stream items of the dual-client manifest fetchers (already a transitive dep).

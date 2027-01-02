@@ -51,6 +51,12 @@ impl KeyId {
     pub(crate) fn is_unknown(&self) -> bool {
         bool::from(self.0.ct_eq(&Self::UNKNOWN.0))
     }
+
+    /// The key id in lowercase hex, the way a playlist spells it. A key id is
+    /// public, so naming it in an error or a plan summary leaks nothing.
+    pub(crate) fn to_hex(self) -> String {
+        hex_string(&self.0)
+    }
 }
 
 impl fmt::Debug for KeyId {

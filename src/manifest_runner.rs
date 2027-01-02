@@ -439,7 +439,14 @@ fn ffmpeg_rejected_input(log: &str) -> bool {
 
 /// Classify a failed FFmpeg pass: unsupported source media falls back to yt-dlp,
 /// while local output/storage failures remain terminal and preserve staged inputs.
-fn mux_failure_error(log: &str) -> ManifestRunError {
+///
+/// A staged MPEG-TS input whose demuxer reported content loss explains the
+/// failure better than FFmpeg's last line, so it gets its own error class
+/// instead of the generic `FFmpeg could not mux the stream`.
+fn mux_failure_error(
+    log: &str,
+    ts_damage: &[crate::manifest_ts_damage::TsDamageSummary],
+) -> ManifestRunError {
     if ffmpeg_log_indicates_storage_full(log) {
         return ManifestRunError::Failed(
             "Not enough free disk space to finalize this stream".to_string(),
@@ -449,6 +456,12 @@ fn mux_failure_error(log: &str) -> ManifestRunError {
         return ManifestRunError::Unsupported(
             "FFmpeg could not demux the selected stream".to_string(),
         );
+    }
+    if let Some(damage) = ts_damage
+        .iter()
+        .find(|damage| damage.explains_mux_failure())
+    {
+        return ManifestRunError::DamagedTs(damage.message());
     }
 
     let detail = log
@@ -482,6 +495,9 @@ pub(crate) enum ManifestRunError {
     UnsupportedSubtitleMux(String),
     Retryable(String),
     Failed(String),
+    /// The staged MPEG-TS input is damaged; the message carries the
+    /// demuxer's classification of what was lost.
+    DamagedTs(String),
 }
 
 impl fmt::Display for ManifestRunError {
@@ -490,7 +506,8 @@ impl fmt::Display for ManifestRunError {
             Self::Unsupported(message)
             | Self::UnsupportedSubtitleMux(message)
             | Self::Retryable(message)
-            | Self::Failed(message) => message,
+            | Self::Failed(message)
+            | Self::DamagedTs(message) => message,
         };
         formatter.write_str(message)
     }
@@ -539,7 +556,7 @@ impl ManifestRunError {
                 EngineMsg::ManifestFallback(error)
             }
             Self::Retryable(error) => EngineMsg::ManifestRetryable(error),
-            Self::Failed(error) => EngineMsg::Failed(error),
+            Self::Failed(error) | Self::DamagedTs(error) => EngineMsg::Failed(error),
         }
     }
 }
@@ -8322,6 +8339,23 @@ async fn run_ffmpeg_with_offsets_timeout(
             return Err(ManifestRunError::Failed(defect.message()));
         }
     }
+    // A damaged MPEG-TS input otherwise surfaces only as the generic
+    // "FFmpeg could not mux the stream". Collect what the transmux demuxer
+    // reported for the staged inputs, log the classification, and keep it for
+    // the failure classification below.
+    let mut ts_damage = Vec::new();
+    for input in [Some(video_input), audio_input].into_iter().flatten() {
+        if let Some(damage) = crate::manifest_ts_damage::staged_ts_damage(input.path).await {
+            if damage.is_damaged() {
+                tracing::warn!(
+                    input = %input.path.display(),
+                    damage = %damage.classification(),
+                    "the staged MPEG-TS input is damaged"
+                );
+            }
+            ts_damage.push(damage);
+        }
+    }
     let (output_argument, output_container, output_label, overwrite_output, stdout) = match output {
         FfmpegOutput::StagedPath(path) => {
             let container = manifest_output_container(&path)?;
@@ -8633,7 +8667,7 @@ async fn run_ffmpeg_with_offsets_timeout(
                 "The selected subtitle format is not supported by the native finalizer".to_string(),
             ));
         }
-        return Err(mux_failure_error(&log));
+        return Err(mux_failure_error(&log, &ts_damage));
     }
     Ok(ManifestMuxOutcome::Finished)
 }

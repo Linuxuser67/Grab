@@ -41,8 +41,14 @@
 use std::fmt;
 
 use broadcast_core::cenc::CencScheme;
-use isobmff::cenc::KEY_LEN;
-use transmux::cenc_decrypt::KeyMap;
+use broadcast_core::stage::{Instant, Stage};
+use isobmff::BoxIter;
+use isobmff::cenc::{KEY_LEN, ProtectionSystemSpecificHeaderBox};
+use transmux::cenc_decrypt::{CencDecryptStage, KeyMap};
+use transmux::ir::DemuxEvent;
+use transmux::mp4_demux::{Mp4Demux, Mp4DemuxConfig, Mp4Input};
+use transmux::mux_stage::{MuxInput, MuxOutput};
+use transmux::{CmafMuxStage, FragmentCut, TrackProtection};
 
 use crate::manifest_keys::{KeyId, ParsedKey};
 
@@ -188,8 +194,91 @@ pub(crate) enum CencError {
 /// segment itself is [`CencError::InitSegment`]; a scheme this path cannot
 /// open is [`CencError::UnsupportedScheme`].
 pub(crate) fn encrypted_stream_facts(init_segment: &[u8]) -> Result<CencPlanFact, CencError> {
-    let _ = init_segment;
-    unimplemented!("encrypted_stream_facts")
+    let tracks = protected_tracks(init_segment)?;
+    if tracks.is_empty() {
+        return Ok(CencPlanFact::Clear);
+    }
+    let mut key_systems = Vec::new();
+    collect_key_systems(init_segment, &mut key_systems)?;
+    Ok(CencPlanFact::Encrypted(CencEncryption {
+        tracks,
+        key_systems,
+    }))
+}
+
+fn mp4_limits() -> isobmff::Limits {
+    isobmff::Limits::for_profile(broadcast_core::Profile::Server)
+}
+
+/// The protected tracks an init segment declares, in track order.
+fn protected_tracks(init_segment: &[u8]) -> Result<Vec<CencTrackProtection>, CencError> {
+    let mut demux = Mp4Demux::sequential(
+        Mp4DemuxConfig::new(mp4_limits())
+            .with_total_len(Some(u64::try_from(init_segment.len()).unwrap_or(u64::MAX))),
+    );
+    demux
+        .feed(Mp4Input::Next(init_segment), Instant::ZERO)
+        .map_err(|error| CencError::InitSegment(error.to_string()))?;
+    demux
+        .finish()
+        .map_err(|error| CencError::InitSegment(error.to_string()))?;
+    let mut tracks = Vec::new();
+    while let Some(event) = demux.poll() {
+        let DemuxEvent::TrackAdded(spec) = event else {
+            continue;
+        };
+        if let Some(unrecognised) = &spec.unrecognised_protection {
+            return Err(CencError::UnsupportedScheme {
+                track_id: spec.track_id.value(),
+                scheme: String::from_utf8_lossy(&unrecognised.scheme_type).into_owned(),
+            });
+        }
+        let Some(protection) = &spec.protection else {
+            continue;
+        };
+        tracks.push(track_protection(spec.track_id.value(), protection));
+    }
+    Ok(tracks)
+}
+
+/// What one track's `tenc` states: its default KID (unless it protects nothing
+/// by default) and its pattern, for the schemes that carry one.
+fn track_protection(track_id: u32, protection: &TrackProtection) -> CencTrackProtection {
+    let key_id = (protection.tenc.default_is_protected != 0)
+        .then(|| KeyId::from_bytes(protection.tenc.default_kid));
+    let crypt = protection.tenc.default_crypt_byte_block;
+    let skip = protection.tenc.default_skip_byte_block;
+    CencTrackProtection {
+        track_id,
+        scheme: protection.scheme,
+        key_id,
+        pattern: (crypt != 0).then_some((crypt, skip)),
+    }
+}
+
+/// Collect the `pssh` boxes an init segment carries, wherever one can legally
+/// sit: top level, or inside the `moov` tree.
+fn collect_key_systems(bytes: &[u8], out: &mut Vec<CencKeySystem>) -> Result<(), CencError> {
+    for item in BoxIter::new(bytes) {
+        let item = item.map_err(|error| CencError::InitSegment(error.to_string()))?;
+        match &item.four_cc() {
+            b"pssh" => {
+                let pssh = ProtectionSystemSpecificHeaderBox::parse_box(item.bytes)
+                    .map_err(|error| CencError::InitSegment(error.to_string()))?;
+                out.push(CencKeySystem {
+                    system_id: pssh.system_id,
+                    key_ids: pssh
+                        .kids
+                        .iter()
+                        .map(|kid| KeyId::from_bytes(*kid))
+                        .collect(),
+                });
+            }
+            b"moov" | b"trak" | b"mdia" => collect_key_systems(item.body, out)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Pair the keys the user supplied with the key ids the stream names.
@@ -208,8 +297,39 @@ pub(crate) fn key_map_for(
     encryption: &CencEncryption,
     keys: &[ParsedKey],
 ) -> Result<KeyMap, CencError> {
-    let _ = (encryption, keys);
-    unimplemented!("key_map_for")
+    let wanted = encryption.key_ids();
+    let mut map = KeyMap::new();
+    let mut untagged = Vec::new();
+    for parsed in keys {
+        if parsed.key_id.is_unknown() {
+            untagged.push(parsed);
+            continue;
+        }
+        map.insert(*parsed.key_id.as_bytes(), *parsed.key.as_bytes());
+    }
+    for parsed in untagged {
+        // A key written without a key id opens the one KID the stream names;
+        // the all-zero key id is a real key id, so honour it when the stream
+        // asks for it. Anything else leaves the key with nowhere to go.
+        let target = match wanted.as_slice() {
+            [only] => *only,
+            _ if wanted.iter().any(|key_id| key_id.is_unknown()) => KeyId::UNKNOWN,
+            _ => {
+                return Err(CencError::AmbiguousKey {
+                    key_ids: wanted.len(),
+                });
+            }
+        };
+        map.insert(*target.as_bytes(), *parsed.key.as_bytes());
+    }
+    for key_id in &wanted {
+        if map.get(key_id.as_bytes()).is_none() {
+            return Err(CencError::KeyUnavailable {
+                kid: key_id.to_hex(),
+            });
+        }
+    }
+    Ok(map)
 }
 
 /// Decrypt one downloaded fMP4 segment into a clear segment.
@@ -231,8 +351,135 @@ pub(crate) fn decrypt_segment(
     media_segment: &[u8],
     keys: &[ParsedKey],
 ) -> Result<Vec<u8>, CencError> {
-    let _ = (init_segment, media_segment, keys);
-    unimplemented!("decrypt_segment")
+    let mut input = Vec::with_capacity(init_segment.len() + media_segment.len());
+    input.extend_from_slice(init_segment);
+    input.extend_from_slice(media_segment);
+
+    let encryption = match encrypted_stream_facts(init_segment)? {
+        CencPlanFact::Clear => return Ok(input),
+        CencPlanFact::Encrypted(encryption) => encryption,
+    };
+    let key_map = key_map_for(&encryption, keys)?;
+
+    let limits = mp4_limits();
+    let mut demux = Mp4Demux::sequential(
+        Mp4DemuxConfig::new(limits)
+            .with_total_len(Some(u64::try_from(input.len()).unwrap_or(u64::MAX))),
+    );
+    demux
+        .feed(Mp4Input::Next(&input), Instant::ZERO)
+        .map_err(damaged)?;
+    demux.finish().map_err(damaged)?;
+    let movie_timescale = demux
+        .movie_timescale()
+        .ok_or_else(|| CencError::Decrypt("the segment states no movie timescale".to_string()))?;
+
+    let mut decrypt = CencDecryptStage::new(key_map, CENC_MAX_PENDING_BYTES);
+    let mut mux = CmafMuxStage::new(movie_timescale, FragmentCut::OnFlush, 1, limits);
+    let mut replay = Vec::new();
+    while let Some(event) = demux.poll() {
+        if let Some(input) = segment_input(event)? {
+            replay.push(input);
+        }
+    }
+    // Announce every track before the first sample: the clear-segment muxer
+    // fixes its track set when it writes its first fragment.
+    let (tracks, samples): (Vec<MuxInput>, Vec<MuxInput>) = replay
+        .into_iter()
+        .partition(|input| matches!(input, MuxInput::Track(_)));
+    for input in tracks.into_iter().chain(samples) {
+        decrypt
+            .feed(input, Instant::ZERO)
+            .map_err(decrypt_failure)?;
+        drain(&mut decrypt, &mut mux)?;
+    }
+    decrypt.finish().map_err(decrypt_failure)?;
+    drain(&mut decrypt, &mut mux)?;
+    mux.finish().map_err(damaged)?;
+
+    let mut clear = Vec::with_capacity(input.len());
+    while let Some(output) = mux.poll() {
+        match output {
+            MuxOutput::Init(chunk) | MuxOutput::Bytes(chunk) => clear.extend_from_slice(&chunk),
+            MuxOutput::Segment(segment) => clear.extend_from_slice(&segment.bytes),
+            _ => {
+                return Err(CencError::Decrypt(
+                    "the clear segment muxer emitted an unexpected output".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(clear)
+}
+
+/// One demuxed event as the decrypt stage takes it: a track with its
+/// protection still on (the stage clears it), or a sample still protected.
+/// `None` is an event the replay has nothing to do with, such as the demuxer's
+/// own track-resolution notice.
+///
+/// # Errors
+///
+/// A segment whose track set changes, or that lost data, cannot be replayed as
+/// one clear segment: it is [`CencError::Decrypt`] rather than a silently
+/// truncated output.
+fn segment_input(event: DemuxEvent) -> Result<Option<MuxInput>, CencError> {
+    match event {
+        DemuxEvent::TrackAdded(spec) | DemuxEvent::TrackUpdated(spec) => {
+            Ok(Some(MuxInput::Track(Box::new(spec))))
+        }
+        DemuxEvent::Sample {
+            track_id, sample, ..
+        } => Ok(Some(MuxInput::Sample {
+            track: track_id,
+            sample,
+        })),
+        DemuxEvent::Discontinuity { track, .. } => Ok(Some(MuxInput::Discontinuity { track })),
+        DemuxEvent::TrackRemoved { track_id, .. } => Err(CencError::Decrypt(format!(
+            "the segment drops track {} mid-stream",
+            track_id.value()
+        ))),
+        DemuxEvent::TrackAbandoned { reason, .. } => Err(CencError::Decrypt(format!(
+            "the segment abandons a track: {reason:?}"
+        ))),
+        DemuxEvent::Damage(damage) => Err(CencError::Decrypt(format!(
+            "the segment carries damaged BMFF data: {damage:?}"
+        ))),
+        DemuxEvent::InputDegraded { kind, .. } => Err(CencError::Decrypt(format!(
+            "the segment was degraded while demuxing: {kind:?}"
+        ))),
+        DemuxEvent::DamagedSpan {
+            offset,
+            dropped_bytes,
+            ..
+        } => Err(CencError::Decrypt(format!(
+            "the segment dropped {dropped_bytes} damaged bytes at offset {offset}"
+        ))),
+        _ => Ok(None),
+    }
+}
+
+/// Hand every decrypted input the stage has ready to the clear-segment muxer.
+fn drain(decrypt: &mut CencDecryptStage, mux: &mut CmafMuxStage) -> Result<(), CencError> {
+    while let Some(input) = decrypt.poll() {
+        mux.feed(input, Instant::ZERO).map_err(damaged)?;
+    }
+    Ok(())
+}
+
+/// A demux or mux failure on the segment itself.
+fn damaged(error: transmux::Error) -> CencError {
+    CencError::Decrypt(error.to_string())
+}
+
+/// A decrypt-stage failure: a sample whose key the map lacks is the missing-key
+/// failure the caller must report, everything else is the segment's.
+fn decrypt_failure(error: transmux::Error) -> CencError {
+    match error {
+        transmux::Error::CencKeyNotFound { kid, .. } => CencError::KeyUnavailable {
+            kid: KeyId::from_bytes(kid).to_hex(),
+        },
+        other => CencError::Decrypt(other.to_string()),
+    }
 }
 
 #[cfg(test)]

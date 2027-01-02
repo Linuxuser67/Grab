@@ -7514,7 +7514,6 @@ async fn fetch_hls_resource_to_writer(
     }
 }
 /// What an fMP4 track's init segment states about its protection.
-#[expect(dead_code, reason = "the intake stub reports no protected stream")]
 enum CencInit {
     /// The stream is clear: its media segments are appended as fetched.
     Clear,
@@ -7541,6 +7540,15 @@ struct CencSegmentIntake<'a> {
     init_filename: String,
     /// What the init segment states, once it is staged.
     init: Option<CencInit>,
+    /// The init segment as the stream published it, held for the life of the
+    /// track: every media segment is decrypted against it, even after the
+    /// staged copy has been replaced with the clear one.
+    published_init: Option<Vec<u8>>,
+    /// Whether the clear init the decryptor produced has already replaced the
+    /// staged init segment, which is what lets that segment be appended.
+    clear_init_published: bool,
+    /// The media segments already decrypted in place.
+    decrypted: std::collections::BTreeSet<usize>,
 }
 
 impl<'a> CencSegmentIntake<'a> {
@@ -7554,31 +7562,147 @@ impl<'a> CencSegmentIntake<'a> {
             init_index,
             init_filename,
             init: None,
+            published_init: None,
+            clear_init_published: false,
+            decrypted: std::collections::BTreeSet::new(),
         }
     }
 
+    /// Whether the init segment states that the media is protected.
+    fn protected(&self) -> bool {
+        matches!(self.init, Some(CencInit::Encrypted))
+    }
+
     /// Read the staged init segment and record whether the stream is protected.
+    ///
+    /// An init segment this path cannot read states nothing about protection, so
+    /// the stream keeps downloading exactly as it did before clear keys existed.
     async fn inspect_init(&mut self, directory: &Path) -> Result<(), ManifestRunError> {
-        let _ = (self.keys, &self.init_filename, directory);
-        self.init = Some(CencInit::Clear);
+        let bytes = tokio::fs::read(directory.join(&self.init_filename))
+            .await
+            .map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not read the staged fMP4 init segment: {error}"
+                ))
+            })?;
+        let init = match crate::manifest_cenc::encrypted_stream_facts(&bytes) {
+            Ok(crate::manifest_cenc::CencPlanFact::Encrypted(_)) => CencInit::Encrypted,
+            Ok(crate::manifest_cenc::CencPlanFact::Clear) | Err(_) => CencInit::Clear,
+        };
+        self.clear_init_published = !matches!(init, CencInit::Encrypted);
+        if matches!(init, CencInit::Encrypted) {
+            self.published_init = Some(bytes);
+        }
+        self.init = Some(init);
         Ok(())
     }
 
     /// True when the resource at `index` may be appended: the init segment
     /// waits until the clear init it needs has been produced.
     fn init_ready(&self, index: usize) -> bool {
-        index != self.init_index || !matches!(self.init, Some(CencInit::Encrypted))
+        index != self.init_index || !self.protected() || self.clear_init_published
+    }
+
+    /// The staged resource that has to be decrypted before the next append can
+    /// proceed, or `None` when the queue is free to append.
+    ///
+    /// The init segment may only be appended once it is clear, and the clear
+    /// init is what decrypting the first media segment produces, so that
+    /// segment is decrypted before it. From there on a media segment is
+    /// decrypted as it reaches the front of the queue, which keeps the
+    /// decryption order and the append order the same.
+    fn pending_decrypt(
+        &self,
+        next_index: usize,
+        completed: &std::collections::BTreeSet<usize>,
+    ) -> Option<usize> {
+        if !self.protected() {
+            return None;
+        }
+        let staged = |index: &usize| !self.decrypted.contains(index);
+        if next_index == self.init_index {
+            return completed
+                .iter()
+                .copied()
+                .find(|index| *index != self.init_index && staged(index));
+        }
+        (completed.contains(&next_index) && staged(&next_index)).then_some(next_index)
     }
 
     /// Decrypt one staged media segment in place, before it is appended.
+    ///
+    /// The staged bytes are replaced with the clear segment the decryptor
+    /// produces, and the clear init that comes with it replaces the staged init
+    /// segment once. Any failure — a key id the supplied keys do not open
+    /// above all — keeps the actionable CENC message, which names the key id
+    /// and never a key byte.
     async fn decrypt_staged_segment(
         &mut self,
         directory: &Path,
+        index: usize,
         filename: &str,
     ) -> Result<(), ManifestRunError> {
-        let _ = (self.keys, &self.init_filename, directory, filename);
+        if self.init.is_none() {
+            // A track resumed past its init segment never sees it fetched: what
+            // is staged now is what states whether the media is protected.
+            self.inspect_init(directory).await?;
+        }
+        let Some(init) = self.published_init.clone() else {
+            self.decrypted.insert(index);
+            return Ok(());
+        };
+        let staged = tokio::fs::read(directory.join(filename))
+            .await
+            .map_err(|error| {
+                ManifestRunError::Failed(format!(
+                    "Could not read the staged fMP4 media segment: {error}"
+                ))
+            })?;
+        let clear = crate::manifest_cenc::decrypt_segment(&init, &staged, self.keys)
+            .map_err(|error| ManifestRunError::Failed(error.to_string()))?;
+        let (clear_init, clear_media) = split_clear_fmp4(&clear).ok_or_else(|| {
+            ManifestRunError::Failed(
+                "Could not find the clear init segment the fMP4 decryptor produced".to_string(),
+            )
+        })?;
+        if !self.clear_init_published {
+            publish_clear_staged_file(directory, &self.init_filename, &clear_init).await?;
+            self.clear_init_published = true;
+        }
+        publish_clear_staged_file(directory, filename, &clear_media).await?;
+        self.decrypted.insert(index);
         Ok(())
     }
+}
+
+/// Split the bytes a clear-key decrypt produces into the init segment
+/// (`ftyp` + `moov`) they open with and the media segment that follows it.
+fn split_clear_fmp4(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    for item in isobmff::BoxIter::new(bytes) {
+        let item = item.ok()?;
+        if item.four_cc() == *b"moov" {
+            return Some((bytes[..item.end].to_vec(), bytes[item.end..].to_vec()));
+        }
+    }
+    None
+}
+
+/// Atomically replace one staged segment with its clear bytes, publishing
+/// through a temporary name no resource of the track uses.
+async fn publish_clear_staged_file(
+    directory: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<(), ManifestRunError> {
+    crate::staged_file::write_staged_file_atomic(
+        directory,
+        &format!(".{filename}.clear"),
+        filename,
+        bytes,
+        crate::staged_file::StagedPublish::Replace,
+    )
+    .await
+    .map_err(ManifestRunError::Failed)
 }
 
 struct ManifestOrderedTrackTransfer<'a> {
@@ -7709,30 +7833,38 @@ async fn fetch_and_write_ordered_track(
                     _ = &mut *abort => break Ok(false),
                     result = fetches.next() => match result {
                         Some(Ok(index)) => {
-                            // CENC: the init segment is read first, and every
-                            // media segment is decrypted before it can be
-                            // appended, so no checkpoint publishes ciphertext.
-                            if let Some(intake) = cenc.as_mut() {
-                                let settled = if index == intake.init_index {
-                                    intake.inspect_init(directory).await
-                                } else {
-                                    intake
-                                        .decrypt_staged_segment(directory, &resource_names[index])
-                                        .await
-                                };
-                                if let Err(error) = settled {
-                                    break 'window Err(error);
-                                }
+                            // CENC: the init segment states whether the media is
+                            // protected, and it is read as soon as it is staged.
+                            if let Some(intake) = cenc.as_mut()
+                                && index == intake.init_index
+                                && let Err(error) = intake.inspect_init(directory).await
+                            {
+                                break 'window Err(error);
                             }
                             completed.insert(index);
                             loop {
+                                // CENC: nothing is appended until it is clear.
                                 // The init segment waits for the clear init the
-                                // decryptor produces out of the first segment.
-                                if cenc
-                                    .as_ref()
-                                    .is_some_and(|intake| !intake.init_ready(next_resource_index))
-                                {
-                                    break;
+                                // decryptor writes out of the first media
+                                // segment, and every media segment is decrypted
+                                // in place as it reaches the front of the queue,
+                                // so no checkpoint publishes ciphertext.
+                                if let Some(intake) = cenc.as_mut() {
+                                    let target =
+                                        intake.pending_decrypt(next_resource_index, &completed);
+                                    if let Some(target) = target {
+                                        let filename = resource_names[target].clone();
+                                        if let Err(error) = intake
+                                            .decrypt_staged_segment(directory, target, &filename)
+                                            .await
+                                        {
+                                            break 'window Err(error);
+                                        }
+                                        continue;
+                                    }
+                                    if !intake.init_ready(next_resource_index) {
+                                        break;
+                                    }
                                 }
                                 if !completed.remove(&next_resource_index) {
                                     break;

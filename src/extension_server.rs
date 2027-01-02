@@ -1885,7 +1885,6 @@ fn validated_captions(raw: Vec<serde_json::Value>, generation_at_add: u64) -> Ve
 }
 
 /// Upper bound on clear content keys one handoff may carry.
-#[expect(dead_code, reason = "the key stub does not bound the list yet")]
 const MAX_CLEAR_KEYS: usize = 32;
 
 /// Validate the clear content keys a handoff carries.
@@ -1897,8 +1896,26 @@ const MAX_CLEAR_KEYS: usize = 32;
 /// key, and key material never reaches a log, so no entry is echoed in a
 /// warning. Over-cap lists truncate to `MAX_CLEAR_KEYS`.
 fn validated_clear_keys(raw: Vec<serde_json::Value>) -> Vec<crate::manifest_keys::ParsedKey> {
-    let _ = raw;
-    Vec::new()
+    let mut keys = Vec::new();
+    for entry in raw.into_iter().take(MAX_CLEAR_KEYS) {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        // A key handed over without a key id keeps the untagged spelling the
+        // shared key model gives the single-KID shortcut.
+        let Some(key) = entry.get("key").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let spelling = match entry.get("kid").and_then(serde_json::Value::as_str) {
+            Some(kid) => format!("{kid}:{key}"),
+            None => key.to_owned(),
+        };
+        let Ok(parsed) = crate::manifest_keys::parse_user_key(&spelling) else {
+            continue;
+        };
+        keys.push(parsed);
+    }
+    keys
 }
 
 /// One canonical URL and the clear content keys its handoff carried.

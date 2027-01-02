@@ -8241,6 +8241,14 @@ async fn run_ffmpeg_with_offsets_timeout(
     output: FfmpegOutput,
     abort: &mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 ) -> Result<ManifestMuxOutcome, ManifestRunError> {
+    // A structurally broken fMP4 input reaches FFmpeg as "invalid data found
+    // when processing input", which names neither the box nor the fault.
+    // Validate the staged inputs first so the failure reports the structure.
+    for input in [Some(video_input), audio_input].into_iter().flatten() {
+        if let Some(defect) = crate::fmp4_validate::staged_fmp4_defect(input.path).await {
+            return Err(ManifestRunError::Failed(defect.message()));
+        }
+    }
     let (output_argument, output_container, output_label, overwrite_output, stdout) = match output {
         FfmpegOutput::StagedPath(path) => {
             let container = manifest_output_container(&path)?;

@@ -24,6 +24,7 @@ mod engine_msg;
 mod event_nonce;
 mod extension_server;
 mod file_names;
+mod fmp4_validate;
 mod inline_add;
 mod inline_gallery;
 mod install_help;

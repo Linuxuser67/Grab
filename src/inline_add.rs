@@ -6420,8 +6420,9 @@ fn make_gallery_picker_opener(
         abort_enumeration(&step2);
         let my_gen = step2.enumerate_gen.get();
         let enumeration_started = std::time::Instant::now();
-        // Disable the button and show a loading label while enumerating;
-        // the picker replaces it on success.
+        // Disable the button and show a loading label while enumerating; the
+        // picker page carries its own "Finding files…" indicator, so the
+        // button never swaps in a second spinner.
         let loading_label = gettext("Loading…");
         let orig_label = step2.select_files_btn.label().unwrap_or_default();
         step2.select_files_btn.set_sensitive(false);
@@ -6429,20 +6430,9 @@ fn make_gallery_picker_opener(
         step2
             .select_files_btn
             .update_property(&[gtk4::accessible::Property::Label(&loading_label)]);
+        let step3 = step2.clone();
         step2.select_files_spinner.stop();
         step2.select_files_spinner.set_visible(false);
-        let step3 = step2.clone();
-        let spinner_step = Rc::downgrade(&step3);
-        glib::timeout_add_local_once(Duration::from_secs(3), move || {
-            if let Some(step) = spinner_step.upgrade()
-                && step.enumerate_gen.get() == my_gen
-                && !step.select_files_btn.is_sensitive()
-                && step.select_files_btn.is_visible()
-            {
-                step.select_files_spinner.set_visible(true);
-                step.select_files_spinner.start();
-            }
-        });
         let nav3 = nav2.clone();
         let manager3 = manager2.clone();
         let dest3 = dest2.clone();

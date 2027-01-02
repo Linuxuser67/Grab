@@ -45,7 +45,10 @@
 #![allow(dead_code)]
 
 use isobmff::cenc::KEY_LEN;
-use transmux::sample_aes::BLOCK_LEN;
+use transmux::sample_aes::{
+    AUDIO_CLEAR_LEADER_LEN, BLOCK_LEN, H264_MIN_ENCRYPTED_NAL_LEN, aac_decrypt_frame,
+    ac3_decrypt_frame, eac3_decrypt_frame, h264_decrypt_nal, h264_nal_is_encrypted,
+};
 
 /// Mask selecting H.264's 5-bit `nal_unit_type` from the NAL header byte.
 const H264_NAL_TYPE_MASK: u8 = 0x1f;
@@ -59,7 +62,7 @@ pub(crate) enum SampleAesStream {
     /// code, emulation-prevention bytes still present.
     ///
     /// Encryptable NALs are coded slices of a non-IDR (type 1) or an IDR
-    /// (type 5) picture longer than 48 bytes.
+    /// (type 5) picture longer than [`H264_MIN_ENCRYPTED_NAL_LEN`] bytes.
     H264,
     /// One AAC frame with its ADTS header.
     Aac,
@@ -79,15 +82,77 @@ pub(crate) enum SampleAesStream {
 /// # Errors
 ///
 /// A human-readable reason when `sample` does not match the stream's
-/// SAMPLE-AES pattern.
+/// SAMPLE-AES pattern — the clear leader fails to parse or names a stream the
+/// pattern does not encrypt, an encrypted region is truncated, or an E-AC-3
+/// frame is not a clean run of syncframes. Errors carry no payload bytes: a
+/// wrong key or IV cannot be detected from the ciphertext alone, so only the
+/// clear-prefix checks above are reported.
 pub(crate) fn decrypt_sample(
     stream: SampleAesStream,
     key: &[u8; KEY_LEN],
     iv: &[u8; BLOCK_LEN],
     sample: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let _ = (stream, key, iv, sample);
-    Err("SAMPLE-AES sample decryption is not implemented yet".to_string())
+    match stream {
+        SampleAesStream::H264 => decrypt_h264(key, iv, sample),
+        SampleAesStream::Aac => decrypt_aac(key, iv, sample),
+        SampleAesStream::Ac3 => decrypt_ac3(key, iv, sample),
+        SampleAesStream::Eac3 => decrypt_eac3(key, iv, sample),
+    }
+}
+
+/// Decrypt an H.264 sample: the clear leader is the NAL header plus 31 bytes,
+/// after which the 16-byte-block / up-to-144-byte-clear pattern applies.
+fn decrypt_h264(key: &[u8; KEY_LEN], iv: &[u8; BLOCK_LEN], nal: &[u8]) -> Result<Vec<u8>, String> {
+    if !h264_nal_is_encrypted(nal) {
+        return Err(format!(
+            "SAMPLE-AES H.264 sample is not an encrypted slice NAL: NAL type {nal_type}, \
+             {len} bytes (the pattern covers type 1 or 5 longer than \
+             {H264_MIN_ENCRYPTED_NAL_LEN} bytes)",
+            nal_type = nal.first().map_or(0, |byte| byte & H264_NAL_TYPE_MASK),
+            len = nal.len(),
+        ));
+    }
+    Ok(h264_decrypt_nal(key, iv, nal))
+}
+
+/// Decrypt an AAC sample: ADTS header plus a 16-byte clear leader, then
+/// 16-byte CBC blocks. The ADTS header is read in the clear, so a sample that
+/// does not start with a valid one is rejected rather than returned as is.
+fn decrypt_aac(key: &[u8; KEY_LEN], iv: &[u8; BLOCK_LEN], frame: &[u8]) -> Result<Vec<u8>, String> {
+    aac_decrypt_frame(key, iv, frame)
+        .map_err(|error| format!("SAMPLE-AES AAC sample: ADTS header: {error}"))
+}
+
+/// Decrypt an AC-3 sample: a 16-byte clear leader, then 16-byte CBC blocks.
+/// The leader holds the sync word, so its absence means the sample is not the
+/// AC-3 frame this pattern covers.
+fn decrypt_ac3(key: &[u8; KEY_LEN], iv: &[u8; BLOCK_LEN], frame: &[u8]) -> Result<Vec<u8>, String> {
+    if frame.get(..2) != Some(AC3_SYNC_WORD.as_slice()) {
+        return Err(format!(
+            "SAMPLE-AES AC-3 sample: clear leader does not start with the 0x0B77 sync word \
+             ({} bytes)",
+            frame.len()
+        ));
+    }
+    if frame.len() < AUDIO_CLEAR_LEADER_LEN + BLOCK_LEN {
+        return Err(format!(
+            "SAMPLE-AES AC-3 sample: {} bytes leaves no 16-byte block after the \
+             {AUDIO_CLEAR_LEADER_LEN}-byte clear leader",
+            frame.len()
+        ));
+    }
+    Ok(ac3_decrypt_frame(key, iv, frame))
+}
+
+/// Decrypt an E-AC-3 frame: every syncframe carries its own 16-byte clear
+/// leader and CBC chain, so the syncframe walk has to cover the whole frame.
+fn decrypt_eac3(
+    key: &[u8; KEY_LEN],
+    iv: &[u8; BLOCK_LEN],
+    frame: &[u8],
+) -> Result<Vec<u8>, String> {
+    eac3_decrypt_frame(key, iv, frame).map_err(|error| format!("SAMPLE-AES E-AC-3 sample: {error}"))
 }
 
 #[cfg(test)]

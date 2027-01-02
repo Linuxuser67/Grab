@@ -543,9 +543,12 @@ fn append_progressive_bytes(
 }
 
 /// Write a patch a progressive remux places at an absolute output offset.
+///
+/// A patch may extend past the append cursor, and the append cursor has to
+/// follow it: a later append must never land on top of the patched bytes.
 fn patch_progressive_bytes(
     output: &mut NamedTempFile,
-    _append_offset: &mut u64,
+    append_offset: &mut u64,
     offset: u64,
     bytes: &[u8],
 ) -> Result<(), String> {
@@ -553,6 +556,12 @@ fn patch_progressive_bytes(
     file.seek(SeekFrom::Start(offset))
         .and_then(|_| file.write_all(bytes))
         .map_err(|error| format!("Could not place remuxed MP4 bytes: {error}"))?;
+    let patched_end = offset
+        .checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+        .ok_or_else(|| "Remuxed MP4 output offset overflowed".to_string())?;
+    if patched_end > *append_offset {
+        *append_offset = patched_end;
+    }
     Ok(())
 }
 
@@ -586,15 +595,22 @@ fn drain_progressive(
 /// publish is a rename, which needs the same filesystem, or when no staging
 /// directory is known.
 fn progressive_scratch_file(
-    _staging: Option<&Path>,
+    staging: Option<&Path>,
     output: &Path,
-    _publish_copies: bool,
+    publish_copies: bool,
     prefix: &str,
 ) -> Result<NamedTempFile, String> {
-    let parent = output
+    let destination_parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    // A publish that copies into an already-opened output handle does not need
+    // the scratch file on the output's filesystem, so the scratch stays in the
+    // app's private staging directory instead of the download directory.
+    let parent = match staging {
+        Some(staging) if publish_copies => staging,
+        _ => destination_parent,
+    };
     tempfile::Builder::new()
         .prefix(prefix)
         .suffix(".mp4")

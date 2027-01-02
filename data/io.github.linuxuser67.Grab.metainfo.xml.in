@@ -58,6 +58,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="6.7.5~beta.12" type="development" date="2027-01-02">
+      <description>
+        <ul>
+          <li>fMP4 WebVTT subtitle renditions are remuxed into the MP4 container instead of being dropped, and subtitle mux failures caused by invalid header parameters retry without captions.</li>
+          <li>HLS MP4 output accepts the wider sample-entry allowlist FFmpeg's muxer also writes (vvc1/vvi1/vp08 video; ac-4/dtsc/dtsh/dtsl/dtse/mhm1 audio), so more HLS variants finalize as MP4 instead of falling back to Matroska.</li>
+          <li>The gallery picker reports preparation until the downloader starts and shows delayed inline loading feedback; queued downloads pin their extractor when following a dispatch, and selected picker rows download by item URL.</li>
+        </ul>
+      </description>
+    </release>
     <release version="6.7.5~beta.11" type="development" date="2027-01-01">
       <description>
         <ul>

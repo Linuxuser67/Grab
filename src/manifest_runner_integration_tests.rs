@@ -9553,6 +9553,85 @@ async fn first_packet_pts_probe_uses_the_plumbed_demuxer_for_part_files() {
     );
 }
 
+/// The first video packet's PTS as the FFprobe oracle reports it — the value
+/// the transport-stream probe has to keep returning.
+fn ffprobe_first_video_pts_oracle(input: &Path) -> f64 {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "mpegts",
+            "-select_streams",
+            "v:0",
+            "-show_packets",
+            "-show_entries",
+            "packet=pts_time",
+            "-read_intervals",
+            "%+#1",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(input)
+        .output()
+        .expect("run the ffprobe timestamp oracle");
+    assert_command_succeeded(&output, "ffprobe timestamp oracle");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+        .expect("the oracle reports a first video packet timestamp")
+}
+
+/// Write a short single-video MPEG-2 transport stream through FFmpeg.
+fn generate_mpeg2_transport_stream(input: &Path) {
+    let output = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=12",
+            "-t",
+            "1",
+            "-c:v",
+            "mpeg2video",
+            "-f",
+            "mpegts",
+        ])
+        .arg(input)
+        .output()
+        .expect("generate the transport stream fixture");
+    assert_command_succeeded(&output, "generate the transport stream fixture");
+}
+
+/// A plain MPEG-TS input is probed from its own transport packets, so no
+/// FFprobe child process is needed to read its first video packet.
+#[tokio::test]
+async fn first_packet_pts_probe_reads_plain_mpegts_without_ffprobe() {
+    if !tools_available() {
+        return;
+    }
+    let root = TempRoot::new("pts-plain-ts");
+    let input = root.path().join("stream.ts");
+    generate_mpeg2_transport_stream(&input);
+    let expected = ffprobe_first_video_pts_oracle(&input);
+    // This FFmpeg path has no FFprobe sibling, so a probe that shells out
+    // cannot report a timestamp at all.
+    let ffmpeg = root.path().join("tools").join("ffmpeg");
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let pts = probe_first_video_pts(&ffmpeg, &input, Some("mpegts"), &mut abort)
+        .await
+        .expect("the probe reads the first video packet from the transport stream");
+    assert!(
+        (pts - expected).abs() < 1e-6,
+        "the probed first video packet PTS must be the FFprobe oracle value: {pts} vs {expected}"
+    );
+}
+
 #[tokio::test]
 async fn resource_request_connect_refused_is_retryable_not_unsupported() {
     // A refused connection is a transient transport failure (e.g. the

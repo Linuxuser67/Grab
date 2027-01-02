@@ -355,22 +355,76 @@ fn is_unsupported_subtitle_mux(error: &ManifestRunError) -> bool {
     matches!(error, ManifestRunError::UnsupportedSubtitleMux(_))
 }
 
+/// FFmpeg mux messages that a rejected subtitle input can produce.
+const SUBTITLE_MUX_FAILURE_SIGNATURES: [&str; 9] = [
+    "matches no streams",
+    "unknown decoder",
+    "decoder not found",
+    "unknown encoder",
+    "encoder not found",
+    "could not find tag for codec",
+    "subtitle codec",
+    "unsupported codec",
+    "codec is not supported",
+];
+
+/// Subtitle codecs and encoders FFmpeg names when it rejects such a stream.
+const SUBTITLE_CODEC_NAMES: [&str; 14] = [
+    "mov_text",
+    "webvtt",
+    "subrip",
+    "srt",
+    "ass",
+    "ssa",
+    "hdmv_pgs_subtitle",
+    "dvd_subtitle",
+    "dvb_subtitle",
+    "eia_608",
+    "arib_caption",
+    "ttml",
+    "tx3g",
+    "microdvd",
+];
+
 /// Detect subtitle-specific FFmpeg mux failures so media can be retried without subtitles.
+///
+/// A signature alone is not enough: `Stream map '' matches no streams.` is also
+/// what FFmpeg prints when an audio or video map fails, so the failing line must
+/// name a subtitle stream or a subtitle codec before the subtitle rendition is
+/// blamed and the real error is replaced by a subtitle-format message.
 fn subtitle_mux_unsupported(log: &str) -> bool {
-    let log = log.to_ascii_lowercase();
-    [
-        "matches no streams",
-        "unknown decoder",
-        "decoder not found",
-        "unknown encoder",
-        "encoder not found",
-        "could not find tag for codec",
-        "subtitle codec",
-        "unsupported codec",
-        "codec is not supported",
-    ]
-    .iter()
-    .any(|needle| log.contains(needle))
+    log.lines().any(|line| {
+        let line = line.to_ascii_lowercase();
+        subtitle_mux_failure_signature(&line) && subtitle_failure_names_a_subtitle_stream(&line)
+    })
+}
+
+/// Whether a line carries one of the FFmpeg mux rejections a missing subtitle can cause.
+fn subtitle_mux_failure_signature(line: &str) -> bool {
+    SUBTITLE_MUX_FAILURE_SIGNATURES
+        .iter()
+        .any(|needle| line.contains(needle))
+}
+
+/// Whether a failing FFmpeg line identifies a subtitle stream: it says
+/// `subtitle`, names a subtitle codec, or quotes a subtitle stream specifier
+/// such as `0:s:0`.
+fn subtitle_failure_names_a_subtitle_stream(line: &str) -> bool {
+    if line.contains("subtitle") {
+        return true;
+    }
+    let names_subtitle_codec = line
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .any(|token| SUBTITLE_CODEC_NAMES.contains(&token));
+    if names_subtitle_codec {
+        return true;
+    }
+    for specifier in line.split('\'').skip(1).step_by(2) {
+        if specifier.split(':').any(|component| component == "s") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether FFmpeg rejected the input presentation rather than its output destination.

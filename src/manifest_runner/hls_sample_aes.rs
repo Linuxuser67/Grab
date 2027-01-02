@@ -384,7 +384,10 @@ mod tests {
         body.extend(std::iter::repeat_n(0x11_u8, 64));
         let nals = h264_nals(&body);
         assert_eq!(nals.len(), 1, "only the long IDR slice is encrypted");
-        assert_eq!(nals[0].0, 9);
-        assert_eq!(nals[0].1, 64);
+        assert_eq!(nals[0].0, 9, "the slice NAL starts at its header byte");
+        assert_eq!(
+            nals[0].1, 65,
+            "the encrypted sample keeps its NAL header and its 64 data bytes"
+        );
     }
 }

@@ -974,6 +974,28 @@ fn loopback_resource_url(base_url: &Url, original: &Url) -> Url {
     url
 }
 
+/// Point every planned segment key at the loopback fixture server: the
+/// download path resolves a key `URI` against the playlist URL, so an
+/// encrypted fixture must name the test server there.
+fn loopback_plan_segment_keys(plan: &mut HlsPlan, base_url: &Url) {
+    let playlist_url = plan.playlist_url.clone();
+    for resource in plan.resources.iter_mut() {
+        let Some(key) = resource.key.as_mut() else {
+            continue;
+        };
+        let Some(uri) = key.uri.clone() else {
+            continue;
+        };
+        let Ok(resolved) = playlist_url.join(&uri) else {
+            continue;
+        };
+        let mut url = base_url.clone();
+        url.set_path(resolved.path());
+        url.set_query(resolved.query());
+        key.uri = Some(url.to_string());
+    }
+}
+
 fn fixture_client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
@@ -4672,7 +4694,7 @@ async fn low_latency_dash_does_not_commit_interrupted_tail_and_refetches_on_resu
 }
 
 #[tokio::test]
-async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
+async fn encrypted_hls_ts_byte_ranges_reach_ffmpeg_decrypted() {
     if !tools_available() {
         return;
     }
@@ -4810,10 +4832,14 @@ async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
             let start = usize::try_from(range.offset).expect("range offset fits usize");
             let length = usize::try_from(range.length).expect("range length fits usize");
             let end = start.checked_add(length).expect("range end fits usize");
-            ciphertext_resource
+            let ciphertext = ciphertext_resource
                 .get(start..end)
                 .expect("source ciphertext contains the requested range")
-                .to_vec()
+                .to_vec();
+            // The download path decrypts a clear-key segment before it is
+            // committed, so what reaches the muxer is plaintext.
+            crate::manifest_runner::hls_decrypt::decrypt_aes128_segment(&KEY, &IV, ciphertext)
+                .expect("decrypt the localized byte-range segment")
         };
         tokio::fs::write(staging.join(&resource.filename), bytes)
             .await
@@ -4835,7 +4861,7 @@ async fn encrypted_hls_ts_byte_ranges_are_decrypted_by_ffmpeg() {
             &mut abort,
         )
         .await
-        .expect("FFmpeg should decrypt and mux localized byte-range segments"),
+        .expect("FFmpeg should mux the decrypted byte-range segments"),
         "FFmpeg encrypted HLS remux unexpectedly aborted"
     );
     assert_has_audio_and_video(Path::new("ffprobe"), &output);
@@ -9970,6 +9996,7 @@ segment.m4s
     for resource in &mut plan.resources {
         resource.url = loopback_resource_url(&base_url, &resource.url);
     }
+    loopback_plan_segment_keys(&mut plan, &base_url);
 
     let root = TempRoot::new("encrypted-init-key-race");
     let staging = root.path().join("video");

@@ -1621,6 +1621,9 @@ segment-2.ts
         resource.url = url::Url::parse(&format!("http://{address}{path}"))
             .expect("set local encrypted HLS resource URL");
     }
+    let base_url = url::Url::parse(&format!("http://{address}/"))
+        .expect("build the encrypted HLS fixture base URL");
+    loopback_plan_segment_keys(&mut plan, &base_url);
     let request_count = plan.resources.len();
     assert!(plan.is_incremental_aes128_mpegts_vod_candidate());
     let server_release = Arc::clone(&release_second);
@@ -2190,6 +2193,9 @@ async fn assert_aes128_hls_vod_output_case(
         resource.url = Url::parse(&format!("http://{address}/{name}"))
             .expect("set local AES-128 fixture resource URL");
     }
+    let base_url =
+        Url::parse(&format!("http://{address}/")).expect("build the AES-128 fixture base URL");
+    loopback_plan_segment_keys(&mut plan, &base_url);
     let source_first_video_pts_seconds = if native_subtitle_format == Some(SubtitleFormat::Text) {
         let source_probe = tokio::process::Command::new("ffprobe")
             .args([
@@ -7187,31 +7193,67 @@ const CLEAR_SEGMENT_CIPHERTEXT_2: [u8; 48] = [
     0x44, 0x1e, 0xcf, 0x1a, 0x83, 0x1c, 0x0b, 0xc6, 0x56, 0x69, 0x95, 0xc4, 0x5a, 0x47, 0x4e, 0x6b,
 ];
 
+/// A clear-key fixture server: it serves one payload per expected request,
+/// matching on the request path, and records every path the job asks for.
+///
+/// A test that makes fewer requests than its route set declares must still be
+/// able to stop the server, so the accept loop ends on [`Self::finish`] rather
+/// than on an idle timeout that could cut a slow client off mid-transfer.
+struct ClearKeyFixtureServer {
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ClearKeyFixtureServer {
+    /// Stop accepting and join every response the fixture served, returning
+    /// the paths the job asked it for.
+    async fn finish(mut self) -> Vec<String> {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            handle.await.expect("clear-key fixture server task");
+        }
+        self.seen
+            .lock()
+            .expect("read the recorded clear-key requests")
+            .clone()
+    }
+}
+
+impl Drop for ClearKeyFixtureServer {
+    /// A test that fails before joining must not leave the server accepting.
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
 /// Serve one payload per expected request, matching on the request path, and
 /// record every path the job asks for.
 fn serve_clear_key_routes(
     listener: tokio::net::TcpListener,
     routes: Vec<(String, Vec<u8>)>,
-) -> (
-    Arc<std::sync::Mutex<Vec<String>>>,
-    tokio::task::JoinHandle<()>,
-) {
+) -> ClearKeyFixtureServer {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = Arc::clone(&seen);
     let count = routes.len();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel();
     let handle = tokio::spawn(async move {
         let mut tasks = Vec::with_capacity(count);
-        // Accept until the route set has been fully served or the client goes
-        // quiet: a test that makes fewer requests than routes must still join.
         loop {
-            let Ok(Ok((mut socket, _))) = tokio::time::timeout(
-                std::time::Duration::from_millis(500),
-                listener.accept(),
-            )
-            .await
-            else {
+            let accepted = tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => accepted,
+            };
+            let Ok((mut socket, _)) = accepted else {
                 break;
             };
             let routes = routes.clone();
@@ -7255,7 +7297,11 @@ fn serve_clear_key_routes(
             task.await.expect("join a clear-key response task");
         }
     });
-    (seen, handle)
+    ClearKeyFixtureServer {
+        seen,
+        stop: Some(stop_tx),
+        handle: Some(handle),
+    }
 }
 
 /// The rotating-key playlist the fixtures plan from: one key URI and an
@@ -7267,12 +7313,35 @@ const CLEAR_KEY_EXPLICIT_IV_PLAYLIST: &str = "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-
 /// at 1 keeps the fixture ciphertexts of the explicit-IV playlist.
 const CLEAR_KEY_IMPLICIT_IV_PLAYLIST: &str = "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\nsegment-1.ts\n#EXTINF:4,\nsegment-2.ts\n#EXT-X-ENDLIST\n";
 
+/// Point every planned segment key at the local fixture server. The download
+/// path resolves a key `URI` against the playlist URL, so an encrypted fixture
+/// must name the test server there rather than the playlist host.
+fn loopback_plan_segment_keys(plan: &mut crate::manifest::HlsPlan, base_url: &url::Url) {
+    let playlist_url = plan.playlist_url.clone();
+    for resource in &mut plan.resources {
+        let Some(key) = resource.key.as_mut() else {
+            continue;
+        };
+        let Some(uri) = key.uri.clone() else {
+            continue;
+        };
+        let Ok(resolved) = playlist_url.join(&uri) else {
+            continue;
+        };
+        let mut url = base_url.clone();
+        url.set_path(resolved.path());
+        url.set_query(resolved.query());
+        key.uri = Some(url.to_string());
+    }
+}
+
 /// Plan the encrypted two-segment fixture against the local fixture server.
 fn clear_key_fixture_plan(
     address: std::net::SocketAddr,
     playlist: &str,
     key_query: &str,
 ) -> crate::manifest::HlsPlan {
+    let playlist = playlist.replace("URI=\"key.bin\"", &format!("URI=\"key.bin{key_query}\""));
     let mut plan = crate::manifest::plan_hls_media_playlist(
         "https://cdn.example.test/playlist.m3u8",
         playlist.as_bytes(),
@@ -7291,6 +7360,9 @@ fn clear_key_fixture_plan(
         resource.url = url::Url::parse(&format!("http://{address}{path}"))
             .expect("set the local clear-key fixture URL");
     }
+    let base_url = url::Url::parse(&format!("http://{address}/"))
+        .expect("build the clear-key fixture base URL");
+    loopback_plan_segment_keys(&mut plan, &base_url);
     plan
 }
 
@@ -7314,7 +7386,7 @@ async fn static_hls_aes128_segments_reach_the_destination_part_decrypted() {
             CLEAR_SEGMENT_CIPHERTEXT_2.to_vec(),
         ),
     ];
-    let (seen, server) = serve_clear_key_routes(listener, routes);
+    let server = serve_clear_key_routes(listener, routes);
 
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -7353,7 +7425,7 @@ async fn static_hls_aes128_segments_reach_the_destination_part_decrypted() {
         .await
         .expect("fetch and assemble the encrypted HLS track")
     );
-    server.await.expect("clear-key fixture server task");
+    let seen = server.finish().await;
 
     let part =
         crate::manifest_destination::part_path(staging.path(), &destination, 86, TrackKind::Video)
@@ -7368,9 +7440,7 @@ async fn static_hls_aes128_segments_reach_the_destination_part_decrypted() {
         "the destination part must hold the decrypted segments in playlist order"
     );
     assert_eq!(
-        seen.lock()
-            .expect("read the recorded clear-key requests")
-            .iter()
+        seen.iter()
             .filter(|path| path.starts_with("/key.bin"))
             .count(),
         1,
@@ -7405,7 +7475,7 @@ async fn staged_hls_aes128_segments_are_decrypted_before_the_playlist_snapshot()
             CLEAR_SEGMENT_CIPHERTEXT_2.to_vec(),
         ),
     ];
-    let (seen, server) = serve_clear_key_routes(listener, routes);
+    let server = serve_clear_key_routes(listener, routes);
 
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -7459,7 +7529,7 @@ async fn staged_hls_aes128_segments_are_decrypted_before_the_playlist_snapshot()
             .expect("join the staged clear-key fetcher")
             .expect("stage the encrypted HLS resources")
     );
-    server.await.expect("clear-key fixture server task");
+    let seen = server.finish().await;
 
     let segment_names = plan
         .resources
@@ -7496,9 +7566,7 @@ async fn staged_hls_aes128_segments_are_decrypted_before_the_playlist_snapshot()
         "key bytes must never be staged on disk"
     );
     assert_eq!(
-        seen.lock()
-            .expect("read the recorded clear-key requests")
-            .iter()
+        seen.iter()
             .filter(|path| path.starts_with("/key.bin"))
             .count(),
         1,
@@ -7526,7 +7594,7 @@ async fn a_wrong_hls_clear_key_reports_the_wrong_key_class() {
             CLEAR_SEGMENT_CIPHERTEXT_2.to_vec(),
         ),
     ];
-    let (_seen, server) = serve_clear_key_routes(listener, routes);
+    let server = serve_clear_key_routes(listener, routes);
 
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -7563,7 +7631,7 @@ async fn a_wrong_hls_clear_key_reports_the_wrong_key_class() {
     })
     .await
     .expect_err("a key that does not open the segment must fail the track");
-    server.await.expect("clear-key fixture server task");
+    let _seen = server.finish().await;
 
     let message = error.to_string();
     assert!(
@@ -7732,10 +7800,10 @@ async fn implicit_iv_hls_segments_use_their_media_sequence_number() {
             CLEAR_SEGMENT_CIPHERTEXT_2.to_vec(),
         ),
     ];
-    let (_seen, server) = serve_clear_key_routes(listener, routes);
+    let server = serve_clear_key_routes(listener, routes);
 
     let (outcome, bytes) = run_clear_key_destination_track(&plan, 89).await;
-    server.await.expect("clear-key fixture server task");
+    let _seen = server.finish().await;
     outcome.expect("the media sequence number must derive every segment IV");
 
     let mut expected = CLEAR_SEGMENT_PLAINTEXT_1.to_vec();

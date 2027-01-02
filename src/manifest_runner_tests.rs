@@ -4931,6 +4931,7 @@ async fn transient_resource_response_fails_without_retrying() {
         range: None,
         filename: "segment-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5012,6 +5013,7 @@ async fn browser_fingerprint_retry_serves_a_rejected_resource() {
         range: None,
         filename: "retried-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5112,6 +5114,7 @@ async fn browser_fingerprint_retry_uses_the_url_that_rejected_the_resource() {
         range: None,
         filename: "redirected-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5181,6 +5184,7 @@ async fn partial_content_without_a_requested_range_is_rejected() {
         range: None,
         filename: "complete-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5254,6 +5258,7 @@ async fn resource_total_deadline_stops_a_slow_drip() {
         range: None,
         filename: "drip-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5325,6 +5330,7 @@ async fn resource_idle_deadline_still_reports_a_stall() {
         range: None,
         filename: "stall-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -5496,6 +5502,7 @@ async fn truncated_byte_range_fails_without_retrying_or_counting_partial_bytes()
         }),
         filename: "range-000001-0123456789abcdef0123456789abcdef.bin".to_string(),
         key: false,
+        segment_key: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = AtomicU64::new(0);
@@ -6940,6 +6947,7 @@ mod extracted_test_clusters {
                 range: Some(REQUESTED),
                 filename: "media.m4s".to_string(),
                 key: false,
+                segment_key: None,
             };
             let request =
                 build_resource_request(&reqwest::Client::new(), &resource, "stream segment")
@@ -6962,6 +6970,7 @@ mod extracted_test_clusters {
                 }),
                 filename: "media.m4s".to_string(),
                 key: false,
+                segment_key: None,
             };
             let error =
                 match build_resource_request(&reqwest::Client::new(), &resource, "HLS fragment") {
@@ -7148,1013 +7157,6 @@ mod extracted_test_clusters {
         }
     }
 }
-
-/// AES-128 key of the clear-key HLS fixtures below.
-const CLEAR_KEY_FIXTURE_KEY: [u8; 16] = [
-    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-];
-
-/// First fixture segment before encryption (48 bytes).
-const CLEAR_KEY_FIXTURE_PLAIN_1: [u8; 48] = [
-    0x47, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
-    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
-];
-
-/// Second fixture segment before encryption (32 bytes).
-const CLEAR_KEY_FIXTURE_PLAIN_2: [u8; 32] = [
-    0x47, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e,
-    0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e,
-];
-
-/// `openssl enc -aes-128-cbc` of the first fixture segment under the key above
-/// and IV `0x…01`.
-const CLEAR_KEY_FIXTURE_CIPHERTEXT_1: [u8; 48] = [
-    0xa9, 0x92, 0x95, 0xc8, 0xea, 0xf8, 0xd9, 0x82, 0xcb, 0x81, 0xfd, 0x6f, 0x21, 0x86, 0x91, 0x4e,
-    0x2b, 0xf4, 0xf4, 0xec, 0x5a, 0x03, 0xde, 0x93, 0xce, 0x7d, 0xe1, 0x72, 0x57, 0xe2, 0x6f, 0xb6,
-    0xeb, 0xb9, 0xb6, 0x96, 0xff, 0x5c, 0x9a, 0xbb, 0xb7, 0x2e, 0x58, 0x74, 0x48, 0x97, 0x3b, 0xbb,
-    0x47, 0xf7, 0x09, 0x47, 0x9f, 0xe0, 0x26, 0xbd, 0x6d, 0xf3, 0xdb, 0xa8, 0xdc, 0x4e, 0x1f, 0x17,
-];
-
-/// `openssl enc -aes-128-cbc` of the second fixture segment under the same key
-/// and IV `0x…02`.
-const CLEAR_KEY_FIXTURE_CIPHERTEXT_2: [u8; 32] = [
-    0x65, 0x97, 0xc3, 0x26, 0xc8, 0x3d, 0x4c, 0x8b, 0xd7, 0x21, 0xb1, 0xf0, 0x87, 0xc2, 0xc0, 0x5a,
-    0xc3, 0x07, 0x54, 0xe5, 0xd3, 0xf0, 0x30, 0xb0, 0x03, 0x1c, 0xe8, 0x7a, 0x3e, 0x6a, 0x7d, 0x71,
-    0x44, 0x1e, 0xcf, 0x1a, 0x83, 0x1c, 0x0b, 0xc6, 0x56, 0x69, 0x95, 0xc4, 0x5a, 0x47, 0x4e, 0x6b,
-];
-
-/// The rotating-key playlist the clear-key fixtures are planned from: one key
-/// URI with an explicit IV per segment.
-const CLEAR_KEY_FIXTURE_PLAYLIST: &str = "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXTINF:4,\nsegment-1.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000002\n#EXTINF:4,\nsegment-2.ts\n#EXT-X-ENDLIST\n";
-
-/// One local fixture server request log entry: the path a client asked for.
-type ClearKeyRequestLog = Arc<std::sync::Mutex<Vec<String>>>;
-
-/// Serve one fixture payload per expected request, choosing by request path and
-/// recording every path so a test can assert a key was fetched only once.
-fn serve_clear_key_fixture(
-    listener: tokio::net::TcpListener,
-    routes: Vec<(String, Vec<u8>)>,
-    requests: ClearKeyRequestLog,
-) -> tokio::task::JoinHandle<()> {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let count = routes.len();
-    tokio::spawn(async move {
-        let mut tasks = Vec::with_capacity(count);
-        for _ in 0..count {
-            let (mut socket, _) = listener
-                .accept()
-                .await
-                .expect("accept clear-key fixture request");
-            let routes = routes.clone();
-            let requests = Arc::clone(&requests);
-            tasks.push(tokio::spawn(async move {
-                let mut request = [0_u8; 1024];
-                let read = socket
-                    .read(&mut request)
-                    .await
-                    .expect("read clear-key fixture request");
-                assert_ne!(read, 0, "clear-key fixture request ended before its headers");
-                let request = String::from_utf8_lossy(&request[..read]);
-                let target = request.split_ascii_whitespace().nth(1).unwrap_or("/");
-                let path = target.split('?').next().unwrap_or(target).to_string();
-                requests
-                    .lock()
-                    .expect("lock clear-key request log")
-                    .push(path.clone());
-                let payload = routes
-                    .iter()
-                    .find(|(route, _)| *route == path)
-                    .map(|(_, payload)| payload)
-                    .unwrap_or_else(|| panic!("unexpected clear-key fixture request: {path}"));
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    payload.len()
-                );
-                socket
-                    .write_all(header.as_bytes())
-                    .await
-                    .expect("write clear-key fixture header");
-                socket
-                    .write_all(payload)
-                    .await
-                    .expect("write clear-key fixture body");
-            }));
-        }
-        for task in tasks {
-            task.await.expect("join clear-key fixture response task");
-        }
-    })
-}
-
-/// Plan the rotating-key fixture playlist and point every planned resource at
-/// the local fixture server.
-fn plan_clear_key_fixture(address: &std::net::SocketAddr) -> crate::manifest::HlsPlan {
-    let mut plan = crate::manifest::plan_hls_media_playlist(
-        "https://cdn.example.test/playlist.m3u8",
-        CLEAR_KEY_FIXTURE_PLAYLIST.as_bytes(),
-    )
-    .expect("plan the rotating-key HLS fixture");
-    for resource in &mut plan.resources {
-        let name = match resource.kind {
-            crate::manifest::HlsResourceKind::Key => "key.bin".to_string(),
-            _ => resource
-                .url
-                .path()
-                .rsplit('/')
-                .next()
-                .filter(|name| !name.is_empty())
-                .expect("planned clear-key resource must have a filename")
-                .to_string(),
-        };
-        resource.url = url::Url::parse(&format!("http://{address}/{name}"))
-            .expect("set a local clear-key fixture resource URL");
-    }
-    plan
-}
-
-#[tokio::test]
-async fn static_hls_aes128_segments_reach_the_destination_part_decrypted() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind clear-key fixture server");
-    let address = listener.local_addr().expect("clear-key fixture server address");
-    let requests: ClearKeyRequestLog = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let server = serve_clear_key_fixture(
-        listener,
-        vec![
-            ("/key.bin".to_string(), CLEAR_KEY_FIXTURE_KEY.to_vec()),
-            (
-                "/segment-1.ts".to_string(),
-                CLEAR_KEY_FIXTURE_CIPHERTEXT_1.to_vec(),
-            ),
-            (
-                "/segment-2.ts".to_string(),
-                CLEAR_KEY_FIXTURE_CIPHERTEXT_2.to_vec(),
-            ),
-        ],
-        Arc::clone(&requests),
-    );
-    let plan = plan_clear_key_fixture(&address);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("build clear-key fixture client");
-    let staging = tempfile::tempdir().expect("create clear-key staging root");
-    let video_dir = staging.path().join("video");
-    tokio::fs::create_dir(&video_dir)
-        .await
-        .expect("create clear-key video track directory");
-    let destination_dir = tempfile::tempdir().expect("create clear-key destination");
-    let destination = destination_dir.path().join("Example.ts");
-    crate::manifest_destination::ensure_plan(staging.path(), &destination, 86, false, false)
-        .expect("persist clear-key destination plan");
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-
-    assert!(
-        fetch_and_write_hls_track(ManifestHlsTrackTransfer {
-            client: &client,
-            resource_retry_client: None,
-            origin_context: None,
-            staging: staging.path(),
-            plan: &plan,
-            directory: &video_dir,
-            filename: "video-track.ts",
-            destination: &destination,
-            item_id: 86,
-            track: TrackKind::Video,
-            tx: &tx,
-            downloaded: &downloaded,
-            abort: &mut abort,
-            emulated: None,
-        })
-        .await
-        .expect("fetch and assemble the encrypted static HLS track")
-    );
-    server.await.expect("clear-key fixture server task");
-
-    let part =
-        crate::manifest_destination::part_path(staging.path(), &destination, 86, TrackKind::Video)
-            .expect("resolve visible clear-key destination part");
-    let mut expected = CLEAR_KEY_FIXTURE_PLAIN_1.to_vec();
-    expected.extend_from_slice(&CLEAR_KEY_FIXTURE_PLAIN_2);
-    assert_eq!(
-        tokio::fs::read(part).await.expect("read visible clear-key part"),
-        expected,
-        "the destination part must hold decrypted segments, never ciphertext"
-    );
-    let key_requests = requests
-        .lock()
-        .expect("lock clear-key request log")
-        .iter()
-        .filter(|path| *path == "/key.bin")
-        .count();
-    assert_eq!(
-        key_requests, 1,
-        "the key must be fetched once for the whole job"
-    );
-    assert!(
-        !video_dir.join("key.bin").exists(),
-        "key bytes must never be written into the staging directory"
-    );
-}
-
-#[tokio::test]
-async fn staged_hls_aes128_segments_are_decrypted_and_their_key_is_never_persisted() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind clear-key staging server");
-    let address = listener
-        .local_addr()
-        .expect("clear-key staging server address");
-    let requests: ClearKeyRequestLog = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let server = serve_clear_key_fixture(
-        listener,
-        vec![
-            ("/key.bin".to_string(), CLEAR_KEY_FIXTURE_KEY.to_vec()),
-            (
-                "/segment-1.ts".to_string(),
-                CLEAR_KEY_FIXTURE_CIPHERTEXT_1.to_vec(),
-            ),
-            (
-                "/segment-2.ts".to_string(),
-                CLEAR_KEY_FIXTURE_CIPHERTEXT_2.to_vec(),
-            ),
-        ],
-        Arc::clone(&requests),
-    );
-    let plan = plan_clear_key_fixture(&address);
-    let key_filename = plan
-        .resources
-        .iter()
-        .find(|resource| resource.kind == crate::manifest::HlsResourceKind::Key)
-        .map(|resource| resource.filename.clone())
-        .expect("the encrypted fixture plans a key resource");
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("build clear-key staging client");
-    let directory = tempfile::tempdir().expect("create clear-key staging directory");
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-    let (first_ready_tx, _first_ready_rx) = tokio::sync::oneshot::channel();
-    let (complete_tx, complete_rx) = tokio::sync::oneshot::channel();
-    let fetch_client = client.clone();
-    let fetch_plan = plan.clone();
-    let fetch_directory = directory.path().to_path_buf();
-    let fetch_output_part = directory.path().join("output.part");
-    tokio::fs::write(&fetch_output_part, [])
-        .await
-        .expect("create the growing output part");
-    let fetch_tx = tx.clone();
-    let fetch_downloaded = Arc::clone(&downloaded);
-    let fetch_task = tokio::spawn(async move {
-        fetch_hls_resources_incrementally(IncrementalHlsFetch {
-            track: TrackKind::Video,
-            client: &fetch_client,
-            resource_retry_client: None,
-            origin_context: None,
-            emulated: None,
-            plan: &fetch_plan,
-            directory: &fetch_directory,
-            destination_dir: &fetch_directory,
-            output_part: &fetch_output_part,
-            tx: &fetch_tx,
-            downloaded: fetch_downloaded.as_ref(),
-            abort: &mut abort,
-            connections: 4,
-            first_segment_ready: first_ready_tx,
-            complete_ready: complete_tx,
-        })
-        .await
-    });
-
-    complete_rx
-        .await
-        .expect("complete encrypted HLS playlist snapshot");
-    assert!(
-        fetch_task
-            .await
-            .expect("join the incremental clear-key fetcher")
-            .expect("stage the encrypted HLS resources")
-    );
-    server.await.expect("clear-key staging server task");
-
-    let first = tokio::fs::read(directory.path().join("segment-1.ts"))
-        .await
-        .expect("read the first staged segment");
-    assert_eq!(
-        first,
-        CLEAR_KEY_FIXTURE_PLAIN_1,
-        "a staged segment must be checkpointed as plaintext"
-    );
-    let second = tokio::fs::read(directory.path().join("segment-2.ts"))
-        .await
-        .expect("read the second staged segment");
-    assert_eq!(
-        second,
-        CLEAR_KEY_FIXTURE_PLAIN_2,
-        "the rotated IV must open the second segment"
-    );
-    assert!(
-        tokio::fs::symlink_metadata(directory.path().join(&key_filename)).await.is_err(),
-        "the key must never be staged as a file"
-    );
-    let local_playlist = tokio::fs::read_to_string(directory.path().join("local.m3u8"))
-        .await
-        .expect("read the staged local playlist");
-    assert!(
-        !local_playlist.contains("#EXT-X-KEY"),
-        "the decrypted local playlist must not name a key: {local_playlist}"
-    );
-}
-
-#[tokio::test]
-async fn a_wrong_hls_key_is_reported_as_the_wrong_key_class() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind wrong-key fixture server");
-    let address = listener.local_addr().expect("wrong-key fixture server address");
-    let requests: ClearKeyRequestLog = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let server = serve_clear_key_fixture(
-        listener,
-        vec![
-            ("/key.bin".to_string(), vec![0x5a; 16]),
-            (
-                "/segment-1.ts".to_string(),
-                CLEAR_KEY_FIXTURE_CIPHERTEXT_1.to_vec(),
-            ),
-            (
-                "/segment-2.ts".to_string(),
-                CLEAR_KEY_FIXTURE_CIPHERTEXT_2.to_vec(),
-            ),
-        ],
-        Arc::clone(&requests),
-    );
-    let plan = plan_clear_key_fixture(&address);
-    let error = run_static_clear_key_track(&plan, address, 87)
-        .await
-        .expect_err("a key that does not open the segment must fail the run");
-    server.await.expect("wrong-key fixture server task");
-    let message = error.to_string();
-    assert!(
-        matches!(error, ManifestRunError::Failed(_)),
-        "a padding mismatch is a wrong-key failure, not a retryable transfer: {message}"
-    );
-    assert!(
-        message.to_lowercase().contains("wrong key"),
-        "the message must name the wrong-key class: {message}"
-    );
-    assert!(
-        message.contains(&address.ip().to_string()),
-        "the message must say which host served the key: {message}"
-    );
-}
-
-#[tokio::test]
-async fn an_unreachable_hls_key_uri_is_reported_as_a_network_failure_without_its_query() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind missing-key fixture server");
-    let address = listener.local_addr().expect("missing-key fixture server address");
-    let server = tokio::spawn(async move {
-        for _ in 0..3 {
-            let (mut socket, _) = listener.accept().await.expect("accept missing-key request");
-            let mut request = [0_u8; 1024];
-            let read = socket
-                .read(&mut request)
-                .await
-                .expect("read missing-key request");
-            let request = String::from_utf8_lossy(&request[..read]);
-            let target = request.split_ascii_whitespace().nth(1).unwrap_or("/");
-            if target.starts_with("/key.bin") {
-                socket
-                    .write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    )
-                    .await
-                    .expect("write the missing key response");
-                continue;
-            }
-            let payload: &[u8] = if target.starts_with("/segment-1.ts") {
-                &CLEAR_KEY_FIXTURE_CIPHERTEXT_1
-            } else {
-                &CLEAR_KEY_FIXTURE_CIPHERTEXT_2
-            };
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                payload.len()
-            );
-            socket
-                .write_all(header.as_bytes())
-                .await
-                .expect("write the missing-key segment header");
-            socket
-                .write_all(payload)
-                .await
-                .expect("write the missing-key segment body");
-        }
-    });
-    let mut plan = plan_clear_key_fixture(&address);
-    for resource in &mut plan.resources {
-        if resource.kind == crate::manifest::HlsResourceKind::Key {
-            resource.url = url::Url::parse(&format!(
-                "http://{address}/key.bin?token=fixture-query-secret"
-            ))
-            .expect("set the key fixture URL with a query");
-        }
-    }
-    let error = run_static_clear_key_track(&plan, address, 88)
-        .await
-        .expect_err("a key that cannot be reached must fail the run");
-    server.await.expect("missing-key fixture server task");
-    let message = error.to_string();
-    assert!(
-        matches!(error, ManifestRunError::Retryable(_)),
-        "an unreachable key URI is a network failure: {message}"
-    );
-    assert!(
-        message.contains(&address.ip().to_string()),
-        "the message must name the host that served the key: {message}"
-    );
-    assert!(
-        !message.contains("fixture-query-secret"),
-        "the message must not carry the key URI query: {message}"
-    );
-}
-
-/// Fetch one static encrypted HLS track into a fresh destination part and
-/// return the outcome, so a test can assert the failure classification.
-async fn run_static_clear_key_track(
-    plan: &crate::manifest::HlsPlan,
-    address: std::net::SocketAddr,
-    item_id: u64,
-) -> Result<bool, ManifestRunError> {
-    let _ = address;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("build clear-key failure client");
-    let staging = tempfile::tempdir().expect("create clear-key failure staging root");
-    let video_dir = staging.path().join("video");
-    tokio::fs::create_dir(&video_dir)
-        .await
-        .expect("create clear-key failure video directory");
-    let destination_dir = tempfile::tempdir().expect("create clear-key failure destination");
-    let destination = destination_dir.path().join("Example.ts");
-    crate::manifest_destination::ensure_plan(staging.path(), &destination, item_id, false, false)
-        .expect("persist clear-key failure destination plan");
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-    fetch_and_write_hls_track(ManifestHlsTrackTransfer {
-        client: &client,
-        resource_retry_client: None,
-        origin_context: None,
-        staging: staging.path(),
-        plan,
-        directory: &video_dir,
-        filename: "video-track.ts",
-        destination: &destination,
-        item_id,
-        track: TrackKind::Video,
-        tx: &tx,
-        downloaded: &downloaded,
-        abort: &mut abort,
-        emulated: None,
-    })
-    .await
-}
-
-/// The 16-byte AES-128 key the clear-key HLS fixtures are encrypted with.
-const CLEAR_HLS_KEY: [u8; 16] = [
-    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-];
-/// Plaintext of the first clear-key fixture segment.
-const CLEAR_HLS_PLAINTEXT_1: [u8; 48] = [
-    0x47, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
-    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
-    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
-];
-/// Plaintext of the second clear-key fixture segment.
-const CLEAR_HLS_PLAINTEXT_2: [u8; 32] = [
-    0x47, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e,
-    0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e,
-];
-/// `openssl enc -aes-128-cbc` of [`CLEAR_HLS_PLAINTEXT_1`] under IV `0x…01`.
-const CLEAR_HLS_CIPHERTEXT_1: [u8; 64] = [
-    0xa9, 0x92, 0x95, 0xc8, 0xea, 0xf8, 0xd9, 0x82, 0xcb, 0x81, 0xfd, 0x6f, 0x21, 0x86, 0x91, 0x4e,
-    0x2b, 0xf4, 0xf4, 0xec, 0x5a, 0x03, 0xde, 0x93, 0xce, 0x7d, 0xe1, 0x72, 0x57, 0xe2, 0x6f, 0xb6,
-    0xeb, 0xb9, 0xb6, 0x96, 0xff, 0x5c, 0x9a, 0xbb, 0xb7, 0x2e, 0x58, 0x74, 0x48, 0x97, 0x3b, 0xbb,
-    0x47, 0xf7, 0x09, 0x47, 0x9f, 0xe0, 0x26, 0xbd, 0x6d, 0xf3, 0xdb, 0xa8, 0xdc, 0x4e, 0x1f, 0x17,
-];
-/// `openssl enc -aes-128-cbc` of [`CLEAR_HLS_PLAINTEXT_2`] under IV `0x…02`.
-const CLEAR_HLS_CIPHERTEXT_2: [u8; 48] = [
-    0x65, 0x97, 0xc3, 0x26, 0xc8, 0x3d, 0x4c, 0x8b, 0xd7, 0x21, 0xb1, 0xf0, 0x87, 0xc2, 0xc0, 0x5a,
-    0xc3, 0x07, 0x54, 0xe5, 0xd3, 0xf0, 0x30, 0xb0, 0x03, 0x1c, 0xe8, 0x7a, 0x3e, 0x6a, 0x7d, 0x71,
-    0x44, 0x1e, 0xcf, 0x1a, 0x83, 0x1c, 0x0b, 0xc6, 0x56, 0x69, 0x95, 0xc4, 0x5a, 0x47, 0x4e, 0x6b,
-];
-
-/// The rotating-key playlist the clear-key fixtures are planned from: both
-/// segments name the same key URI under different explicit IVs.
-const CLEAR_HLS_PLAYLIST: &str = "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n\
-#EXT-X-PLAYLIST-TYPE:VOD\n\
-#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n\
-#EXTINF:4,\nsegment-1.ts\n\
-#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000002\n\
-#EXTINF:4,\nsegment-2.ts\n#EXT-X-ENDLIST\n";
-
-/// Serve one response per entry of `routes`, matching on the request path, and
-/// record every requested path.
-async fn serve_clear_key_routes(
-    listener: tokio::net::TcpListener,
-    routes: Vec<(String, Vec<u8>)>,
-) -> (Vec<String>, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let requested = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&requested);
-    let count = routes.len();
-    let server = tokio::spawn(async move {
-        let mut responses = Vec::with_capacity(count);
-        for _ in 0..count {
-            let (mut socket, _) = listener.accept().await.expect("accept clear-key request");
-            let routes = routes.clone();
-            let requested = Arc::clone(&recorded);
-            responses.push(tokio::spawn(async move {
-                let mut request = [0_u8; 1024];
-                let read = socket
-                    .read(&mut request)
-                    .await
-                    .expect("read clear-key request");
-                let request = String::from_utf8_lossy(&request[..read]);
-                let path = request.split_ascii_whitespace().nth(1).unwrap_or("/");
-                let path = path.split('?').next().unwrap_or(path).to_string();
-                requested
-                    .lock()
-                    .expect("record clear-key request")
-                    .push(path.clone());
-                let payload = routes
-                    .iter()
-                    .find(|(route, _)| *route == path)
-                    .map(|(_, payload)| payload)
-                    .unwrap_or_else(|| panic!("unexpected clear-key fixture request: {path}"));
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    payload.len()
-                );
-                socket
-                    .write_all(header.as_bytes())
-                    .await
-                    .expect("write clear-key response header");
-                socket
-                    .write_all(payload)
-                    .await
-                    .expect("write clear-key response body");
-            }));
-        }
-        for response in responses {
-            response.await.expect("join clear-key response task");
-        }
-    });
-    let requested = requested.lock().expect("read clear-key requests").clone();
-    (requested, server)
-}
-
-/// Rewrite a planned clear-key playlist onto the local fixture server.
-fn plan_clear_hls_fixture(address: std::net::SocketAddr) -> crate::manifest::HlsPlan {
-    let mut plan = crate::manifest::plan_hls_media_playlist(
-        "https://cdn.example.test/playlist.m3u8",
-        CLEAR_HLS_PLAYLIST.as_bytes(),
-    )
-    .expect("plan the clear-key HLS fixture");
-    let mut segments = 0usize;
-    for resource in &mut plan.resources {
-        let path = match resource.kind {
-            crate::manifest::HlsResourceKind::Key => "/key.bin".to_string(),
-            crate::manifest::HlsResourceKind::Segment => {
-                segments += 1;
-                format!("/segment-{segments}.ts")
-            }
-            other => panic!("unexpected clear-key fixture resource {other:?}"),
-        };
-        resource.url = url::Url::parse(&format!("http://{address}{path}"))
-            .expect("set the local clear-key resource URL");
-    }
-    plan
-}
-
-/// The clear-key fixture server's routes: the key plus both ciphertexts.
-fn clear_hls_fixture_routes(key: &[u8]) -> Vec<(String, Vec<u8>)> {
-    vec![
-        ("/key.bin".to_string(), key.to_vec()),
-        (
-            "/segment-1.ts".to_string(),
-            CLEAR_HLS_CIPHERTEXT_1.to_vec(),
-        ),
-        (
-            "/segment-2.ts".to_string(),
-            CLEAR_HLS_CIPHERTEXT_2.to_vec(),
-        ),
-    ]
-}
-
-#[tokio::test]
-async fn static_hls_aes128_segments_reach_the_destination_part_as_plaintext() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind clear-key server");
-    let address = listener.local_addr().expect("clear-key server address");
-    let (requested, server) =
-        serve_clear_key_routes(listener, clear_hls_fixture_routes(&CLEAR_HLS_KEY)).await;
-    let plan = plan_clear_hls_fixture(address);
-
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("build clear-key test client");
-    let staging = tempfile::tempdir().expect("create clear-key staging root");
-    let video_dir = staging.path().join("video");
-    tokio::fs::create_dir(&video_dir)
-        .await
-        .expect("create clear-key video directory");
-    let destination_dir = tempfile::tempdir().expect("create clear-key destination");
-    let destination = destination_dir.path().join("Example.ts");
-    crate::manifest_destination::ensure_plan(staging.path(), &destination, 86, false, false)
-        .expect("persist clear-key destination plan");
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-
-    assert!(
-        fetch_and_write_hls_track(ManifestHlsTrackTransfer {
-            client: &client,
-            resource_retry_client: None,
-            origin_context: None,
-            staging: staging.path(),
-            plan: &plan,
-            directory: &video_dir,
-            filename: "video-track.ts",
-            destination: &destination,
-            item_id: 86,
-            track: TrackKind::Video,
-            tx: &tx,
-            downloaded: &downloaded,
-            abort: &mut abort,
-            emulated: None,
-        })
-        .await
-        .expect("write the clear-key destination part"),
-        "both encrypted segments must be appended",
-    );
-    server.await.expect("clear-key server task");
-
-    let part =
-        crate::manifest_destination::part_path(staging.path(), &destination, 86, TrackKind::Video)
-            .expect("resolve the clear-key destination part");
-    let mut expected = CLEAR_HLS_PLAINTEXT_1.to_vec();
-    expected.extend_from_slice(&CLEAR_HLS_PLAINTEXT_2);
-    assert_eq!(
-        tokio::fs::read(part).await.expect("read clear-key part"),
-        expected,
-        "the destination part must carry the decrypted segments"
-    );
-    let requested = requested.lock().expect("read clear-key requests").clone();
-    assert_eq!(
-        requested.iter().filter(|path| *path == "/key.bin").count(),
-        1,
-        "the job fetches its key once and caches it: {requested:?}"
-    );
-}
-
-#[tokio::test]
-async fn staged_hls_aes128_segments_are_decrypted_before_they_are_checkpointed() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind staged clear-key server");
-    let address = listener
-        .local_addr()
-        .expect("staged clear-key server address");
-    let (requested, server) =
-        serve_clear_key_routes(listener, clear_hls_fixture_routes(&CLEAR_HLS_KEY)).await;
-    let plan = plan_clear_hls_fixture(address);
-    let key_filename = plan
-        .resources
-        .iter()
-        .find(|resource| resource.kind == crate::manifest::HlsResourceKind::Key)
-        .map(|resource| resource.filename.clone())
-        .expect("the clear-key plan keeps its key resource");
-    let segment_filenames = plan
-        .resources
-        .iter()
-        .filter(|resource| resource.kind == crate::manifest::HlsResourceKind::Segment)
-        .map(|resource| resource.filename.clone())
-        .collect::<Vec<_>>();
-
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("build staged clear-key client");
-    let directory = tempfile::tempdir().expect("create staged clear-key directory");
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-    let (first_ready_tx, _first_ready_rx) = tokio::sync::oneshot::channel();
-    let (complete_tx, complete_rx) = tokio::sync::oneshot::channel();
-    let output_part = directory.path().join("output.part");
-    tokio::fs::write(&output_part, [])
-        .await
-        .expect("create staged clear-key output part");
-
-    assert!(
-        fetch_hls_resources_incrementally(IncrementalHlsFetch {
-            track: TrackKind::Video,
-            client: &client,
-            resource_retry_client: None,
-            origin_context: None,
-            emulated: None,
-            plan: &plan,
-            directory: directory.path(),
-            destination_dir: directory.path(),
-            output_part: &output_part,
-            tx: &tx,
-            downloaded: downloaded.as_ref(),
-            abort: &mut abort,
-            connections: 4,
-            first_segment_ready: first_ready_tx,
-            complete_ready: complete_tx,
-        })
-        .await
-        .expect("stage and decrypt the clear-key HLS resources")
-    );
-    complete_rx.await.expect("complete clear-key snapshot");
-    server.await.expect("staged clear-key server task");
-
-    assert_eq!(
-        tokio::fs::read(directory.path().join(&segment_filenames[0]))
-            .await
-            .expect("read the first staged segment"),
-        CLEAR_HLS_PLAINTEXT_1,
-        "the staged segment must be plaintext before it is checkpointed"
-    );
-    assert_eq!(
-        tokio::fs::read(directory.path().join(&segment_filenames[1]))
-            .await
-            .expect("read the second staged segment"),
-        CLEAR_HLS_PLAINTEXT_2,
-        "a rotated key must decrypt the segment it was declared for"
-    );
-    assert!(
-        tokio::fs::symlink_metadata(directory.path().join(&key_filename))
-            .await
-            .is_err(),
-        "the job must never write the key bytes to disk"
-    );
-    let playlist = tokio::fs::read_to_string(directory.path().join("local.m3u8"))
-        .await
-        .expect("read the staged clear-key playlist");
-    assert!(
-        !playlist.contains("#EXT-X-KEY:"),
-        "a playlist of decrypted segments must not ask FFmpeg for a key: {playlist}"
-    );
-    assert_eq!(
-        requested.lock().expect("read clear-key requests").len(),
-        3,
-        "the key is fetched once for both segments"
-    );
-}
-
-#[tokio::test]
-async fn a_wrong_hls_key_is_reported_as_the_wrong_key_class() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind wrong-key server");
-    let address = listener.local_addr().expect("wrong-key server address");
-    let (_, server) = serve_clear_key_routes(listener, clear_hls_fixture_routes(&[0x5a; 16])).await;
-    let plan = plan_clear_hls_fixture(address);
-
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("build wrong-key test client");
-    let staging = tempfile::tempdir().expect("create wrong-key staging root");
-    let video_dir = staging.path().join("video");
-    tokio::fs::create_dir(&video_dir)
-        .await
-        .expect("create wrong-key video directory");
-    let destination_dir = tempfile::tempdir().expect("create wrong-key destination");
-    let destination = destination_dir.path().join("Example.ts");
-    crate::manifest_destination::ensure_plan(staging.path(), &destination, 87, false, false)
-        .expect("persist wrong-key destination plan");
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-
-    let error = fetch_and_write_hls_track(ManifestHlsTrackTransfer {
-        client: &client,
-        resource_retry_client: None,
-        origin_context: None,
-        staging: staging.path(),
-        plan: &plan,
-        directory: &video_dir,
-        filename: "video-track.ts",
-        destination: &destination,
-        item_id: 87,
-        track: TrackKind::Video,
-        tx: &tx,
-        downloaded: &downloaded,
-        abort: &mut abort,
-        emulated: None,
-    })
-    .await
-    .expect_err("a key that does not open the segment must fail the transfer");
-    server.await.expect("wrong-key server task");
-
-    let message = error.to_string();
-    assert!(
-        message.to_lowercase().contains("wrong key"),
-        "a padding mismatch is the wrong-key class: {message}"
-    );
-    assert!(
-        message.contains(&address.ip().to_string()),
-        "the wrong-key message names the key host: {message}"
-    );
-}
-
-#[tokio::test]
-async fn an_unreachable_hls_key_uri_is_the_network_class_and_names_only_the_host() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind unreachable-key server");
-    let address = listener
-        .local_addr()
-        .expect("unreachable-key server address");
-    let server = tokio::spawn(async move {
-        for _ in 0..4 {
-            let (mut socket, _) = listener.accept().await.expect("accept key request");
-            let mut request = [0_u8; 1024];
-            let read = socket
-                .read(&mut request)
-                .await
-                .expect("read key request");
-            let request = String::from_utf8_lossy(&request[..read]);
-            let path = request.split_ascii_whitespace().nth(1).unwrap_or("/");
-            if path.starts_with("/key.bin") {
-                socket
-                    .write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    )
-                    .await
-                    .expect("write missing key response");
-                continue;
-            }
-            let payload = if path == "/segment-1.ts" {
-                &CLEAR_HLS_CIPHERTEXT_1[..]
-            } else {
-                &CLEAR_HLS_CIPHERTEXT_2[..]
-            };
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                payload.len()
-            );
-            socket
-                .write_all(header.as_bytes())
-                .await
-                .expect("write segment response header");
-            socket
-                .write_all(payload)
-                .await
-                .expect("write segment response body");
-        }
-    });
-
-    let mut plan = plan_clear_hls_fixture(address);
-    for resource in &mut plan.resources {
-        if resource.kind == crate::manifest::HlsResourceKind::Key {
-            resource.url = url::Url::parse(&format!(
-                "http://{address}/key.bin?token=fixture-secret-value"
-            ))
-            .expect("set the signed key URI");
-        }
-    }
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("build unreachable-key test client");
-    let staging = tempfile::tempdir().expect("create unreachable-key staging root");
-    let video_dir = staging.path().join("video");
-    tokio::fs::create_dir(&video_dir)
-        .await
-        .expect("create unreachable-key video directory");
-    let destination_dir = tempfile::tempdir().expect("create unreachable-key destination");
-    let destination = destination_dir.path().join("Example.ts");
-    crate::manifest_destination::ensure_plan(staging.path(), &destination, 88, false, false)
-        .expect("persist unreachable-key destination plan");
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-
-    let error = fetch_and_write_hls_track(ManifestHlsTrackTransfer {
-        client: &client,
-        resource_retry_client: None,
-        origin_context: None,
-        staging: staging.path(),
-        plan: &plan,
-        directory: &video_dir,
-        filename: "video-track.ts",
-        destination: &destination,
-        item_id: 88,
-        track: TrackKind::Video,
-        tx: &tx,
-        downloaded: &downloaded,
-        abort: &mut abort,
-        emulated: None,
-    })
-    .await
-    .expect_err("an unreachable key URI must fail the transfer");
-    server.await.expect("unreachable-key server task");
-
-    let message = error.to_string();
-    assert!(
-        matches!(error, ManifestRunError::Retryable(_)),
-        "an unreachable key URI is a network-class failure: {message}"
-    );
-    assert!(
-        message.contains(&address.ip().to_string()),
-        "the network-class message names the key host: {message}"
-    );
-    assert!(
-        !message.contains("fixture-secret-value") && !message.contains('?'),
-        "the network-class message must not echo the key URI query: {message}"
-    );
-}
-
-#[tokio::test]
-async fn an_hls_key_body_that_is_not_16_bytes_is_rejected() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("bind short-key server");
-    let address = listener.local_addr().expect("short-key server address");
-    let (_, server) = serve_clear_key_routes(listener, clear_hls_fixture_routes(&[0x11; 15])).await;
-    let plan = plan_clear_hls_fixture(address);
-
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("build short-key test client");
-    let staging = tempfile::tempdir().expect("create short-key staging root");
-    let video_dir = staging.path().join("video");
-    tokio::fs::create_dir(&video_dir)
-        .await
-        .expect("create short-key video directory");
-    let destination_dir = tempfile::tempdir().expect("create short-key destination");
-    let destination = destination_dir.path().join("Example.ts");
-    crate::manifest_destination::ensure_plan(staging.path(), &destination, 89, false, false)
-        .expect("persist short-key destination plan");
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
-
-    let error = fetch_and_write_hls_track(ManifestHlsTrackTransfer {
-        client: &client,
-        resource_retry_client: None,
-        origin_context: None,
-        staging: staging.path(),
-        plan: &plan,
-        directory: &video_dir,
-        filename: "video-track.ts",
-        destination: &destination,
-        item_id: 89,
-        track: TrackKind::Video,
-        tx: &tx,
-        downloaded: &downloaded,
-        abort: &mut abort,
-        emulated: None,
-    })
-    .await
-    .expect_err("a 15-byte key body must be rejected");
-    server.await.expect("short-key server task");
-
-    let message = error.to_string();
-    assert!(
-        message.contains("16 bytes"),
-        "the rejection must say the key is not 16 bytes: {message}"
-    );
-    assert!(
-        message.contains(&address.ip().to_string()),
-        "the rejection names the key host: {message}"
-    );
-}
-
 /// The 16-byte AES-128 key every clear-key HLS fixture segment is encrypted with.
 const CLEAR_KEY_BYTES: [u8; 16] = [
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
@@ -8190,7 +7192,10 @@ const CLEAR_SEGMENT_CIPHERTEXT_2: [u8; 48] = [
 fn serve_clear_key_routes(
     listener: tokio::net::TcpListener,
     routes: Vec<(String, Vec<u8>)>,
-) -> (Arc<std::sync::Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+) -> (
+    Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -8247,20 +7252,21 @@ fn serve_clear_key_routes(
     (seen, handle)
 }
 
+/// The rotating-key playlist the fixtures plan from: one key URI and an
+/// explicit `IV` per segment.
+const CLEAR_KEY_EXPLICIT_IV_PLAYLIST: &str = "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXTINF:4,\nsegment-1.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000002\n#EXTINF:4,\nsegment-2.ts\n#EXT-X-ENDLIST\n";
+
+/// The same two segments under a key that names no `IV`: the media sequence
+/// number is the IV, as a 128-bit big-endian integer (RFC 8216 §5.2). Starting
+/// at 1 keeps the fixture ciphertexts of the explicit-IV playlist.
+const CLEAR_KEY_IMPLICIT_IV_PLAYLIST: &str = "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\nsegment-1.ts\n#EXTINF:4,\nsegment-2.ts\n#EXT-X-ENDLIST\n";
+
 /// Plan the encrypted two-segment fixture against the local fixture server.
 fn clear_key_fixture_plan(
     address: std::net::SocketAddr,
+    playlist: &str,
     key_query: &str,
 ) -> crate::manifest::HlsPlan {
-    let playlist = format!(
-        "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n\
-         #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin{key_query}\",\
-         IV=0x00000000000000000000000000000001\n\
-         #EXTINF:4,\nsegment-1.ts\n\
-         #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin{key_query}\",\
-         IV=0x00000000000000000000000000000002\n\
-         #EXTINF:4,\nsegment-2.ts\n#EXT-X-ENDLIST\n"
-    );
     let mut plan = crate::manifest::plan_hls_media_playlist(
         "https://cdn.example.test/playlist.m3u8",
         playlist.as_bytes(),
@@ -8290,7 +7296,7 @@ async fn static_hls_aes128_segments_reach_the_destination_part_decrypted() {
     let address = listener
         .local_addr()
         .expect("clear-key fixture server address");
-    let plan = clear_key_fixture_plan(address, "");
+    let plan = clear_key_fixture_plan(address, CLEAR_KEY_EXPLICIT_IV_PLAYLIST, "");
     let routes = vec![
         ("/key.bin".to_string(), CLEAR_KEY_BYTES.to_vec()),
         (
@@ -8343,13 +7349,9 @@ async fn static_hls_aes128_segments_reach_the_destination_part_decrypted() {
     );
     server.await.expect("clear-key fixture server task");
 
-    let part = crate::manifest_destination::part_path(
-        staging.path(),
-        &destination,
-        86,
-        TrackKind::Video,
-    )
-    .expect("resolve the visible clear-key destination part");
+    let part =
+        crate::manifest_destination::part_path(staging.path(), &destination, 86, TrackKind::Video)
+            .expect("resolve the visible clear-key destination part");
     let mut expected = CLEAR_SEGMENT_PLAINTEXT_1.to_vec();
     expected.extend_from_slice(&CLEAR_SEGMENT_PLAINTEXT_2);
     assert_eq!(
@@ -8385,7 +7387,7 @@ async fn staged_hls_aes128_segments_are_decrypted_before_the_playlist_snapshot()
     let address = listener
         .local_addr()
         .expect("clear-key fixture server address");
-    let plan = clear_key_fixture_plan(address, "");
+    let plan = clear_key_fixture_plan(address, CLEAR_KEY_EXPLICIT_IV_PLAYLIST, "");
     let routes = vec![
         ("/key.bin".to_string(), CLEAR_KEY_BYTES.to_vec()),
         (
@@ -8506,7 +7508,7 @@ async fn a_wrong_hls_clear_key_reports_the_wrong_key_class() {
     let address = listener
         .local_addr()
         .expect("clear-key fixture server address");
-    let plan = clear_key_fixture_plan(address, "");
+    let plan = clear_key_fixture_plan(address, CLEAR_KEY_EXPLICIT_IV_PLAYLIST, "");
     let routes = vec![
         ("/key.bin".to_string(), vec![0x5a_u8; 16]),
         (
@@ -8578,7 +7580,11 @@ async fn an_unreachable_hls_key_uri_reports_the_network_class_without_the_query(
     let address = listener
         .local_addr()
         .expect("clear-key fixture server address");
-    let plan = clear_key_fixture_plan(address, "?token=fixture-secret");
+    let plan = clear_key_fixture_plan(
+        address,
+        CLEAR_KEY_EXPLICIT_IV_PLAYLIST,
+        "?token=fixture-secret",
+    );
     let server = tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {

@@ -7203,11 +7203,17 @@ fn serve_clear_key_routes(
     let count = routes.len();
     let handle = tokio::spawn(async move {
         let mut tasks = Vec::with_capacity(count);
-        for _ in 0..count {
-            let (mut socket, _) = listener
-                .accept()
-                .await
-                .expect("accept a clear-key fixture request");
+        // Accept until the route set has been fully served or the client goes
+        // quiet: a test that makes fewer requests than routes must still join.
+        loop {
+            let Ok(Ok((mut socket, _))) = tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                listener.accept(),
+            )
+            .await
+            else {
+                break;
+            };
             let routes = routes.clone();
             let recorded = Arc::clone(&recorded);
             tasks.push(tokio::spawn(async move {

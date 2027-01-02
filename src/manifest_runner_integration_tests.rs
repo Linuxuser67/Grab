@@ -9334,6 +9334,7 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let keys = crate::manifest_runner::hls_keys::HlsKeyCache::new();
     let fetch = fetch_hls_resource_to_writer(
         ManifestResourceClients {
             primary: &client,
@@ -9341,7 +9342,7 @@ async fn ordered_hls_abort_interrupts_pace_sleep() {
             emulated: None,
             origin_context: None,
         },
-        &crate::manifest_runner::hls_keys::HlsKeyCache::new(),
+        &keys,
         &resource,
         &mut writer,
         &tx,

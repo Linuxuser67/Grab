@@ -74,6 +74,7 @@ async fn staged_manifest_subtitle_mux_failure_retries_without_subtitle() {
         connections: 1,
         embed_subs: false,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
 
     let ffmpeg = root.path().join("ffmpeg");
@@ -282,6 +283,7 @@ async fn unsupported_finalization_cleans_owned_audio_and_video_parts() {
         connections: 1,
         embed_subs: false,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
 
     let ffmpeg = root.path().join("ffmpeg");
@@ -430,6 +432,7 @@ async fn fmp4_hls_subtitle_is_assembled_before_ffmpeg_demuxes_it() {
         connections: 1,
         embed_subs: true,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
 
     let ffmpeg = root.path().join("ffmpeg");

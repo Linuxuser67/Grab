@@ -2470,6 +2470,7 @@ async fn assert_aes128_hls_vod_output_case(
         connections: 4,
         embed_subs: with_browser_caption || with_native_subtitle,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
     let gate = crate::attempt_gate::AttemptGate::new();
     let downloaded = Arc::new(AtomicU64::new(0));
@@ -3265,6 +3266,7 @@ async fn discontinuous_clear_fmp4_vod_grows_owned_destination_part_while_fetchin
         connections: 4,
         embed_subs: false,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
     let gate = crate::attempt_gate::AttemptGate::new();
     let downloaded = Arc::new(AtomicU64::new(0));
@@ -3675,6 +3677,7 @@ async fn separate_audio_fmp4_vod_grows_one_owned_destination_part_while_fetching
         connections: 1,
         embed_subs: false,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
     let gate = crate::attempt_gate::AttemptGate::new();
     let downloaded = Arc::new(AtomicU64::new(0));
@@ -4306,6 +4309,7 @@ async fn static_dash_fetches_concurrently_and_writes_in_manifest_order() {
             connections: 2,
             tx: &tx,
             downloaded: &downloaded,
+            clear_keys: &[],
             abort: &mut abort,
         })
         .await
@@ -4366,6 +4370,243 @@ async fn static_dash_fetches_concurrently_and_writes_in_manifest_order() {
             .join(format!("{part_name}.owner.json"))
             .exists(),
         "destination owner record should be removed from the XDG staging root"
+    );
+}
+
+/// The static DASH fixture every clear-key CENC test plans and serves: one
+/// video representation with an init segment and two media segments.
+const STATIC_DASH_CENC_MANIFEST: &str = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S">
+  <Period duration="PT10S">
+<AdaptationSet id="10" contentType="video" mimeType="video/mp4">
+  <SegmentTemplate timescale="1" duration="5" initialization="init.mp4" media="seg-$Number$.m4s"/>
+  <Representation id="v1" bandwidth="1000000" codecs="avc1.64001f"/>
+</AdaptationSet>
+  </Period>
+</MPD>"#;
+
+/// Point every resource of a planned DASH representation at a local server
+/// that answers each path with the payload registered for it.
+async fn serve_dash_payloads(
+    plan: &mut DashRepresentationPlan,
+    payloads: Vec<(&'static str, Vec<u8>)>,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind DASH resource server");
+    let address = listener.local_addr().expect("resource server address");
+    for resource in plan.resources.iter_mut() {
+        let filename = match resource.kind {
+            DashResourceKind::Initialization => "init.mp4".to_string(),
+            DashResourceKind::Segment => {
+                format!("seg-{}.m4s", resource.segment_number.unwrap_or_default())
+            }
+        };
+        resource.url =
+            Url::parse(&format!("http://{address}/{filename}")).expect("local resource URL");
+    }
+    let server = tokio::spawn(async move {
+        for _ in 0..payloads.len() {
+            let (mut socket, _) = listener.accept().await.expect("accept DASH resource");
+            let mut request = [0_u8; 1024];
+            let count = socket.read(&mut request).await.expect("read request");
+            let request = String::from_utf8_lossy(&request[..count]);
+            let path = request.split_ascii_whitespace().nth(1).unwrap_or("/");
+            let payload = payloads
+                .iter()
+                .find(|(served, _)| *served == path)
+                .map(|(_, body)| body.as_slice())
+                .or_else(|| payloads.first().map(|(_, body)| body.as_slice()))
+                .expect("a payload to serve");
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            socket
+                .write_all(header.as_bytes())
+                .await
+                .expect("write response header");
+            socket
+                .write_all(payload)
+                .await
+                .expect("write response body");
+        }
+    });
+    (address, server)
+}
+
+/// Split an fMP4 blob into its init segment (`ftyp` + `moov`) and the media
+/// segments that follow it.
+fn split_fmp4_init(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    for item in isobmff::BoxIter::new(bytes) {
+        let item = item.expect("well-formed fMP4 box");
+        if item.four_cc() == *b"moov" {
+            return (bytes[..item.end].to_vec(), bytes[item.end..].to_vec());
+        }
+    }
+    panic!("the assembled fMP4 carries a moov box");
+}
+
+/// Demux the sample payloads of an assembled fMP4 this crate wrote.
+fn fmp4_samples(bytes: &[u8]) -> Vec<Vec<u8>> {
+    use broadcast_core::stage::{Instant, Stage};
+    use transmux::ir::DemuxEvent;
+    use transmux::mp4_demux::{Mp4Demux, Mp4DemuxConfig, Mp4Input};
+
+    let limits = isobmff::Limits::for_profile(broadcast_core::Profile::Server);
+    let mut demux =
+        Mp4Demux::sequential(Mp4DemuxConfig::new(limits).with_total_len(Some(bytes.len() as u64)));
+    demux
+        .feed(Mp4Input::Next(bytes), Instant::ZERO)
+        .expect("feed the assembled fMP4");
+    demux.finish().expect("finish the assembled fMP4 demux");
+    let mut samples = Vec::new();
+    while let Some(event) = demux.poll() {
+        if let DemuxEvent::Sample { sample, .. } = event {
+            samples.push(sample.data.to_vec());
+        }
+    }
+    samples
+}
+
+/// Plan the static DASH fixture's video representation.
+fn static_dash_cenc_plan() -> DashRepresentationPlan {
+    let parsed = crate::manifest::dash::parse_dash_manifest(
+        "https://cdn.example.test/manifest.mpd",
+        STATIC_DASH_CENC_MANIFEST,
+    )
+    .expect("parse static DASH fixture");
+    let representation_key = parsed.video_representations[0].key.clone();
+    crate::manifest::dash::plan_dash_representation(&parsed, &representation_key)
+        .expect("plan video representation")
+}
+
+/// Fetch one static DASH track through the ordered writer with the given
+/// clear keys, returning the assembled destination part.
+async fn fetch_static_dash_track(
+    plan: &DashRepresentationPlan,
+    clear_keys: &[crate::manifest_keys::ParsedKey],
+) -> Result<Vec<u8>, ManifestRunError> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build direct HTTP client");
+    let staging = tempfile::tempdir().expect("create DASH staging");
+    let video_dir = staging.path().join("video");
+    tokio::fs::create_dir(&video_dir)
+        .await
+        .expect("create DASH video track directory");
+    let destination_dir = tempfile::tempdir().expect("create DASH destination");
+    let destination = destination_dir.path().join("Example.mp4");
+    crate::manifest_destination::ensure_plan(staging.path(), &destination, 42, false, false)
+        .expect("persist DASH destination plan");
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let outcome = fetch_and_write_dash_track(ManifestDashTrackTransfer {
+        client: &client,
+        resource_retry_client: None,
+        origin_context: None,
+        emulated: None,
+        staging: staging.path(),
+        plan,
+        directory: &video_dir,
+        filename: "video-track.mp4",
+        destination: &destination,
+        item_id: 42,
+        track: TrackKind::Video,
+        connections: 2,
+        tx: &tx,
+        downloaded: &downloaded,
+        clear_keys,
+        abort: &mut abort,
+    })
+    .await;
+    if !outcome.as_ref().is_ok_and(|written| *written) {
+        return Err(outcome.err().unwrap_or_else(|| {
+            ManifestRunError::Failed("the DASH track was stopped before it finished".to_string())
+        }));
+    }
+    let part =
+        crate::manifest_destination::part_path(staging.path(), &destination, 42, TrackKind::Video)
+            .expect("resolve assembled DASH part");
+    Ok(tokio::fs::read(part)
+        .await
+        .expect("read assembled DASH track"))
+}
+
+#[tokio::test]
+async fn static_dash_cenc_segments_are_decrypted_before_they_are_appended() {
+    let fixture = crate::manifest_cenc::tests::runner_fixture();
+    let mut plan = static_dash_cenc_plan();
+    let (_address, server) = serve_dash_payloads(
+        &mut plan,
+        vec![
+            ("/init.mp4", fixture.init.clone()),
+            ("/seg-1.m4s", fixture.media.clone()),
+            ("/seg-2.m4s", fixture.media.clone()),
+        ],
+    )
+    .await;
+    let keys = vec![crate::manifest_keys::parse_user_key(&fixture.key).expect("parse fixture key")];
+
+    let part = fetch_static_dash_track(&plan, &keys)
+        .await
+        .expect("the supplied key decrypts the track");
+    server.await.expect("DASH resource server task");
+
+    let (init, media) = split_fmp4_init(&part);
+    assert_eq!(
+        crate::manifest_cenc::encrypted_stream_facts(&init).expect("read the assembled init"),
+        crate::manifest_cenc::CencPlanFact::Clear,
+        "the assembled track carries the clear init, not the protected one"
+    );
+    let mut expected = fixture.clear_samples.clone();
+    expected.extend(fixture.clear_samples.clone());
+    assert_eq!(
+        fmp4_samples(&part),
+        expected,
+        "every appended segment must hold the cleartext that went in"
+    );
+    assert!(!media.is_empty(), "the assembled track keeps its segments");
+}
+
+#[tokio::test]
+async fn static_dash_cenc_without_a_matching_key_names_the_missing_kid() {
+    let fixture = crate::manifest_cenc::tests::runner_fixture();
+    let mut plan = static_dash_cenc_plan();
+    let (_address, server) = serve_dash_payloads(
+        &mut plan,
+        vec![
+            ("/init.mp4", fixture.init.clone()),
+            ("/seg-1.m4s", fixture.media.clone()),
+            ("/seg-2.m4s", fixture.media.clone()),
+        ],
+    )
+    .await;
+    // A key the handoff supplied, but for a different key id than this stream
+    // names: the download must say which key id it needs, not fail in the muxer.
+    let keys = vec![
+        crate::manifest_keys::parse_user_key(
+            "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf:101112131415161718191a1b1c1d1e1f",
+        )
+        .expect("parse an unrelated key"),
+    ];
+
+    let error = fetch_static_dash_track(&plan, &keys)
+        .await
+        .expect_err("a key id with no key must fail the track");
+    server.await.expect("DASH resource server task");
+    assert!(
+        matches!(
+            &error,
+            ManifestRunError::Failed(message)
+                if message.contains("no key was supplied for 00112233445566778899aabbccddeeff")
+                    && message.contains("add the key for that key id and retry")
+        ),
+        "a missing key must surface the actionable CENC error, got: {error:?}"
     );
 }
 
@@ -4652,6 +4893,7 @@ async fn run_manifest_download_rejects_a_destination_without_a_parent() {
         connections: 1,
         embed_subs: false,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
     let gate = crate::attempt_gate::AttemptGate::new();
     let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel();
@@ -4685,6 +4927,7 @@ async fn finish_resolution_hands_out_no_network_client() {
         connections: 1,
         embed_subs: false,
         captions: Vec::new(),
+        clear_keys: Vec::new(),
     };
     let mut offline_tracks = Some(Tracks::DashLiveOffline { has_audio: false });
 

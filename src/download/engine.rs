@@ -3073,6 +3073,9 @@ impl DownloadManager {
         self.video_abort.borrow_mut().insert(id, abort_tx);
         self.live_rows.borrow_mut().remove(&id);
 
+        // Clear keys handed over with the browser handoff, read out of the
+        // session-only store for this URL and carried by the job itself.
+        let clear_keys = crate::extension_server::handoff_clear_keys(&source.url);
         let job = crate::manifest_runner::ManifestJob {
             item_id: id,
             source,
@@ -3083,6 +3086,7 @@ impl DownloadManager {
             connections: opts.connections.max(1) as usize,
             embed_subs: self.settings.embed_subs(),
             captions: item.handoff_captions(),
+            clear_keys,
         };
         let handle = tokio_rt().spawn(async move {
             match crate::manifest_runner::run_manifest_download(job, gate, abort_rx, tx.clone())

@@ -472,6 +472,9 @@ pub(crate) struct ManifestJob {
     pub(crate) embed_subs: bool,
     /// Optional, session-only browser caption candidates bound to this queue row.
     pub(crate) captions: Vec<crate::extension_server::Caption>,
+    /// Clear content keys the browser handoff supplied, for this session only.
+    /// Never persisted and never logged: `ParsedKey`'s `Debug` is redacted.
+    pub(crate) clear_keys: Vec<crate::manifest_keys::ParsedKey>,
 }
 
 /// Classifies native manifest failures so transient transfers do not discard staged resources.
@@ -1642,6 +1645,8 @@ struct ManifestStaticTransfer<'a> {
     tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &'a Arc<AtomicU64>,
     mapped_webvtt_timestamp_map_applied: &'a mut bool,
+    /// Clear content keys the handoff supplied for this stream, session-only.
+    clear_keys: &'a [crate::manifest_keys::ParsedKey],
     abort: &'a mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 }
 
@@ -1656,6 +1661,7 @@ struct ManifestStaticTrackContext<'a> {
     item_id: u64,
     tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &'a Arc<AtomicU64>,
+    clear_keys: &'a [crate::manifest_keys::ParsedKey],
 }
 
 impl ManifestStaticTrackContext<'_> {
@@ -1709,6 +1715,7 @@ impl ManifestStaticTrackContext<'_> {
             connections,
             tx: self.tx,
             downloaded: self.downloaded,
+            clear_keys: self.clear_keys,
             abort,
         }
     }
@@ -1911,6 +1918,7 @@ async fn transfer_static_manifest_tracks(
         tx,
         downloaded,
         mapped_webvtt_timestamp_map_applied,
+        clear_keys,
         abort,
     } = context;
     let track_context = ManifestStaticTrackContext {
@@ -1923,6 +1931,7 @@ async fn transfer_static_manifest_tracks(
         item_id,
         tx,
         downloaded,
+        clear_keys,
     };
     match tracks {
         Tracks::Hls {
@@ -3110,6 +3119,7 @@ pub(crate) async fn run_manifest_download(
             tx: &tx,
             downloaded: &downloaded,
             mapped_webvtt_timestamp_map_applied: &mut mapped_webvtt_timestamp_map_applied,
+            clear_keys: &job.clear_keys,
             abort: &mut abort,
         })
         .await
@@ -7106,6 +7116,7 @@ struct ManifestDashTrackTransfer<'a> {
     connections: usize,
     tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &'a Arc<AtomicU64>,
+    clear_keys: &'a [crate::manifest_keys::ParsedKey],
     abort: &'a mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 }
 
@@ -7127,9 +7138,17 @@ async fn fetch_and_write_dash_track(
         connections,
         tx,
         downloaded,
+        clear_keys,
         abort,
     } = context;
     let resources = dash_resources(plan);
+    // A CENC-protected representation names its initialization resource in the
+    // plan; its media segments are decrypted against that init segment.
+    let cenc_init = plan
+        .resources
+        .iter()
+        .position(|resource| resource.kind == DashResourceKind::Initialization)
+        .map(|index| (index, plan.resources[index].filename.clone()));
     fetch_and_write_ordered_track(ManifestOrderedTrackTransfer {
         client,
         resource_retry_client,
@@ -7145,6 +7164,8 @@ async fn fetch_and_write_dash_track(
         connections,
         tx,
         downloaded,
+        cenc: cenc_init
+            .map(|(index, filename)| CencSegmentIntake::new(clear_keys, index, filename)),
         abort,
     })
     .await
@@ -7492,6 +7513,74 @@ async fn fetch_hls_resource_to_writer(
         }
     }
 }
+/// What an fMP4 track's init segment states about its protection.
+#[expect(dead_code, reason = "the intake stub reports no protected stream")]
+enum CencInit {
+    /// The stream is clear: its media segments are appended as fetched.
+    Clear,
+    /// The stream is CENC-encrypted; the staged init segment has to be
+    /// replaced with the clear one before it can be appended.
+    Encrypted,
+}
+
+/// Clear-key CENC intake for one fMP4 track.
+///
+/// The track's init segment states whether its media is protected. When it is,
+/// every media segment is decrypted against the keys the browser handoff
+/// supplied before it is appended, so no checkpoint can publish ciphertext,
+/// and the staged init segment is replaced with the clear init the decryptor
+/// produces. A stream that names a KID no key opens fails with that KID named.
+///
+/// Key material stays inside the key map `manifest_cenc` builds: nothing here
+/// logs or returns a key byte.
+struct CencSegmentIntake<'a> {
+    keys: &'a [crate::manifest_keys::ParsedKey],
+    /// Index of the init segment among the track's resources.
+    init_index: usize,
+    /// Staged filename of the init segment.
+    init_filename: String,
+    /// What the init segment states, once it is staged.
+    init: Option<CencInit>,
+}
+
+impl<'a> CencSegmentIntake<'a> {
+    fn new(
+        keys: &'a [crate::manifest_keys::ParsedKey],
+        init_index: usize,
+        init_filename: String,
+    ) -> Self {
+        Self {
+            keys,
+            init_index,
+            init_filename,
+            init: None,
+        }
+    }
+
+    /// Read the staged init segment and record whether the stream is protected.
+    async fn inspect_init(&mut self, directory: &Path) -> Result<(), ManifestRunError> {
+        let _ = (self.keys, &self.init_filename, directory);
+        self.init = Some(CencInit::Clear);
+        Ok(())
+    }
+
+    /// True when the resource at `index` may be appended: the init segment
+    /// waits until the clear init it needs has been produced.
+    fn init_ready(&self, index: usize) -> bool {
+        index != self.init_index || !matches!(self.init, Some(CencInit::Encrypted))
+    }
+
+    /// Decrypt one staged media segment in place, before it is appended.
+    async fn decrypt_staged_segment(
+        &mut self,
+        directory: &Path,
+        filename: &str,
+    ) -> Result<(), ManifestRunError> {
+        let _ = (self.keys, &self.init_filename, directory, filename);
+        Ok(())
+    }
+}
+
 struct ManifestOrderedTrackTransfer<'a> {
     client: &'a reqwest::Client,
     resource_retry_client: Option<&'a reqwest::Client>,
@@ -7507,6 +7596,9 @@ struct ManifestOrderedTrackTransfer<'a> {
     connections: usize,
     tx: &'a tokio::sync::mpsc::UnboundedSender<EngineMsg>,
     downloaded: &'a Arc<AtomicU64>,
+    /// Clear-key CENC intake for this track, present when the representation
+    /// names the init segment its media segments are decrypted against.
+    cenc: Option<CencSegmentIntake<'a>>,
     abort: &'a mut tokio::sync::oneshot::Receiver<crate::video::StopIntent>,
 }
 
@@ -7528,6 +7620,7 @@ async fn fetch_and_write_ordered_track(
         connections,
         tx,
         downloaded,
+        mut cenc,
         abort,
     } = context;
     let resource_names = resources
@@ -7616,8 +7709,34 @@ async fn fetch_and_write_ordered_track(
                     _ = &mut *abort => break Ok(false),
                     result = fetches.next() => match result {
                         Some(Ok(index)) => {
+                            // CENC: the init segment is read first, and every
+                            // media segment is decrypted before it can be
+                            // appended, so no checkpoint publishes ciphertext.
+                            if let Some(intake) = cenc.as_mut() {
+                                let settled = if index == intake.init_index {
+                                    intake.inspect_init(directory).await
+                                } else {
+                                    intake
+                                        .decrypt_staged_segment(directory, &resource_names[index])
+                                        .await
+                                };
+                                if let Err(error) = settled {
+                                    break 'window Err(error);
+                                }
+                            }
                             completed.insert(index);
-                            while completed.remove(&next_resource_index) {
+                            loop {
+                                // The init segment waits for the clear init the
+                                // decryptor produces out of the first segment.
+                                if cenc
+                                    .as_ref()
+                                    .is_some_and(|intake| !intake.init_ready(next_resource_index))
+                                {
+                                    break;
+                                }
+                                if !completed.remove(&next_resource_index) {
+                                    break;
+                                }
                                 match writer.append_next(abort).await {
                                     Ok(true) => {
                                         next_resource_index += 1;

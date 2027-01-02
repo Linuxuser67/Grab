@@ -2434,6 +2434,89 @@ fn validated_captions_stamp_the_generation_captured_before_rotation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The 16 raw bytes the fixture key id spells.
+const FIXTURE_KID_BYTES: [u8; 16] = [
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+];
+
+/// The 16 raw bytes of the fixture content key.
+const FIXTURE_KEY_BYTES: [u8; 16] = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+];
+
+/// A fixture key id or content key in the base64 spelling a handoff carries.
+fn fixture_base64(bytes: [u8; 16]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[test]
+fn validated_clear_keys_normalize_the_base64_entries_a_handoff_carries() {
+    // The extension spells both halves in base64; the shared key model turns
+    // them into the id and the key bytes the CENC path opens a segment with.
+    let raw = vec![serde_json::json!({
+        "kid": fixture_base64(FIXTURE_KID_BYTES),
+        "key": fixture_base64(FIXTURE_KEY_BYTES),
+    })];
+    let keys = validated_clear_keys(raw);
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].key_id.to_hex(), "00112233445566778899aabbccddeeff");
+    assert_eq!(keys[0].key.as_bytes(), &FIXTURE_KEY_BYTES);
+    assert_eq!(
+        format!("{:?}", keys[0].key),
+        "ContentKey(<redacted>)",
+        "a key must never print its own bytes"
+    );
+}
+
+#[test]
+fn validated_clear_keys_drop_malformed_entries_and_accept_an_untagged_key() {
+    let raw = vec![
+        serde_json::json!({
+            "kid": "not-a-key-id",
+            "key": fixture_base64(FIXTURE_KEY_BYTES),
+        }),
+        serde_json::json!({
+            "kid": fixture_base64(FIXTURE_KID_BYTES),
+            "key": "too-short",
+        }),
+        serde_json::json!({ "key": fixture_base64(FIXTURE_KEY_BYTES) }),
+        serde_json::json!("not an object"),
+    ];
+    let keys = validated_clear_keys(raw);
+    assert_eq!(
+        keys.len(),
+        1,
+        "a malformed entry is dropped whole and only the untagged key survives"
+    );
+    assert!(
+        keys[0].key_id.is_unknown(),
+        "a key handed over without a key id opens the one key id the stream names"
+    );
+}
+
+#[test]
+fn handoff_clear_keys_are_held_per_url_for_this_session_only() {
+    let url = "https://cdn.example.test/manifest.mpd";
+    let keys = vec![
+        crate::manifest_keys::parse_user_key(
+            "00112233445566778899aabbccddeeff:000102030405060708090a0b0c0d0e0f",
+        )
+        .expect("parse a fixture key"),
+    ];
+    store_handoff_clear_keys(url, keys);
+    assert_eq!(handoff_clear_keys(url).len(), 1);
+    assert!(
+        handoff_clear_keys("https://cdn.example.test/other.mpd").is_empty(),
+        "a key is only handed to the download it arrived with"
+    );
+    clear_handoff_clear_keys();
+    assert!(
+        handoff_clear_keys(url).is_empty(),
+        "the session's keys go with the session"
+    );
+}
+
 #[test]
 fn regenerate_bumps_pairing_generation() {
     let dir = std::env::temp_dir().join(format!("grab-pairing-gen-{}", std::process::id()));

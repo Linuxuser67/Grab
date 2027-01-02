@@ -7645,3 +7645,88 @@ async fn an_unreachable_hls_key_uri_reports_the_network_class_without_the_query(
         "the network-class message must drop the key URI's query: {message}"
     );
 }
+
+/// Run one static encrypted HLS track into a fresh destination part and
+/// return the outcome with the bytes that reached the part.
+async fn run_clear_key_destination_track(
+    plan: &crate::manifest::HlsPlan,
+    item_id: u64,
+) -> (Result<bool, ManifestRunError>, Vec<u8>) {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build the clear-key fixture client");
+    let staging = tempfile::tempdir().expect("create the clear-key staging root");
+    let video_dir = staging.path().join("video");
+    tokio::fs::create_dir(&video_dir)
+        .await
+        .expect("create the clear-key video track directory");
+    let destination_dir = tempfile::tempdir().expect("create the clear-key destination");
+    let destination = destination_dir.path().join("Example.ts");
+    crate::manifest_destination::ensure_plan(staging.path(), &destination, item_id, false, false)
+        .expect("persist the clear-key destination plan");
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let (_stop_tx, mut abort) = tokio::sync::oneshot::channel();
+    let outcome = fetch_and_write_hls_track(ManifestHlsTrackTransfer {
+        client: &client,
+        resource_retry_client: None,
+        origin_context: None,
+        staging: staging.path(),
+        plan,
+        directory: &video_dir,
+        filename: "video-track.ts",
+        destination: &destination,
+        item_id,
+        track: TrackKind::Video,
+        tx: &tx,
+        downloaded: &downloaded,
+        abort: &mut abort,
+        emulated: None,
+    })
+    .await;
+    let bytes = match crate::manifest_destination::part_path(
+        staging.path(),
+        &destination,
+        item_id,
+        TrackKind::Video,
+    ) {
+        Ok(part) => tokio::fs::read(part).await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    (outcome, bytes)
+}
+
+#[tokio::test]
+async fn implicit_iv_hls_segments_use_their_media_sequence_number() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind the clear-key fixture server");
+    let address = listener
+        .local_addr()
+        .expect("clear-key fixture server address");
+    let plan = clear_key_fixture_plan(address, CLEAR_KEY_IMPLICIT_IV_PLAYLIST, "");
+    let routes = vec![
+        ("/key.bin".to_string(), CLEAR_KEY_BYTES.to_vec()),
+        (
+            "/segment-1.ts".to_string(),
+            CLEAR_SEGMENT_CIPHERTEXT_1.to_vec(),
+        ),
+        (
+            "/segment-2.ts".to_string(),
+            CLEAR_SEGMENT_CIPHERTEXT_2.to_vec(),
+        ),
+    ];
+    let (_seen, server) = serve_clear_key_routes(listener, routes);
+
+    let (outcome, bytes) = run_clear_key_destination_track(&plan, 89).await;
+    server.await.expect("clear-key fixture server task");
+    outcome.expect("the media sequence number must derive every segment IV");
+
+    let mut expected = CLEAR_SEGMENT_PLAINTEXT_1.to_vec();
+    expected.extend_from_slice(&CLEAR_SEGMENT_PLAINTEXT_2);
+    assert_eq!(
+        bytes, expected,
+        "a segment without an explicit IV opens under its media sequence number"
+    );
+}

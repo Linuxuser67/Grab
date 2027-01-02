@@ -9909,14 +9909,16 @@ segment.m4s
     )
     .expect("plan encrypted fMP4 HLS");
     assert_eq!(plan.encrypted_init_maps.len(), 1);
-    let init = &plan.encrypted_init_maps[0];
+    let (init_filename, init_key_filename, iv) = {
+        let init = &plan.encrypted_init_maps[0];
+        (init.filename.clone(), init.key_filename.clone(), init.iv)
+    };
     let key_resource = plan
         .resources
         .iter()
-        .find(|resource| resource.filename == init.key_filename)
+        .find(|resource| resource.filename == init_key_filename)
         .expect("the init key has a corresponding resource");
     assert_eq!(key_resource.kind, crate::manifest::HlsResourceKind::Key);
-    let iv = init.iv;
     let delayed_key_path = key_resource.url.path().to_string();
     let request_count = plan.resources.len();
     let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(
@@ -10042,14 +10044,14 @@ segment.m4s
     wait_for_fixture_server(server).await;
 
     assert_eq!(
-        tokio::fs::read(staging.join(&init.filename))
+        tokio::fs::read(staging.join(&init_filename))
             .await
             .expect("read decrypted init"),
         plaintext_init,
         "the init must be decrypted after its key response completes"
     );
     assert!(
-        tokio::fs::try_exists(staging.join(&init.filename).with_extension("bin.ct"))
+        tokio::fs::try_exists(staging.join(&init_filename).with_extension("bin.ct"))
             .await
             .expect("inspect preserved ciphertext"),
         "the original encrypted init must remain available for retries"

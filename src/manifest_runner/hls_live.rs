@@ -2739,17 +2739,25 @@ async fn append_live_subtitle_cues(
     }
 }
 
-/// Drain every committed subtitle unit into the sidecar, then return `poll`.
-/// A cue failure only disables the subtitle track.
+/// Drain every committed subtitle unit into the sidecar, flush the staged
+/// playlist journal those cues advertise, then return `poll`.
+/// A cue or journal failure only disables the subtitle track.
 async fn finish_live_subtitle_poll(
     poll: LiveSubtitlePoll,
-    track: &LiveHlsTrack,
+    track: &mut LiveHlsTrack,
     sidecar: &mut super::hls_subtitle::LiveSubtitleSidecar,
 ) -> LiveSubtitlePoll {
-    match append_live_subtitle_cues(track, sidecar).await {
-        Ok(()) => poll,
-        Err(error) => LiveSubtitlePoll::Disabled(format!("subtitle cue staging failed: {error}")),
+    if let Err(error) = append_live_subtitle_cues(track, sidecar).await {
+        return LiveSubtitlePoll::Disabled(format!("subtitle cue staging failed: {error}"));
     }
+    // The sidecar now claims every appended segment, so the staged playlist
+    // journal that keys them must reach disk in the same poll instead of
+    // waiting out the throttle window: a finished capture would otherwise mux
+    // a truncated subtitle track.
+    if let Err(error) = persist_live_hls_journal(track, true).await {
+        return LiveSubtitlePoll::Disabled(format!("subtitle playlist journal failed: {error}"));
+    }
+    poll
 }
 
 /// Stop the optional subtitle capture without touching the media capture.
@@ -3527,27 +3535,38 @@ async fn run_live_hls_tracks_with_loaded_tracks(
     ))
 }
 
+/// Finish the destination part writers of one track and then persist the
+/// journal that keys those parts, so a resume never trusts a journal ahead of
+/// its `.part` file. Failures are logged and never mask the capture error.
+async fn recover_live_hls_track_after_error(track: &mut LiveHlsTrack, label: &str) {
+    if let Err(error) =
+        finish_live_hls_destination_part_writers(std::mem::take(&mut track.destination_writers))
+            .await
+    {
+        tracing::warn!(
+            track = label,
+            error = %error,
+            "could not finish the live HLS destination part writers after capture error"
+        );
+    }
+    if let Err(error) = persist_live_hls_journal(track, true).await {
+        tracing::warn!(
+            track = label,
+            error = %error,
+            "could not persist the live HLS journal after capture error"
+        );
+    }
+}
+
 async fn persist_live_hls_journals_after_error<T>(
     result: Result<T, ManifestRunError>,
     video: &mut LiveHlsTrack,
     audio: Option<&mut LiveHlsTrack>,
 ) -> Result<T, ManifestRunError> {
     if result.is_err() {
-        if let Err(error) = persist_live_hls_journal(video, true).await {
-            tracing::warn!(
-                track = "video",
-                error = %error,
-                "could not persist the live HLS journal after capture error"
-            );
-        }
-        if let Some(audio_track) = audio
-            && let Err(error) = persist_live_hls_journal(audio_track, true).await
-        {
-            tracing::warn!(
-                track = "audio",
-                error = %error,
-                "could not persist the live HLS journal after capture error"
-            );
+        recover_live_hls_track_after_error(video, "video").await;
+        if let Some(audio_track) = audio {
+            recover_live_hls_track_after_error(audio_track, "audio").await;
         }
     }
     result
@@ -7714,7 +7733,7 @@ mod live_subtitle_tests {
             b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nbefore stall\n",
         )
         .await;
-        let track = committed_subtitle_track(&directory, &plan);
+        let mut track = committed_subtitle_track(&directory, &plan);
         write_live_playlist(&directory, &track.accumulator)
             .await
             .expect("persist committed subtitle playlist");
@@ -7723,12 +7742,12 @@ mod live_subtitle_tests {
             .expect("restore subtitle sidecar");
 
         assert_eq!(
-            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &track, &mut sidecar).await,
+            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &mut track, &mut sidecar).await,
             LiveSubtitlePoll::Keep
         );
         let finished = finish_live_subtitle_poll(
             live_subtitle_poll_outcome(Ok(LiveHlsSnapshotOutcome::ReloadStalled)),
-            &track,
+            &mut track,
             &mut sidecar,
         )
         .await;
@@ -7818,7 +7837,7 @@ mod live_subtitle_tests {
             .await
             .expect("restore subtitle sidecar");
         assert_eq!(
-            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &track, &mut sidecar).await,
+            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &mut track, &mut sidecar).await,
             LiveSubtitlePoll::Keep
         );
 
@@ -7846,7 +7865,7 @@ mod live_subtitle_tests {
             .expect("persist the grown subtitle playlist");
 
         let finished =
-            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &track, &mut sidecar).await;
+            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &mut track, &mut sidecar).await;
         let reason = match finished {
             LiveSubtitlePoll::Disabled(reason) => reason,
             other => panic!("a cue staging failure must disable the subtitle track: {other:?}"),
@@ -7913,7 +7932,7 @@ mod live_subtitle_tests {
             .expect("restore subtitle sidecar");
 
         assert_eq!(
-            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &track, &mut sidecar).await,
+            finish_live_subtitle_poll(LiveSubtitlePoll::Keep, &mut track, &mut sidecar).await,
             LiveSubtitlePoll::Keep
         );
 

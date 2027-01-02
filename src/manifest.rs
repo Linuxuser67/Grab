@@ -2921,9 +2921,10 @@ fn hls_key_tag_state(attributes: &[u8]) -> Option<HlsKeyTagState> {
     } else {
         return None;
     };
-    let iv = hls_attribute_value(attributes, b"IV")
-        .map(hls_key_iv)
-        .transpose()?;
+    let iv = match hls_attribute_value(attributes, b"IV") {
+        Some(value) => Some(hls_key_iv(value)?),
+        None => None,
+    };
     let text = |name: &[u8]| {
         hls_attribute_value(attributes, name)
             .and_then(|value| std::str::from_utf8(value).ok())

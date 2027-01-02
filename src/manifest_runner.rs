@@ -7706,7 +7706,7 @@ fn is_hls_playlist_input(input: &Path) -> bool {
 /// plain MPEG-TS stays MPEG-TS even when opaque segment URIs prevent the
 /// container hint.
 fn destination_part_demuxer(
-    _track: TrackKind,
+    track: TrackKind,
     hls_plan: Option<&HlsPlan>,
     dash_plan: Option<&DashRepresentationPlan>,
 ) -> &'static str {
@@ -7729,12 +7729,15 @@ fn destination_part_demuxer(
         Some(ManifestContainer::Ts) => "mpegts",
         Some(ManifestContainer::Mp4) => "mov",
         Some(ManifestContainer::Mkv) => "matroska",
-        // A plain TS presentation is transport-stream bytes for every track;
-        // an audio rendition with opaque segment names (an odd extension) has
-        // no other hint, and `data` would hand FFmpeg opaque bytes that map
-        // to no stream at all.
-        None if plan.is_plain_mpegts_presentation() => "mpegts",
-        None => packed_audio_demuxer(plan),
+        None if track == TrackKind::Video && plan.is_plain_mpegts_presentation() => "mpegts",
+        // An audio rendition with opaque segment names (an odd extension) has
+        // no extension hint, and `data` would hand FFmpeg opaque bytes that
+        // map to no stream at all; a plain TS presentation is still a
+        // transport stream there.
+        None => match packed_audio_demuxer(plan) {
+            "data" if plan.is_plain_mpegts_presentation() => "mpegts",
+            other => other,
+        },
     }
 }
 

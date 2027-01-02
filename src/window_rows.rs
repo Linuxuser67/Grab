@@ -1406,7 +1406,6 @@ impl DownloadGroupRow {
         manager: &DownloadManager,
     ) {
         *self.members.borrow_mut() = group_items.iter().map(DownloadItem::id).collect();
-        self.row.set_subtitle(&group_summary(section_items));
 
         let collection_owner = group_items
             .iter()
@@ -1414,6 +1413,18 @@ impl DownloadGroupRow {
             .and_then(DownloadItem::group)
             .and_then(|group| manager.find(group.id()))
             .filter(|owner| owner.is_collection_parent());
+        // Before the collection's first file lands there are no rows to
+        // summarize yet; the header says what the tool is doing instead.
+        let subtitle = if group_items.is_empty()
+            && collection_owner
+                .as_ref()
+                .is_some_and(|owner| owner.status() == DownloadStatus::Downloading)
+        {
+            gettext("Finding files…")
+        } else {
+            group_summary(section_items)
+        };
+        self.row.set_subtitle(&subtitle);
         if let Some(owner) = collection_owner.as_ref() {
             if let Some(fraction) = collection_progress_fraction(owner) {
                 self.progress.set_fraction(fraction);

@@ -38,6 +38,7 @@ mod manifest_plan;
 mod manifest_publish;
 mod manifest_recovery;
 mod manifest_runner;
+mod manifest_sample_aes;
 mod manifest_transmux;
 mod manifest_ts_probe;
 mod manifest_types;

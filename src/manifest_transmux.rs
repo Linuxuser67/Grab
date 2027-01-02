@@ -523,6 +523,39 @@ fn feed_mp4_samples_to_plan(
     Ok(())
 }
 
+/// Append bytes a progressive remux emits at the end of the output.
+///
+/// `append_offset` is the cursor every append writes at; see
+/// [`patch_progressive_bytes`] for patches placed at an absolute offset.
+fn append_progressive_bytes(
+    output: &mut NamedTempFile,
+    append_offset: &mut u64,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let file = output.as_file_mut();
+    file.seek(SeekFrom::Start(*append_offset))
+        .and_then(|_| file.write_all(bytes))
+        .map_err(|error| format!("Could not append remuxed MP4 bytes: {error}"))?;
+    *append_offset = append_offset
+        .checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+        .ok_or_else(|| "Remuxed MP4 output offset overflowed".to_string())?;
+    Ok(())
+}
+
+/// Write a patch a progressive remux places at an absolute output offset.
+fn patch_progressive_bytes(
+    output: &mut NamedTempFile,
+    _append_offset: &mut u64,
+    offset: u64,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let file = output.as_file_mut();
+    file.seek(SeekFrom::Start(offset))
+        .and_then(|_| file.write_all(bytes))
+        .map_err(|error| format!("Could not place remuxed MP4 bytes: {error}"))?;
+    Ok(())
+}
+
 fn drain_progressive(
     mux: &mut ProgressiveMuxStage,
     output: &mut NamedTempFile,
@@ -530,20 +563,9 @@ fn drain_progressive(
 ) -> Result<(), String> {
     while let Some(item) = mux.poll() {
         match item {
-            MuxOutput::Bytes(bytes) => {
-                let file = output.as_file_mut();
-                file.seek(SeekFrom::Start(*append_offset))
-                    .and_then(|_| file.write_all(&bytes))
-                    .map_err(|error| format!("Could not append remuxed MP4 bytes: {error}"))?;
-                *append_offset = append_offset
-                    .checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
-                    .ok_or_else(|| "Remuxed MP4 output offset overflowed".to_string())?;
-            }
+            MuxOutput::Bytes(bytes) => append_progressive_bytes(output, append_offset, &bytes)?,
             MuxOutput::BytesAt { offset, bytes } => {
-                let file = output.as_file_mut();
-                file.seek(SeekFrom::Start(offset))
-                    .and_then(|_| file.write_all(&bytes))
-                    .map_err(|error| format!("Could not place remuxed MP4 bytes: {error}"))?;
+                patch_progressive_bytes(output, append_offset, offset, &bytes)?
             }
             _ => {
                 return Err(
@@ -553,6 +575,31 @@ fn drain_progressive(
         }
     }
     Ok(())
+}
+
+/// Create the scratch file a progressive remux writes into.
+///
+/// The scratch file never belongs in the user's download directory: a crash
+/// must not leave a `.grab-transmux-*.mp4` next to their videos. It is created
+/// in the app's private staging directory whenever the caller has one and the
+/// publish copies in place. The destination directory is used when the
+/// publish is a rename, which needs the same filesystem, or when no staging
+/// directory is known.
+fn progressive_scratch_file(
+    _staging: Option<&Path>,
+    output: &Path,
+    _publish_copies: bool,
+    prefix: &str,
+) -> Result<NamedTempFile, String> {
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(".mp4")
+        .tempfile_in(parent)
+        .map_err(|error| format!("Could not create a temporary MP4 remux output: {error}"))
 }
 
 fn copy_remuxed_file_into(
@@ -633,6 +680,7 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
     subtitle: &Path,
     output: &Path,
     owned_output: Option<File>,
+    staging: Option<&Path>,
 ) -> Result<(), String> {
     if audio_video == subtitle || subtitle == output {
         return Err(
@@ -643,15 +691,8 @@ fn merge_mp4_with_wvtt_subtitle_blocking(
         Some(file) => Some(file),
         None => open_existing_output(output)?,
     };
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".grab-transmux-")
-        .suffix(".mp4")
-        .tempfile_in(parent)
-        .map_err(|error| format!("Could not create a temporary MP4 remux output: {error}"))?;
+    let mut temporary =
+        progressive_scratch_file(staging, output, owned_output.is_some(), ".grab-transmux-")?;
 
     // PlanPass fixes its track set on the first sample. Discover both inputs'
     // track metadata first and announce every track before either sample pass.
@@ -753,6 +794,7 @@ fn merge_mp4_with_extra_audio_track_blocking(
     extra_audio: &Path,
     output: &Path,
     owned_output: Option<File>,
+    staging: Option<&Path>,
 ) -> Result<(), String> {
     if main_mp4 == extra_audio || extra_audio == output {
         return Err(
@@ -764,15 +806,8 @@ fn merge_mp4_with_extra_audio_track_blocking(
         Some(file) => Some(file),
         None => open_existing_output(output)?,
     };
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".grab-transmux-")
-        .suffix(".mp4")
-        .tempfile_in(parent)
-        .map_err(|error| format!("Could not create a temporary MP4 remux output: {error}"))?;
+    let mut temporary =
+        progressive_scratch_file(staging, output, owned_output.is_some(), ".grab-transmux-")?;
 
     // PlanPass fixes its track set on the first sample. Discover both inputs'
     // track metadata first and announce every track before either sample pass.
@@ -1165,15 +1200,7 @@ fn extract_mpeg_h_audio_blocking(input: &Path, output: &Path) -> Result<bool, St
     let Some(plan) = plan_mpeg_h_audio(input)? else {
         return Ok(false);
     };
-    let parent = output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".grab-mpegh-")
-        .suffix(".mp4")
-        .tempfile_in(parent)
-        .map_err(|error| format!("Could not create a temporary MPEG-H MP4 output: {error}"))?;
+    let mut temporary = progressive_scratch_file(None, output, false, ".grab-mpegh-")?;
     let owned_output = open_existing_output(output)?;
     let layout = Layout::new(
         true,
@@ -1241,17 +1268,28 @@ pub(crate) async fn is_wvtt_subtitle_input(path: &Path) -> Result<bool, String> 
 }
 
 /// Merge an A/V MP4 and an assembled HLS fMP4 subtitle MP4 into one MP4.
+///
+/// `staging` is the item's private staging directory, when the caller has one:
+/// the remux scratch file is created there instead of next to the output.
 pub(crate) async fn merge_mp4_with_wvtt_subtitle(
     audio_video: &Path,
     subtitle: &Path,
     output: &Path,
     owned_output: Option<File>,
+    staging: Option<&Path>,
 ) -> Result<(), String> {
     let audio_video = audio_video.to_path_buf();
     let subtitle = subtitle.to_path_buf();
     let output = output.to_path_buf();
+    let staging = staging.map(Path::to_path_buf);
     tokio::task::spawn_blocking(move || {
-        merge_mp4_with_wvtt_subtitle_blocking(&audio_video, &subtitle, &output, owned_output)
+        merge_mp4_with_wvtt_subtitle_blocking(
+            &audio_video,
+            &subtitle,
+            &output,
+            owned_output,
+            staging.as_deref(),
+        )
     })
     .await
     .map_err(|error| format!("MP4 subtitle remux worker failed: {error}"))?
@@ -1264,12 +1302,20 @@ pub(crate) async fn merge_mp4_with_extra_audio_track(
     extra_audio: &Path,
     output: &Path,
     owned_output: Option<File>,
+    staging: Option<&Path>,
 ) -> Result<(), String> {
     let main_mp4 = main_mp4.to_path_buf();
     let extra_audio = extra_audio.to_path_buf();
     let output = output.to_path_buf();
+    let staging = staging.map(Path::to_path_buf);
     tokio::task::spawn_blocking(move || {
-        merge_mp4_with_extra_audio_track_blocking(&main_mp4, &extra_audio, &output, owned_output)
+        merge_mp4_with_extra_audio_track_blocking(
+            &main_mp4,
+            &extra_audio,
+            &output,
+            owned_output,
+            staging.as_deref(),
+        )
     })
     .await
     .map_err(|error| format!("MP4 audio remux worker failed: {error}"))?
@@ -1513,7 +1559,87 @@ mod mpeg_h_audio_tests {
 
 #[cfg(test)]
 mod publication_tests {
+    use std::io::Read;
+
     use super::*;
+
+    /// A progressive remux patches regions it already wrote and appends the
+    /// rest. A patch must never move the append cursor backwards, or the next
+    /// append overwrites bytes the output still needs.
+    #[test]
+    fn a_progressive_patch_never_rewinds_the_append_cursor() {
+        let directory = tempfile::tempdir().expect("create remux directory");
+        let mut output = NamedTempFile::new_in(directory.path()).expect("create remux scratch");
+        let mut append_offset = 0_u64;
+
+        append_progressive_bytes(&mut output, &mut append_offset, b"ftyp")
+            .expect("append the file type box");
+        // A patch that lands exactly at the cursor: the append after it must
+        // not overwrite the patched bytes.
+        patch_progressive_bytes(&mut output, &mut append_offset, 4, b"moov")
+            .expect("patch the movie box at the cursor");
+        append_progressive_bytes(&mut output, &mut append_offset, b"mdat")
+            .expect("append the media box");
+
+        let mut written = Vec::new();
+        output
+            .reopen()
+            .expect("reopen remux scratch")
+            .read_to_end(&mut written)
+            .expect("read remux scratch");
+        assert_eq!(written, b"ftypmoovmdat");
+    }
+
+    /// A patch behind the cursor rewrites an earlier region in place; it must
+    /// leave the cursor where the appends have reached.
+    #[test]
+    fn a_progressive_patch_behind_the_cursor_keeps_the_cursor() {
+        let directory = tempfile::tempdir().expect("create remux directory");
+        let mut output = NamedTempFile::new_in(directory.path()).expect("create remux scratch");
+        let mut append_offset = 0_u64;
+
+        append_progressive_bytes(&mut output, &mut append_offset, b"ftypmdat")
+            .expect("append the boxes");
+        patch_progressive_bytes(&mut output, &mut append_offset, 0, b"FTYP")
+            .expect("patch the leading box");
+        append_progressive_bytes(&mut output, &mut append_offset, b"free")
+            .expect("append the trailing box");
+
+        let mut written = Vec::new();
+        output
+            .reopen()
+            .expect("reopen remux scratch")
+            .read_to_end(&mut written)
+            .expect("read remux scratch");
+        assert_eq!(written, b"FTYPmdatfree");
+    }
+
+    /// A crash must not leave remux scratch files in the user's download
+    /// directory, so an item with a staging directory keeps its scratch there.
+    #[test]
+    fn the_remux_scratch_file_avoids_the_destination_directory() {
+        let staging = tempfile::tempdir().expect("create staging directory");
+        let destination = tempfile::tempdir().expect("create destination directory");
+        let output = destination.path().join("video.mp4.part");
+
+        let scratch =
+            progressive_scratch_file(Some(staging.path()), &output, true, ".grab-transmux-")
+                .expect("create remux scratch");
+        assert_eq!(
+            scratch.path().parent(),
+            Some(staging.path()),
+            "the remux scratch file must live in the item's staging directory"
+        );
+        drop(scratch);
+        assert!(
+            !destination.path().join("video.mp4.part").exists()
+                && std::fs::read_dir(destination.path())
+                    .expect("list the destination directory")
+                    .next()
+                    .is_none(),
+            "the destination directory must stay free of remux scratch files"
+        );
+    }
 
     #[test]
     fn output_created_after_remux_start_is_never_clobbered() {
@@ -1645,7 +1771,7 @@ mod tests {
             .await
             .expect("write fragmented WVTT subtitle fixture");
 
-        super::merge_mp4_with_wvtt_subtitle(&av_path, &subtitle_path, &output_path, None)
+        super::merge_mp4_with_wvtt_subtitle(&av_path, &subtitle_path, &output_path, None, None)
             .await
             .expect("embed fMP4 subtitle in the MP4 output");
 

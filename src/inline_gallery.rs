@@ -21,6 +21,22 @@ use std::rc::Rc;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+/// One line for the picker's progress row, describing what gallery-dl
+/// reported doing. Counts use ngettext so the singular reads naturally.
+pub(crate) fn gallery_progress_text(progress: &crate::gallery_probe::GalleryProgress) -> String {
+    use crate::gallery_probe::GalleryProgress;
+    match progress {
+        GalleryProgress::Collection(title) => {
+            gettext("Finding files in “{}”…").replace("{}", title)
+        }
+        GalleryProgress::Dispatch => gettext("Following a collection…"),
+        GalleryProgress::Found(count) => {
+            ngettext("Found {} file…", "Found {} files…", *count as u32)
+                .replace("{}", &count.to_string())
+        }
+    }
+}
+
 /// Metadata that defines the gallery being enumerated and selected.
 pub(crate) struct GalleryPickerSource {
     pub title: String,
@@ -410,6 +426,7 @@ pub(crate) struct GalleryPickerStream {
     error_caption: gtk4::Label,
     loading_widget: gtk4::Box,
     loading_spinner: gtk4::Spinner,
+    loading_label: gtk4::Label,
     loading: Rc<Cell<bool>>,
     add_btn: gtk4::Button,
     select_all_btn: gtk4::Button,
@@ -417,6 +434,13 @@ pub(crate) struct GalleryPickerStream {
 }
 
 impl GalleryPickerStream {
+    /// Show what the tool is doing right now in the progress row.
+    pub(crate) fn set_progress(&self, text: &str) {
+        if self.loading_label.text() != text {
+            self.loading_label.set_text(text);
+        }
+    }
+
     fn stop_loading(&self) {
         self.loading.set(false);
         self.loading_spinner.stop();
@@ -701,6 +725,7 @@ pub(crate) fn push_gallery_picker_page(
         error_caption,
         loading_widget,
         loading_spinner,
+        loading_label,
         loading,
         add_btn,
         select_all_btn,

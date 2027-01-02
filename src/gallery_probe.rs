@@ -709,6 +709,7 @@ pub(crate) async fn enumerate_gallery_files_streamed(
             guarded_handoff: false,
         },
         items_tx,
+        None,
     )
     .await
 }
@@ -721,11 +722,13 @@ const MAX_GALLERY_QUEUE_DISPATCHES: usize = 10_000;
 /// One streamed pass over one URL. Queue messages are followed immediately,
 /// before the parent stream is read again, matching gallery-dl's depth-first
 /// child-job traversal and preserving picker order.
+#[expect(clippy::too_many_arguments)]
 fn enumerate_gallery_files_streamed_pass<'a>(
     tool: &'a Path,
     url: String,
     options: GalleryEnumerationOptions<'a>,
     items_tx: &'a tokio::sync::mpsc::Sender<GalleryItem>,
+    progress_tx: Option<&'a tokio::sync::mpsc::UnboundedSender<GalleryProgress>>,
     active_urls: &'a mut HashSet<String>,
     dispatch_count: &'a mut usize,
     depth: usize,
@@ -782,6 +785,14 @@ fn enumerate_gallery_files_streamed_pass<'a>(
                         return Ok(count);
                     }
                     count += 1;
+                    if let Some(tx) = progress_tx {
+                        let _ = tx.send(GalleryProgress::Found(count));
+                    }
+                }
+                Some(ProbeEvent::Progress(progress)) => {
+                    if let Some(tx) = progress_tx {
+                        let _ = tx.send(progress);
+                    }
                 }
                 Some(ProbeEvent::Queue(queue_url)) => {
                     if items_tx.is_closed() {
@@ -801,12 +812,16 @@ fn enumerate_gallery_files_streamed_pass<'a>(
                         )));
                     }
                     *dispatch_count += 1;
+                    if let Some(tx) = progress_tx {
+                        let _ = tx.send(GalleryProgress::Dispatch);
+                    }
                     active_urls.insert(queue_url.clone());
                     let child_result = enumerate_gallery_files_streamed_pass(
                         tool,
                         queue_url.clone(),
                         options,
                         items_tx,
+                        progress_tx,
                         active_urls,
                         dispatch_count,
                         depth + 1,
@@ -874,6 +889,7 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
     url: &str,
     options: GalleryEnumerationOptions<'_>,
     items_tx: tokio::sync::mpsc::Sender<GalleryItem>,
+    progress_tx: Option<&tokio::sync::mpsc::UnboundedSender<GalleryProgress>>,
 ) -> Result<usize, GalleryError> {
     let guarded_handoff = guarded_handoff_for_url(url, options.proxy.is_some())?;
     let options = GalleryEnumerationOptions {
@@ -888,6 +904,7 @@ pub(crate) async fn enumerate_gallery_files_streamed_with_proxy(
         url.to_string(),
         options,
         &items_tx,
+        progress_tx,
         &mut active_urls,
         &mut dispatch_count,
         0,
@@ -1103,6 +1120,19 @@ fn queue_replay_url(url: &str, metadata: Option<&serde_json::Value>) -> String {
 enum ProbeEvent {
     File(GalleryItem),
     Queue(String),
+    Progress(GalleryProgress),
+}
+
+/// What the tool says it is doing, for the picker's progress row. Derived
+/// only from gallery-dl's own JSONL messages.
+#[derive(Clone, Debug)]
+pub(crate) enum GalleryProgress {
+    /// A collection was announced; carries its title when the tool gave one.
+    Collection(String),
+    /// A queued child extractor is being followed.
+    Dispatch,
+    /// Files found so far.
+    Found(usize),
 }
 
 /// Stand-in for a file message whose metadata is missing or unreadable.
@@ -1204,10 +1234,20 @@ impl ProbeReader {
                 .filter(|url| url.starts_with("https://"))
                 .map(|url| ProbeEvent::Queue(queue_replay_url(url, m.get(2)))),
             Some(msg_type::DIRECTORY) => {
+                let mut progress = None;
                 if let Some(obj) = m.get(1).and_then(|v| v.as_object()) {
+                    let title = obj
+                        .get("title")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                        .map(str::to_string);
+                    if let Some(title) = title {
+                        progress = Some(ProbeEvent::Progress(GalleryProgress::Collection(title)));
+                    }
                     self.dir_ctx = Some(obj.clone());
                 }
-                None
+                progress
             }
             Some(msg_type::ERROR) => {
                 let err = m
@@ -1446,6 +1486,7 @@ esac
                 guarded_handoff: false,
             },
             items_tx,
+            None,
         )
         .await
         .expect("enumerate root and child gallery URLs");

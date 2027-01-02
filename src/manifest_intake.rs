@@ -3939,6 +3939,7 @@ video.m3u8
             range: None,
             filename: "segment.ts".to_string(),
             kind: crate::manifest::HlsResourceKind::Segment,
+            key: None,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         let probed = fetch_hls_probe_resource(
@@ -4025,6 +4026,7 @@ video.m3u8
             }),
             filename: "segment.m4s".to_string(),
             kind: crate::manifest::HlsResourceKind::Segment,
+            key: None,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         let probed = fetch_hls_probe_resource(
@@ -4908,6 +4910,7 @@ video.m3u8
             range: None,
             filename: "segment.ts".to_string(),
             kind: crate::manifest::HlsResourceKind::Segment,
+            key: None,
         };
         let expired = Instant::now()
             .checked_sub(Duration::from_millis(1))

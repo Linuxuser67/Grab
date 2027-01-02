@@ -1093,6 +1093,7 @@ impl LlHlsPlanBuilder {
                     range,
                     filename: filename.clone(),
                     kind: HlsResourceKind::Segment,
+                    key: None,
                 });
                 self.plan.local_segments.push(LocalSegment {
                     uri: filename,
@@ -1517,6 +1518,7 @@ impl PlanAcc {
                 range,
                 filename: filename.clone(),
                 kind: HlsResourceKind::Segment,
+                key: None,
             });
             self.local_segments.push(LocalSegment {
                 uri: filename,
@@ -1758,6 +1760,7 @@ fn plan_map(
                 range,
                 filename: filename.clone(),
                 kind: HlsResourceKind::InitMap,
+                key: None,
             });
             filenames.insert(cache_key, filename.clone());
             filename

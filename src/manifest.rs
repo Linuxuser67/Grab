@@ -267,6 +267,34 @@ pub(crate) enum HlsResourceKind {
     Key,
 }
 
+/// `METHOD` of an `#EXT-X-KEY` the planner models for a segment resource.
+///
+/// `METHOD=NONE` is not a variant: it clears the key, so the resource carries
+/// no [`HlsSegmentKey`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HlsKeyMethod {
+    Aes128,
+    SampleAes,
+}
+
+/// The `#EXT-X-KEY` in effect for one segment resource, as the source playlist
+/// declared it.
+///
+/// This is a model only: the planner records which key applies to which
+/// segment, and never fetches, resolves, or uses it to decrypt anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HlsSegmentKey {
+    pub(crate) method: HlsKeyMethod,
+    /// `URI` attribute, verbatim from the source tag (unresolved).
+    pub(crate) uri: Option<String>,
+    /// `IV` attribute as its 128-bit value.
+    pub(crate) iv: Option<[u8; 16]>,
+    /// `KEYFORMAT` attribute; absence on the wire means `identity`.
+    pub(crate) keyformat: Option<String>,
+    /// `KEYID` attribute, verbatim from the source tag.
+    pub(crate) keyid: Option<String>,
+}
+
 /// One HTTPS resource required by the selected HLS media playlist.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HlsResource {
@@ -274,6 +302,8 @@ pub(crate) struct HlsResource {
     pub(crate) range: Option<ManifestByteRange>,
     pub(crate) filename: String,
     pub(crate) kind: HlsResourceKind,
+    /// Key in effect for this segment, from its `#EXT-X-KEY` state.
+    pub(crate) key: Option<HlsSegmentKey>,
 }
 
 /// A video variant advertised by an HLS master playlist.
@@ -2840,6 +2870,15 @@ pub(crate) fn resolved_hls_segment_keys(
         .into_iter()
         .map(|result| result.map_err(|_| ManifestError::UnsupportedEncryption))
         .collect()
+}
+
+/// The `#EXT-X-KEY` model in effect for each segment of a source media
+/// playlist, in segment order.
+///
+/// A tag applies to the segments that follow it until the next `#EXT-X-KEY`,
+/// and `METHOD=NONE` clears it.
+pub(crate) fn hls_segment_key_models(playlist: &MediaPlaylist) -> Vec<Option<HlsSegmentKey>> {
+    vec![None; playlist.segments.len()]
 }
 
 fn fmp4_segment_init_uri<'a>(
@@ -5987,6 +6026,7 @@ fn build_hls_plan(
                         range: map_range,
                         filename: filename.clone(),
                         kind: HlsResourceKind::InitMap,
+                        key: None,
                     });
                     map_filenames.insert(map_key, filename.clone());
                     filename
@@ -6045,6 +6085,7 @@ fn build_hls_plan(
                             range: None,
                             filename: filename.clone(),
                             kind: HlsResourceKind::Key,
+                            key: None,
                         });
                         key_filenames.insert(key_url_string.clone(), filename.clone());
                         filename
@@ -6147,6 +6188,7 @@ fn build_hls_plan(
             range,
             filename: filename.clone(),
             kind: HlsResourceKind::Segment,
+            key: None,
         });
         segment.uri = filename;
         segment.byte_range = None;

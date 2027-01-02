@@ -272,7 +272,6 @@ pub(crate) enum HlsResourceKind {
 /// `METHOD=NONE` is not a variant: it clears the key, so the resource carries
 /// no [`HlsSegmentKey`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum HlsKeyMethod {
     Aes128,
     SampleAes,
@@ -2877,9 +2876,92 @@ pub(crate) fn resolved_hls_segment_keys(
 /// playlist, in segment order.
 ///
 /// A tag applies to the segments that follow it until the next `#EXT-X-KEY`,
-/// and `METHOD=NONE` clears it.
+/// and `METHOD=NONE` clears it. A tag the model cannot represent is skipped,
+/// leaving the key already in effect unchanged.
 pub(crate) fn hls_segment_key_models(playlist: &MediaPlaylist) -> Vec<Option<HlsSegmentKey>> {
-    vec![None; playlist.segments.len()]
+    let mut current: Option<HlsSegmentKey> = None;
+    let mut keys = Vec::with_capacity(playlist.segments.len());
+    for segment in &playlist.segments {
+        for tag in &segment.pre_tags {
+            let Some(attributes) = tag.as_bytes().strip_prefix(b"#EXT-X-KEY:") else {
+                continue;
+            };
+            match hls_key_tag_state(attributes) {
+                Some(HlsKeyTagState::Clear) => current = None,
+                Some(HlsKeyTagState::Encrypted(key)) => current = Some(key),
+                None => {}
+            }
+        }
+        keys.push(current.clone());
+    }
+    keys
+}
+
+/// What one `#EXT-X-KEY` line does to the key in effect.
+enum HlsKeyTagState {
+    /// `METHOD=NONE` — the segments that follow are clear.
+    Clear,
+    Encrypted(HlsSegmentKey),
+}
+
+/// Parse an `#EXT-X-KEY` attribute list into the modelled key.
+///
+/// `None` for a tag the model cannot represent: a missing or unrecognised
+/// `METHOD`, or an `IV` that is not a `0x`-prefixed 128-bit hexadecimal
+/// value.
+fn hls_key_tag_state(attributes: &[u8]) -> Option<HlsKeyTagState> {
+    let method = hls_attribute_value(attributes, b"METHOD")?;
+    if method.eq_ignore_ascii_case(b"NONE") {
+        return Some(HlsKeyTagState::Clear);
+    }
+    let method = if method.eq_ignore_ascii_case(b"AES-128") {
+        HlsKeyMethod::Aes128
+    } else if method.eq_ignore_ascii_case(b"SAMPLE-AES") {
+        HlsKeyMethod::SampleAes
+    } else {
+        return None;
+    };
+    let iv = hls_attribute_value(attributes, b"IV")
+        .map(hls_key_iv)
+        .transpose()?;
+    let text = |name: &[u8]| {
+        hls_attribute_value(attributes, name)
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .map(str::to_owned)
+    };
+    Some(HlsKeyTagState::Encrypted(HlsSegmentKey {
+        method,
+        uri: text(b"URI"),
+        iv,
+        keyformat: text(b"KEYFORMAT"),
+        keyid: text(b"KEYID"),
+    }))
+}
+
+/// Decode an `EXT-X-KEY` `IV` attribute: `0x` followed by 32 hex digits.
+fn hls_key_iv(value: &[u8]) -> Option<[u8; 16]> {
+    let digits = value
+        .strip_prefix(b"0x")
+        .or_else(|| value.strip_prefix(b"0X"))?;
+    if digits.len() != 32 {
+        return None;
+    }
+    let mut iv = [0_u8; 16];
+    for (index, byte) in iv.iter_mut().enumerate() {
+        let high = hls_key_hex_digit(digits[index * 2])?;
+        let low = hls_key_hex_digit(digits[index * 2 + 1])?;
+        *byte = (high << 4) | low;
+    }
+    Some(iv)
+}
+
+fn hls_key_hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn fmp4_segment_init_uri<'a>(

@@ -42,7 +42,7 @@ fn mp4_limits() -> isobmff::Limits {
     isobmff::Limits::for_profile(broadcast_core::Profile::Server)
 }
 
-fn open_regular_input(path: &Path, purpose: &str) -> Result<File, String> {
+pub(crate) fn open_regular_input(path: &Path, purpose: &str) -> Result<File, String> {
     let before = std::fs::symlink_metadata(path)
         .map_err(|error| format!("Could not inspect {purpose} {}: {error}", path.display()))?;
     if before.file_type().is_symlink() || !before.is_file() {

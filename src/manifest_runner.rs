@@ -7960,16 +7960,28 @@ async fn probe_first_video_pts(
         None
     };
     let probe_input = probe_snapshot.as_deref().unwrap_or(input);
+    // A staged HLS playlist is probed through FFmpeg's HLS demuxer; every
+    // other input is one file with a single pinned demuxer.
+    let pinned_demuxer = (!is_hls_playlist_input(probe_input))
+        .then(|| demuxer.unwrap_or_else(|| local_mux_input_demuxer(probe_input)));
     let probe_result = async {
+        // A plain MPEG-TS file carries its first video packet's timestamp in
+        // its own transport packets, so the probe reads it there instead of
+        // spawning FFprobe for it.
+        if pinned_demuxer == Some("mpegts")
+            && let Some(pts) =
+                crate::manifest_ts_probe::plain_mpegts_first_video_pts(probe_input).await
+        {
+            return Ok(pts);
+        }
         let ffprobe = ffmpeg.with_file_name("ffprobe");
         let mut command = tokio::process::Command::new(&ffprobe);
         if is_hls_playlist_input(probe_input) {
             add_hls_staging_options(&mut command, ffmpeg).await;
-        } else {
+        } else if let Some(pinned) = pinned_demuxer {
             // Prefer the caller's plumbed demuxer: destination-part inputs
             // carry no container extension, so deriving from the name
             // would pin the raw `data` demuxer and read no packets.
-            let pinned = demuxer.unwrap_or_else(|| local_mux_input_demuxer(probe_input));
             command.args(["-protocol_whitelist", "file", "-f", pinned]);
         }
         command.kill_on_drop(true);

@@ -4385,13 +4385,46 @@ const STATIC_DASH_CENC_MANIFEST: &str = r#"<?xml version="1.0"?>
   </Period>
 </MPD>"#;
 
+/// How long the DASH fixture server waits for a request before it treats the
+/// transfer as over. The task always has to end: a track that fails before it
+/// asked for every resource (a key id no key opens stops it after the init
+/// segment and its first media segment) must not leave the server task holding
+/// an accept that never comes.
+const DASH_FIXTURE_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Drain one loopback request head from a fixture socket and return the request
+/// path. A client that stalls or hangs up ends the read instead of blocking the
+/// server task on a socket.
+async fn fixture_request_path(socket: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt as _;
+
+    let mut request = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    while !request.ends_with(b"\r\n\r\n") && request.len() < 16 * 1024 {
+        match tokio::time::timeout(DASH_FIXTURE_IDLE_TIMEOUT, socket.read(&mut chunk)).await {
+            Ok(Ok(count)) if count > 0 => request.extend_from_slice(&chunk[..count]),
+            _ => break,
+        }
+    }
+    let request = String::from_utf8_lossy(&request);
+    request
+        .split_ascii_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .to_string()
+}
+
 /// Point every resource of a planned DASH representation at a local server
 /// that answers each path with the payload registered for it.
+///
+/// The server ends on its own once no request arrives for
+/// `DASH_FIXTURE_IDLE_TIMEOUT`, so awaiting it after the transfer can never
+/// hang on a resource the client no longer asks for.
 async fn serve_dash_payloads(
     plan: &mut DashRepresentationPlan,
     payloads: Vec<(&'static str, Vec<u8>)>,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncWriteExt as _;
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -4408,30 +4441,36 @@ async fn serve_dash_payloads(
             Url::parse(&format!("http://{address}/{filename}")).expect("local resource URL");
     }
     let server = tokio::spawn(async move {
-        for _ in 0..payloads.len() {
-            let (mut socket, _) = listener.accept().await.expect("accept DASH resource");
-            let mut request = [0_u8; 1024];
-            let count = socket.read(&mut request).await.expect("read request");
-            let request = String::from_utf8_lossy(&request[..count]);
-            let path = request.split_ascii_whitespace().nth(1).unwrap_or("/");
+        loop {
+            let Ok(accepted) =
+                tokio::time::timeout(DASH_FIXTURE_IDLE_TIMEOUT, listener.accept()).await
+            else {
+                // Idle: the client stopped asking, so nothing is left to serve.
+                break;
+            };
+            let Ok((mut socket, _)) = accepted else {
+                break;
+            };
+            let path = fixture_request_path(&mut socket).await;
+            // An unregistered path is answered at once: a client waiting on a
+            // resource this fixture never serves must fail, not hang.
             let payload = payloads
                 .iter()
                 .find(|(served, _)| *served == path)
-                .map(|(_, body)| body.as_slice())
-                .or_else(|| payloads.first().map(|(_, body)| body.as_slice()))
-                .expect("a payload to serve");
+                .map(|(_, body)| body.as_slice());
+            let (status, payload) = match payload {
+                Some(payload) => ("200 OK", payload),
+                None => ("404 Not Found", &[] as &[u8]),
+            };
             let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 payload.len()
             );
-            socket
-                .write_all(header.as_bytes())
-                .await
-                .expect("write response header");
-            socket
-                .write_all(payload)
-                .await
-                .expect("write response body");
+            // The client may have what it needs and hang up mid-response, so a
+            // failed write ends this response instead of the server task.
+            let _ = socket.write_all(header.as_bytes()).await;
+            let _ = socket.write_all(payload).await;
+            let _ = socket.shutdown().await;
         }
     });
     (address, server)

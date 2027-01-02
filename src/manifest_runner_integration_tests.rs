@@ -9936,10 +9936,15 @@ segment.m4s
         buffer
     };
     let encrypted_init = encrypt_fixture(plaintext_init, &iv);
-    // The prefix segment sits under the first playlist key line, whose IV is
-    // the second key line's predecessor.
-    let mut prefix_iv = [0_u8; 16];
-    prefix_iv[15] = 2;
+    // The prefix segment sits under the first playlist key line, so it is
+    // encrypted with that line's own IV.
+    let prefix_iv = plan
+        .resources
+        .iter()
+        .find(|resource| resource.url.path().ends_with("/prefix.m4s"))
+        .and_then(|resource| resource.key.as_ref())
+        .and_then(|key| key.iv)
+        .expect("the prefix segment carries its own key IV");
     let files = Arc::new(HashMap::from([
         ("/key-a.bin".to_string(), KEY.to_vec()),
         ("/key.bin".to_string(), KEY.to_vec()),

@@ -1581,7 +1581,7 @@ async fn aes128_hls_vod_publishes_growing_playlist_prefixes() {
     // FFmpeg consumes the resulting local playlist in the production runner.
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    fn encrypt_segment(key: &[u8; 16], iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
+    fn encrypt_segment(key: &[u8], iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
         use aws_lc_rs::cipher::{
             AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey,
         };
@@ -1604,15 +1604,6 @@ async fn aes128_hls_vod_publishes_growing_playlist_prefixes() {
         .await
         .expect("bind encrypted HLS server");
     let address = listener.local_addr().expect("encrypted HLS server address");
-    let segment_key = [0x42_u8; 16];
-    let segment_iv: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-    let key = segment_key.to_vec();
-    let first = encrypt_segment(&segment_key, &segment_iv, &valid_transport_stream(3, 0));
-    let second = encrypt_segment(&segment_key, &segment_iv, &valid_transport_stream(3, 3));
-    let key_response = key.clone();
-    let first_response = first.clone();
-    let second_response = second.clone();
-    let release_second = Arc::new(tokio::sync::Notify::new());
     let playlist = br#"#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-PLAYLIST-TYPE:VOD
@@ -1647,6 +1638,18 @@ segment-2.ts
     loopback_plan_segment_keys(&mut plan, &base_url);
     let request_count = plan.resources.len();
     assert!(plan.is_incremental_aes128_mpegts_vod_candidate());
+    let segment_iv = plan
+        .resources
+        .iter()
+        .find_map(|resource| resource.key.as_ref().and_then(|key| key.iv))
+        .expect("the encrypted playlist declares a segment IV");
+    let key = vec![0x42; 16];
+    let first = encrypt_segment(&key, &segment_iv, &valid_transport_stream(3, 0));
+    let second = encrypt_segment(&key, &segment_iv, &valid_transport_stream(3, 3));
+    let key_response = key.clone();
+    let first_response = first.clone();
+    let second_response = second.clone();
+    let release_second = Arc::new(tokio::sync::Notify::new());
     let server_release = Arc::clone(&release_second);
     let server = tokio::spawn(async move {
         let mut requests = Vec::with_capacity(request_count);
